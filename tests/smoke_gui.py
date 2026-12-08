@@ -119,7 +119,9 @@ def main():
     w.view.zoom_to_percent(100)
     pump(timeout=0.5)
     assert not w.view2.is_fit(), "compare views not in sync"
+    before_counts = w.session.counts()
     w.decide_pinned(PICK)
+    pinned_changed = w.session.counts() != before_counts
     seen = set()
     for _ in range(8):
         if not w.pinned:
@@ -129,7 +131,8 @@ def main():
         w.go(1)
         pump(timeout=0.2)
     assert w.pinned is None and w.cur not in burst_b, "compare did not close at the end of the burst"
-    w.undo()                                       # undo pinned pick
+    if pinned_changed:
+        w.undo()                                   # undo pinned pick
     # single frame: pinned stays while browsing; closing continues from the right-hand photo
     w.show_pos(6)
     pump(lambda: w._shown[1] is not None)
