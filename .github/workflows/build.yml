@@ -29,7 +29,7 @@ jobs:
       - run: python -m pip install -r requirements-build.txt
       - run: python tests/test_rawfile.py
       - run: pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/imai.spec
-      - run: hdiutil create -volname Imai -srcfolder dist/Imai.app -ov -format UDZO dist/Imai-1.0.0-macOS.dmg
+      - run: hdiutil create -volname Imai -srcfolder dist/Imai.app -ov -format UDZO dist/Imai-1.0.1-macOS.dmg
       - uses: actions/upload-artifact@v4
         with: { name: Imai-macOS, path: dist/*.dmg }
 
@@ -55,8 +55,8 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: out/*
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v1.0.0' }}
-          name: Imai 1.0.0
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v1.0.1' }}
+          name: Imai 1.0.1
           body: |
-            **Windows:** download `Imai-Setup-1.0.0-x64.exe` and run it.
+            **Windows:** download `Imai-Setup-1.0.1-x64.exe` and run it.
             Unsigned build: if Windows SmartScreen appears, click "More info" -> "Run anyway".

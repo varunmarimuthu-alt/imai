@@ -467,7 +467,7 @@ class MainWindow(QMainWindow):
         self.strip.blockSignals(True)
         self.strip.setCurrentRow(pos)
         self.strip.blockSignals(False)
-        self.strip.scrollToItem(self.strip.item(pos))
+        self.strip.center_on(pos)
         self._thumb_timer.start()
 
     def _refresh_current_ui(self):

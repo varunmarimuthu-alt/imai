@@ -165,7 +165,7 @@ class Filmstrip(QListWidget):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setStyleSheet("QListWidget{background:#0f1114;border:none;border-top:1px solid #23272e;}"
                            "QListWidget::item{color:#aab4be;border-radius:4px;}"
-                           "QListWidget::item:selected{background:#2d5a7a;color:white;}")
+                           "QListWidget::item:selected{background:#2d5a7a;color:white;border:2px solid #ffb547;}")
         self._placeholder = QIcon(self._blank())
         self._rows = {}
 
@@ -185,6 +185,15 @@ class Filmstrip(QListWidget):
             self.addItem(it)
             self._rows[p] = i
         self.setUpdatesEnabled(True)
+
+    def center_on(self, row):
+        """Keep the current frame in the middle so upcoming frames are visible on the right."""
+        it = self.item(row)
+        if it is None:
+            return
+        rect = self.visualItemRect(it)
+        sb = self.horizontalScrollBar()
+        sb.setValue(sb.value() + rect.center().x() - self.viewport().width() // 2)
 
     def row_of(self, path):
         return self._rows.get(path, -1)
