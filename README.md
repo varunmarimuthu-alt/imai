@@ -43,7 +43,10 @@ fall back to LibRaw (rawpy).
 - **Focus point (A)** — the AF area recorded by Nikon Z bodies is drawn on the photo, and
   **Z** zooms to 100 % right on it.
 - **Clipping (H)** — blown highlights in red, blocked shadows in blue.
-- **Compare (C)** — pin a frame on the left and browse on the right; zoom and pan stay in sync.
+- **Compare (C)** — in a burst, the sharpest frame is pinned on the left and you step through the
+  burst's other frames on the right; compare closes by itself when the next burst starts.
+  On a single frame, that frame is pinned and you browse on as usual. Zoom and pan stay in sync.
+  **Shift+P / Shift+X** decide the pinned frame.
 - **Stars and colour labels** — 1–5 / 0 and 6–9 (red, yellow, green, blue), written as `.xmp`
   next to the copies in the output folder, so Lightroom, Bridge and Capture One see them.
 - **Quick filters (Ctrl+F)** — ISO range, lens, capture-time range, minimum stars, label.
@@ -58,7 +61,7 @@ fall back to LibRaw (rawpy).
 | **Ctrl+Z** | Undo |
 | **→ / Space**, **← / Backspace**, **Home / End**, **N** | Navigate, next undecided |
 | **B**, **K**, **J** | Burst view, keep best & reject rest, jump to sharpest |
-| **C**, **Shift+C** | Compare on/off, pin the current frame |
+| **C**, **Shift+C**, **Shift+P / X** | Compare on/off, pin the current frame, pick / reject the pinned frame |
 | **Z** or double-click | Fit ↔ 100 % (on the focus point / at the cursor) |
 | **A**, **H** | Focus point, clipping overlay |
 | **F**, **Ctrl+1 / 2 / 3**, **+ / −**, wheel | Fit, 100 / 200 / 50 %, zoom |
@@ -70,7 +73,7 @@ fall back to LibRaw (rawpy).
 | **Ctrl+O**, **Ctrl+Shift+O**, **Ctrl+E** | Open input, change output, open output folder |
 
 ## Install (Windows)
-Run `Imai-Setup-1.1.0-x64.exe`. You can choose the install folder (any drive), install for
+Run `Imai-Setup-1.1.1-x64.exe`. You can choose the install folder (any drive), install for
 just yourself without admin rights, add a desktop shortcut, and add **“Cull with Imai”** to the
 right-click menu of folders. The installer adds a Start-menu entry and an uninstaller.
 
@@ -81,12 +84,12 @@ right-click menu of folders. The installer adds a Start-menu entry and an uninst
 ```
 build_windows.bat
 ```
-→ `dist\installer\Imai-Setup-1.1.0-x64.exe` (the app itself is in `dist\Imai\`).
+→ `dist\installer\Imai-Setup-1.1.1-x64.exe` (the app itself is in `dist\Imai\`).
 
-**macOS:** `./build_macos.sh` → `dist/Imai-1.1.0-macOS.dmg`
-**Linux:** `./build_linux.sh` → `dist/Imai-1.1.0-linux-x86_64.tar.gz` (then `Imai/install.sh`)
+**macOS:** `./build_macos.sh` → `dist/Imai-1.1.1-macOS.dmg`
+**Linux:** `./build_linux.sh` → `dist/Imai-1.1.1-linux-x86_64.tar.gz` (then `Imai/install.sh`)
 
-**All three at once:** push this folder to a GitHub repository and push a tag such as `v1.1.0`.
+**All three at once:** push this folder to a GitHub repository and push a tag such as `v1.1.1`.
 `.github/workflows/build.yml` builds the Windows installer, macOS DMG and Linux tarball and
 attaches them to a GitHub Release. You can also start it by hand from the Actions tab.
 

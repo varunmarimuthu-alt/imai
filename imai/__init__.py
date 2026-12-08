@@ -1,5 +1,5 @@
 """Imai — a fast RAW culling viewer. Created by Varun Marimuthu."""
 __app_name__ = "Imai"
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 __author__ = "Varun Marimuthu"
 __tagline__ = "Cull RAW in the blink of an eye"

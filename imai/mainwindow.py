@@ -169,8 +169,11 @@ SHORTCUTS = [
     ("B", "Burst view: every frame of this burst side by side (double-click one to open it)"),
     ("K", "Keep this frame, reject the other undecided frames of the burst"),
     ("J", "Jump to the sharpest frame of this burst"),
-    ("C", "Compare: pin this frame on the left, browse on the right (C again to close)"),
+    ("C", "Compare. In a burst: the sharpest frame is pinned left, the burst's other frames are "
+          "browsed right, and compare closes when the next burst starts. Single frame: it is pinned "
+          "and you browse on as usual. C again closes and continues from the photo on the right."),
     ("Shift+C", "Pin the current frame instead"),
+    ("Shift+P / Shift+X", "Pick / reject the pinned (left) frame"),
     ("Z  or  double-click", "Fit ↔ 100 % (on the focus point if recorded, else at the cursor)"),
     ("A", "Show the camera's focus point"),
     ("H", "Show blown highlights (red) and blocked shadows (blue)"),
@@ -215,6 +218,8 @@ class MainWindow(QMainWindow):
         self.scanner = None
         self.cache = None
         self.pinned = None               # compare mode: frame pinned on the left
+        self.compare_burst = None        # burst being compared (None = single-frame compare)
+        self._pin_auto = False           # re-pin to the sharpest once scores arrive
         self.burst_mode = False
         self.show_af = self.s.value("show_af", False, type=bool)
         self.show_clip = False
@@ -364,6 +369,8 @@ class MainWindow(QMainWindow):
         self._act("Next undecided", ["N"], self.next_undecided)
         self._act("Clear decision", ["U"], lambda: self.decide(None))
         self._act("Re-pin", ["Shift+C"], self.repin)
+        self._act("Pick pinned", ["Shift+P"], lambda: self.decide_pinned(PICK))
+        self._act("Reject pinned", ["Shift+X"], lambda: self.decide_pinned(REJECT))
         self._act("Toggle zoom", ["Z"], self._toggle_zoom)
         self._act("Fit", ["Ctrl+0"], self._fit)
         self._act("200%", ["Ctrl+2"], lambda: self.view.zoom_to_percent(200))
@@ -695,6 +702,9 @@ class MainWindow(QMainWindow):
         if not self.order:
             return
         n = self.pos + delta
+        if self.pinned and self.compare_burst is not None and 0 <= n < len(self.order) \
+                and self.order[n] == self.pinned:
+            n += delta                    # don't compare the pinned frame with itself
         if n >= len(self.order):
             self._end_of_list()
             return
@@ -718,6 +728,10 @@ class MainWindow(QMainWindow):
         self._dir = 1 if pos >= self.pos else -1
         self.pos = pos
         path = self.cur
+        if self.pinned and self.compare_burst is not None and path not in self.compare_burst:
+            left = self.pinned
+            note = "" if self._state(left) else f"  ({os.path.basename(left)}, the pinned frame, is still undecided.)"
+            self._leave_compare("New burst — compare closed." + note)
         if self._raw_for != path:
             self._raw_for = None
         if self.cache:
@@ -747,7 +761,9 @@ class MainWindow(QMainWindow):
         self.view.set_badge({PICK: "✓ PICK", REJECT: "✕ REJECT"}.get(st, ""), {PICK: GREEN, REJECT: RED}.get(st, ""))
         self.view.set_info(self._overlay_text(path))
         if self.pinned:
-            self.view2.set_info("PINNED  ·  " + self._overlay_text(self.pinned))
+            pst = self._state(self.pinned)
+            self.view2.set_info({PICK: "✓ PICK  ·  ", REJECT: "✕ REJECT  ·  "}.get(pst, "") + "PINNED  ·  "
+                                + self._overlay_text(self.pinned))
         self._update_status()
 
     def _overlay_text(self, path):
@@ -991,6 +1007,17 @@ class MainWindow(QMainWindow):
             self.panel.hist.set_data(self.store.hist.get(path))
 
     def _on_sharp(self, path):
+        if self.pinned and self._pin_auto and self.compare_burst and path in self.compare_burst:
+            best = self._sharpest(self.compare_burst)
+            if best is not None:
+                self._pin_auto = False
+                if best != self.pinned:
+                    self._pin(best)
+                    self.statusBar().showMessage(f"Sharpest frame pinned: {os.path.basename(best)}", 4000)
+                if self.cur == best:
+                    right = self._other_in_burst(self.compare_burst, best)
+                    if right:
+                        self.show_pos(self.order.index(right))
         g = self._burst(path)
         self._refresh_entries([p for p in g if p in self.strip._rows or self.burst_mode])
         if self.cur in g:
@@ -1015,10 +1042,7 @@ class MainWindow(QMainWindow):
         self._refresh_entries([path])
         self._refresh_current_ui()
         if advance and state is not None and self.s.value("auto_advance", True, type=bool):
-            if self.pos + 1 < len(self.order):
-                self.show_pos(self.pos + 1)
-            else:
-                self._end_of_list()
+            self.go(1)
 
     def keep_best(self):
         path = self.cur
@@ -1157,28 +1181,88 @@ class MainWindow(QMainWindow):
         self._grid_clicked(item)
         self.burst_act.setChecked(False)
 
+    def _sharpest(self, group):
+        """Sharpest frame of a burst, or None while scores are still being measured."""
+        if not all(p in self.store.sharp for p in group):
+            return None
+        scored = [p for p in group if self.store.sharp.get(p) is not None]
+        return max(scored, key=lambda p: self.store.sharp[p]) if scored else None
+
+    def _pin(self, path):
+        self.pinned = path
+        self._shown2 = (None, None)
+        self.store.request(path, SCREEN, 1500)
+        self.store.request(path, FULL, 1400)
+        self._display_pinned(new_photo=True)
+
+    def _other_in_burst(self, group, avoid):
+        """Frame to show on the right: the current one if it isn't pinned, else the
+        next undecided (then any) frame of the burst."""
+        if self.cur in group and self.cur != avoid:
+            return self.cur
+        cands = [p for p in group if p != avoid and p in self.order]
+        und = [p for p in cands if self._state(p) is None]
+        return (und or cands or [None])[0]
+
     def toggle_compare(self, on):
+        """Burst frame: the burst's sharpest frame is pinned on the left and the other frames
+        of that burst are browsed on the right; moving into another burst closes compare.
+        Single frame: that frame is pinned and you browse on as usual."""
         if on:
             if not self.cur:
                 self.compare_act.setChecked(False)
                 return
             if self.burst_mode:
                 self.burst_act.setChecked(False)
-            self.pinned = self.cur
-            self._shown2 = (None, None)
+            g = self._burst(self.cur)
             self.view2.show()
             half = max(200, self.views.width() // 2)
             self.views.setSizes([half, half])
-            self.store.request(self.pinned, SCREEN, 1500)
-            self._display_pinned(new_photo=True)
-            self.statusBar().showMessage("Compare: left is pinned, browse on the right. Zoom/pan move together. C closes.", 5000)
-            if self.pos + 1 < len(self.order):
-                self.show_pos(self.pos + 1)
+            if len(g) > 1:
+                self.compare_burst = list(g)
+                best = self._sharpest(g)
+                self._pin_auto = best is None
+                if best is None:                      # measure, then re-pin automatically
+                    for i, p in enumerate(g):
+                        self.store.request(p, ANALYZE, 700 - i)
+                    best = self.cur
+                    msg = "Compare burst: measuring sharpness — the sharpest frame will be pinned on the left."
+                else:
+                    msg = "Compare burst: sharpest frame pinned on the left; browse the burst on the right."
+                self._pin(best)
+                right = self._other_in_burst(g, best)
+                self.statusBar().showMessage(msg + "  Leaving the burst closes compare.", 6000)
+                if right and right != self.cur:
+                    self.show_pos(self.order.index(right))
+            else:
+                self.compare_burst = None
+                self._pin_auto = False
+                self._pin(self.cur)
+                self.statusBar().showMessage("Compare: this frame is pinned on the left; browse on the right. "
+                                             "C closes and continues from the photo on the right.", 6000)
+                if self.pos + 1 < len(self.order):
+                    self.show_pos(self.pos + 1)
         else:
             self.pinned = None
+            self.compare_burst = None
+            self._pin_auto = False
             self.view2.hide()
             self.view2.clear()
         self._refresh_current_ui()
+
+    def decide_pinned(self, state):
+        """Shift+P / Shift+X: decide the pinned (left) frame without leaving compare."""
+        p = self.pinned
+        if not p or not self.session:
+            return
+        self.session.set_state(self._rel(p), self._src(p), self.sidecars.get(p, ()), state)
+        self._refresh_entries([p])
+        self.view2.set_info(("✓ PICK  ·  " if state == PICK else "✕ REJECT  ·  ") + "PINNED  ·  " + self._overlay_text(p))
+        self._update_status()
+
+    def _leave_compare(self, why):
+        self.compare_act.setChecked(False)
+        self.statusBar().showMessage(why, 4000)
 
     def repin(self):
         if not self.cur:
@@ -1186,10 +1270,8 @@ class MainWindow(QMainWindow):
         if not self.pinned:
             self.compare_act.setChecked(True)
             return
-        self.pinned = self.cur
-        self._shown2 = (None, None)
-        self.store.request(self.pinned, SCREEN, 1500)
-        self._display_pinned(new_photo=True)
+        self._pin_auto = False
+        self._pin(self.cur)
         self._refresh_current_ui()
 
     # ------------------------------------------------------------------ misc actions

@@ -107,17 +107,41 @@ def main():
     w.undo()
     assert w.session.counts() == (1, 0), w.session.counts()
 
-    # compare mode with synced zoom
-    w.show_pos(7)
+    # compare in a burst: sharpest pinned left, browse others, leaving the burst closes compare
+    burst_b = w._burst(w.order[0])
+    assert len(burst_b) == 6
+    w.show_pos(2)
     pump(lambda: w._shown[1] is not None)
     w.compare_act.setChecked(True)
+    assert pump(lambda: not w._pin_auto and w.pinned == w._sharpest(burst_b)), "sharpest not pinned"
+    assert w.cur in burst_b and w.cur != w.pinned
     assert pump(lambda: w._shown2[1] is not None), "pinned image missing"
     w.view.zoom_to_percent(100)
     pump(timeout=0.5)
     assert not w.view2.is_fit(), "compare views not in sync"
+    w.decide_pinned(PICK)
+    seen = set()
+    for _ in range(8):
+        if not w.pinned:
+            break
+        seen.add(w.cur)
+        assert w.cur != w.pinned
+        w.go(1)
+        pump(timeout=0.2)
+    assert w.pinned is None and w.cur not in burst_b, "compare did not close at the end of the burst"
+    w.undo()                                       # undo pinned pick
+    # single frame: pinned stays while browsing; closing continues from the right-hand photo
+    w.show_pos(6)
+    pump(lambda: w._shown[1] is not None)
+    w.compare_act.setChecked(True)
+    assert w.pinned == w.order[6] and w.pos == 7
     w.go(1)
-    pump(timeout=0.5)
+    w.go(1)
+    pump(timeout=0.3)
+    assert w.pinned == w.order[6], "single-frame compare should stay open"
+    last = w.cur
     w.compare_act.setChecked(False)
+    assert w.cur == last and w.pinned is None
 
     # filters
     w.quick = {"min_rating": 4}

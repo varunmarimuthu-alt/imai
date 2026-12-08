@@ -46,8 +46,8 @@ if mac:
         info_plist={
             "CFBundleName": "Imai",
             "CFBundleDisplayName": "Imai",
-            "CFBundleShortVersionString": "1.1.0",
-            "CFBundleVersion": "1.1.0",
+            "CFBundleShortVersionString": "1.1.1",
+            "CFBundleVersion": "1.1.1",
             "NSHighResolutionCapable": True,
             "NSHumanReadableCopyright": "© Varun Marimuthu",
             "LSMinimumSystemVersion": "11.0",
