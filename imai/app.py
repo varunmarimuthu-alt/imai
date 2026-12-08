@@ -12,8 +12,8 @@ def resource_path(*parts):
 
 DARK_QSS = """
 QMainWindow, QWidget { background:#16191d; color:#e6ebef; font-size:13px; }
-QToolBar { background:#1d2126; border:none; border-bottom:1px solid #262b32; padding:4px; spacing:3px; }
-QToolBar QToolButton { color:#dfe6ec; padding:5px 10px; border-radius:5px; }
+QToolBar { background:#1d2126; border:none; border-bottom:1px solid #262b32; padding:3px; spacing:2px; }
+QToolBar QToolButton { color:#dfe6ec; padding:3px 7px; border-radius:5px; font-size:12px; }
 QToolBar QToolButton:hover { background:#2a3038; }
 QToolBar QToolButton:checked { background:#2d5a7a; }
 QStatusBar { background:#1d2126; color:#aab4be; border-top:1px solid #262b32; }

@@ -534,9 +534,9 @@ class MainWindow(QMainWindow):
         self.toolbar = tb
         A = self._act
         A("📂 Open", ["Ctrl+O"], lambda: self.open_input(), toolbar=tb, menu=m_file)
-        A("⤓ Import card…", ["Ctrl+I"], self.import_card, toolbar=tb, menu=m_file,
+        A("⤓ Import", ["Ctrl+I"], self.import_card, toolbar=tb, menu=m_file,
           tip="Copy a memory card to a working folder and a backup folder")
-        A("📁 Output…", ["Ctrl+Shift+O"], self.change_output, toolbar=tb, menu=m_file)
+        A("📁 Output…", ["Ctrl+Shift+O"], self.change_output, menu=m_file)
         A("Open output folder", ["Ctrl+E"], self.open_output_folder, menu=m_file)
         m_file.addSeparator()
         A("Settings…", ["Ctrl+,"], self.open_settings, menu=m_file)
@@ -547,8 +547,8 @@ class MainWindow(QMainWindow):
         A("Clear decision", ["U"], lambda: self.decide(None), menu=m_cull)
         A("↶ Undo", ["Ctrl+Z"], self.undo, toolbar=tb, menu=m_cull)
         m_cull.addSeparator()
-        A("Keep best", ["K"], self.keep_best, toolbar=tb, menu=m_cull, tip="Keep this frame, reject the rest of the burst")
-        A("Sharpest", ["J"], self.jump_sharpest, toolbar=tb, menu=m_cull, tip="Jump to the sharpest frame of the burst")
+        A("Keep best", ["K"], self.keep_best, menu=m_cull, tip="Keep this frame, reject the rest of the burst")
+        A("Sharpest", ["J"], self.jump_sharpest, menu=m_cull, tip="Jump to the sharpest frame of the burst")
         A("Pick pinned frame", ["Shift+P"], lambda: self.decide_pinned(PICK), menu=m_cull)
         A("Reject pinned frame", ["Shift+X"], lambda: self.decide_pinned(REJECT), menu=m_cull)
         m_cull.addSeparator()
@@ -573,10 +573,10 @@ class MainWindow(QMainWindow):
         A("Toggle zoom (focus point)", ["Z"], self._toggle_zoom, menu=m_view)
         A("Zoom in", ["+", "=", "Ctrl++"], lambda: self.view.zoom_by(1.25), menu=m_view)
         A("Zoom out", ["-", "Ctrl+-"], lambda: self.view.zoom_by(0.8), menu=m_view)
-        self.lock_act = A("🔒 Lock zoom", ["L"], self._set_keep_zoom, checkable=True,
+        self.lock_act = A("🔒 Lock", ["L"], self._set_keep_zoom, checkable=True,
                           checked=self.view.keep_zoom, toolbar=tb, menu=m_view)
         m_view.addSeparator()
-        self.af_act = A("⌖ Focus point", ["A"], self._set_show_af, checkable=True,
+        self.af_act = A("⌖ AF point", ["A"], self._set_show_af, checkable=True,
                         checked=self.show_af, toolbar=tb, menu=m_view)
         self.peak_act = A("✳ Peaking", ["E"], self._set_show_peak, checkable=True, toolbar=tb, menu=m_view,
                           tip="Focus peaking: colour the in-focus edges")
@@ -599,7 +599,7 @@ class MainWindow(QMainWindow):
         self.filter_box.setToolTip("Show: all photos, undecided, picks, rejects, or assist suggestions")
         self.filter_box.currentIndexChanged.connect(lambda _: self._rebuild_order())
         tb.addWidget(self.filter_box)
-        self.filter_act = A("⛃ Filter…", ["Ctrl+F"], self.open_filters, toolbar=tb, menu=m_view)
+        self.filter_act = A("⛃ Filters", ["Ctrl+F"], self.open_filters, toolbar=tb, menu=m_view)
         A("Clear filters", ["Ctrl+Shift+F"], self.clear_filters, menu=m_view)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -869,7 +869,7 @@ class MainWindow(QMainWindow):
         self._rebuild_order()
 
     def _update_filter_label(self):
-        self.filter_act.setText(f"⛃ Filter ({len(self.quick)})" if self.quick else "⛃ Filter…")
+        self.filter_act.setText(f"⛃ Filters ({len(self.quick)})" if self.quick else "⛃ Filters")
 
     def _rebuild_order(self, keep=True):
         cur = self.cur if keep else None
