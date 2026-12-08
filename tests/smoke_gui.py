@@ -150,7 +150,7 @@ def main():
     w.view.zoom_to_percent(100)
     pump(timeout=0.5)
     assert not w.view2.is_fit(), "compare views not in sync"
-    before_counts = w.session.counts()
+    before_counts = w.session.counts()  # noqa
     w.decide_pinned(PICK)
     pinned_changed = w.session.counts() != before_counts
     seen = set()
@@ -194,11 +194,11 @@ def main():
     assert w.stack.currentWidget() is w.views
 
     # apply first-pass suggestions, then undo them in one go
-    before = w.session.counts()
+    counts0 = w.session.counts()
     w.apply_suggestions(confirm=False)
-    assert w.session.counts()[1] > before[1], "nothing rejected"
+    assert w.session.counts()[1] > counts0[1], "nothing rejected"
     w.undo()
-    assert w.session.counts() == before, (w.session.counts(), before)
+    assert w.session.counts() == counts0, (w.session.counts(), counts0)
 
     # last pass flags undecided frames
     w.run_last_pass()
