@@ -236,7 +236,14 @@ def main():
     assert rejects == ["DSC_0010.NEF"], rejects
     x = open(os.path.join(out, "Picks", "DSC_0000.xmp"), encoding="utf-8").read()
     assert 'xmp:Rating="4"' in x and 'xmp:Label="Red"' in x
-    assert snapshot(inp) == before, "INPUT FOLDER CHANGED"
+    after = snapshot(inp)
+    if after != before:
+        print("ADDED:", sorted(set(after) - set(before)), "REMOVED:", sorted(set(before) - set(after)),
+              "CHANGED:", sorted(k for k in before if k in after and before[k] != after[k]))
+        for k in sorted(set(after) - set(before)):
+            fp = os.path.join(inp, k)
+            print(k, os.path.getsize(fp), open(fp, "rb").read(300))
+    assert after == before, "INPUT FOLDER CHANGED"
     assert not os.path.exists(os.path.join(tmp, "cache")) or not any(os.scandir(os.path.join(tmp, "cache"))), \
         "card cache not cleaned"
     s.clear()
