@@ -124,6 +124,7 @@ class InfoPanel(QWidget):
         outer.addWidget(self.closeup_caption)
         outer.addWidget(self.closeup)
         self.hist_caption = QLabel("")
+        self.hist_caption.setWordWrap(True)
         self.hist_caption.setStyleSheet("color:#8a96a3;font-size:11px;")
         self.hist = Histogram()
         outer.addWidget(self.hist_caption)
@@ -146,6 +147,8 @@ class InfoPanel(QWidget):
         while self.grid.count():
             w = self.grid.takeAt(0).widget()
             if w:
+                w.hide()                 # remove immediately; deleteLater alone left old rows painted
+                w.setParent(None)
                 w.deleteLater()
         for i, (k, v) in enumerate(rows):
             kl = QLabel(k)

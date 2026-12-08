@@ -592,8 +592,10 @@ class MainWindow(QMainWindow):
         self.filter_box = QComboBox()
         self.filter_box.addItems(FILTERS)
         self.filter_box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.filter_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.filter_box.setFixedHeight(26)
+        self.filter_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.filter_box.setMinimumContentsLength(11)
+        self.filter_box.view().setMinimumWidth(230)        # the list itself is wide enough for every entry
+        self.filter_box.setFixedHeight(24)
         self.filter_box.setToolTip("Show: all photos, undecided, picks, rejects, or assist suggestions")
         self.filter_box.currentIndexChanged.connect(lambda _: self._rebuild_order())
         tb.addWidget(self.filter_box)
@@ -1231,13 +1233,22 @@ class MainWindow(QMainWindow):
         st = self.store.rawstats.get(path) if self._use_raw_stats() else None
         if st:
             c = st["clip"]
-            self.panel.hist_caption.setText(f"RAW histogram (−12 … 0 EV)   clipped  R {c['r']:.1f}%  "
-                                            f"G {c['g']:.1f}%  B {c['b']:.1f}%")
+            self.panel.hist_caption.setText(f"RAW histogram (−12…0 EV) · clipped R {c['r']:.1f}  "
+                                            f"G {c['g']:.1f}  B {c['b']:.1f} %")
             self.panel.hist.set_data(st)
         else:
-            self.panel.hist_caption.setText("Histogram (embedded JPEG)" +
-                                            ("  · RAW data loading…" if self._use_raw_stats()
-                                             and path not in self.store.rawstats else ""))
+            note = ""
+            if self._use_raw_stats():
+                if path not in self.store.rawstats:
+                    note = "  · RAW data loading…"
+                elif path in self.store.rawstats_err:
+                    meta = self._meta(path) or {}
+                    if str(meta.get("make", "")).upper().startswith("NIKON"):
+                        note = ("  · RAW histogram unavailable: LibRaw can't decode Nikon High Efficiency "
+                                "(HE / HE★) NEFs yet; using the full-size embedded JPEG")
+                    else:
+                        note = "  · RAW data couldn't be read for this file; using the embedded JPEG"
+            self.panel.hist_caption.setText("Histogram (embedded JPEG)" + note)
             self.panel.hist.set_data(self.store.hist.get(path))
 
     def _on_rawstats(self, path):

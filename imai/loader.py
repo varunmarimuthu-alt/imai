@@ -162,6 +162,7 @@ class PreviewStore(QObject):
         self.sharp: dict = {}
         self.sharp_loc: dict = {}
         self.rawstats: OrderedDict = OrderedDict()
+        self.rawstats_err: dict = {}
         self._images = {lvl: OrderedDict() for lvl in (THUMB, SCREEN, FULL, RAW)}
         self._jobs: dict = {}
         self._graveyard = deque(maxlen=1024)       # keeps finished/cancelled runnables alive safely
@@ -334,6 +335,7 @@ class PreviewStore(QObject):
         self._finish(path, level)
         if level == RAWSTATS:
             self.rawstats[path] = None          # don't retry; fall back to the JPEG histogram
+            self.rawstats_err[path] = msg
             self.rawStatsReady.emit(path)
         elif level != RAW:
             self.errors[path] = msg

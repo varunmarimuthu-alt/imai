@@ -57,6 +57,31 @@ def download_samples(per_make=2):
     return got
 
 
+def _dump_nikon_af(path):
+    """Print the raw AFInfo2 block so the focus-point layout can be verified."""
+    import mmap
+    import struct
+    from imai.rawfile import TiffReader, _first
+    with open(path, "rb") as f:
+        mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        t = TiffReader(mm, 0)
+        ifd0, _ = t.read_ifd(t.first_ifd())
+        ex, _ = t.read_ifd(_first(t.get(ifd0, 0x8769)))
+        typ, cnt, voff = ex[0x927C]
+        mt = TiffReader(mm, voff + 10)
+        e, _ = mt.read_ifd(mt.first_ifd())
+        blob = mt.get(e, 0x00B7)
+        mm.close()
+    if not isinstance(blob, bytes):
+        print("   AFInfo2: not present")
+        return
+    print(f"   AFInfo2 ({len(blob)} bytes, version {blob[:4]!r}, endian {mt.e}):")
+    for i in range(0, min(len(blob), 128), 16):
+        chunk = blob[i:i + 16]
+        words = struct.unpack_from(mt.e + "%dH" % (len(chunk) // 2), chunk)
+        print(f"     {i:3d}: {chunk.hex(' ')}   u16: {words}")
+
+
 def check_engine(files):
     from imai.rawfile import af_rect, describe, load_preview, read_meta
     from imai import analysis
@@ -83,13 +108,16 @@ def check_engine(files):
             print(f"   {k:15s} {v}")
         if pv.meta.get("af_area"):
             print("   AF area (x, y, w, h, W, H):", pv.meta["af_area"], " -> displayed rect", af_rect(pv.meta, *pv.jpeg_size))
+        if name.lower().startswith("nikon"):
+            _dump_nikon_af(f)
         if err is not None:
-            print(f"   RAW STATS FAILED: {err!r}")
-            ok = False
+            he = "high_efficiency" in name.lower() or "_he" in name.lower()
+            print(f"   RAW stats unavailable: {err!r}" + ("  (expected for Nikon High Efficiency NEF)" if he else ""))
+            ok &= he
             continue
         mask = st["mask"]
         hist_total = sum(st["r"]) + sum(st["g"]) + sum(st["b"])
-        peak_bin = max(range(256), key=lambda i: st["g"][i])
+        peak_bin = max(range(1, 255), key=lambda i: st["g"][i])      # ignore the clipped / black end bins
         print(f"   RAW stats {t_raw:.0f} ms | clipped R {st['clip']['r']:.2f}% G {st['clip']['g']:.2f}% "
               f"B {st['clip']['b']:.2f}% | shadows {st['clip_lo'] * 100:.2f}% | green peak at "
               f"{peak_bin / 255 * 12 - 12:.1f} EV | mask {mask.width()}x{mask.height()}")
@@ -151,10 +179,14 @@ def check_gui(files):
         got = pump(lambda: w.cur in w.store.rawstats and w._shown[1] is not None, 60)
         pump(lambda: False, 0.5)
         cap = w.panel.hist_caption.text()
-        raw_ok = got and w.store.rawstats.get(w.cur) is not None and cap.startswith("RAW histogram")
+        he = "high_efficiency" in name.lower()
+        raw_ok = (got and w.store.rawstats.get(w.cur) is not None and cap.startswith("RAW histogram")) or \
+                 (he and "High Efficiency" in cap)
         print(f"   GUI {name}: caption = {cap!r} -> {'ok' if raw_ok else 'FAIL'}")
         ok &= raw_ok
-        if i < 3:
+        if i < 3 or name.lower().startswith("nikon"):
+            w._set_show_af(True)
+            w.af_act.setChecked(True)
             w._set_show_clip(True)
             w.clip_act.setChecked(True)
             pump(lambda: False, 0.5)
