@@ -1,7 +1,7 @@
 ; Inno Setup 6 script for Imai.  Build the app first (pyinstaller), then:
 ;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging\installer.iss
 #define AppName      "Imai"
-#define AppVersion   "1.2.0"
+#define AppVersion   "1.2.1"
 #define AppPublisher "Varun Marimuthu"
 #define AppExe       "Imai.exe"
 

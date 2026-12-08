@@ -64,6 +64,11 @@ fall back to LibRaw (rawpy).
   still undecided.
 - **Card import (Ctrl+I)** — copy a card to a working folder and a backup folder at once,
   renamed with a template, into date folders, optionally checksum-verified; then start culling.
+- **Auto-cull keeps you in charge** — when the first pass rejects soft frames, they move to the
+  end of the filmstrip so you can scroll there and pick any back. The last pass (auto-cull mode)
+  moves its flagged picks to the end *without* rejecting them, for you to keep (P) or drop (X).
+- **Filmstrip borders** — green = picked, red = rejected, dashed red = flagged by the last pass,
+  amber = the photo you're on.
 - Every one of these can be switched on/off in **Settings**.
 - **Card cache** — from a memory card, Imai first copies the RAWs to a fast local disk in the
   background (nearest frames first) and reads from there. Deleted when you open another
@@ -88,7 +93,7 @@ fall back to LibRaw (rawpy).
 | **Ctrl+O**, **Ctrl+Shift+O**, **Ctrl+E** | Open input, change output, open output folder |
 
 ## Install (Windows)
-Run `Imai-Setup-1.2.0-x64.exe`. You can choose the install folder (any drive), install for
+Run `Imai-Setup-1.2.1-x64.exe`. You can choose the install folder (any drive), install for
 just yourself without admin rights, add a desktop shortcut, and add **“Cull with Imai”** to the
 right-click menu of folders. The installer adds a Start-menu entry and an uninstaller.
 
@@ -99,12 +104,12 @@ right-click menu of folders. The installer adds a Start-menu entry and an uninst
 ```
 build_windows.bat
 ```
-→ `dist\installer\Imai-Setup-1.2.0-x64.exe` (the app itself is in `dist\Imai\`).
+→ `dist\installer\Imai-Setup-1.2.1-x64.exe` (the app itself is in `dist\Imai\`).
 
-**macOS:** `./build_macos.sh` → `dist/Imai-1.2.0-macOS.dmg`
-**Linux:** `./build_linux.sh` → `dist/Imai-1.2.0-linux-x86_64.tar.gz` (then `Imai/install.sh`)
+**macOS:** `./build_macos.sh` → `dist/Imai-1.2.1-macOS.dmg`
+**Linux:** `./build_linux.sh` → `dist/Imai-1.2.1-linux-x86_64.tar.gz` (then `Imai/install.sh`)
 
-**All three at once:** push this folder to a GitHub repository and push a tag such as `v1.2.0`.
+**All three at once:** push this folder to a GitHub repository and push a tag such as `v1.2.1`.
 `.github/workflows/build.yml` builds the Windows installer, macOS DMG and Linux tarball and
 attaches them to a GitHub Release. You can also start it by hand from the Actions tab.
 

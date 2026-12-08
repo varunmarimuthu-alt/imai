@@ -195,10 +195,33 @@ def main():
 
     # apply first-pass suggestions, then undo them in one go
     counts0 = w.session.counts()
+    natural = list(w.order)
     w.apply_suggestions(confirm=False)
     assert w.session.counts()[1] > counts0[1], "nothing rejected"
+    soft = [p for p in w.files if w.tail.get(p) == "first"]
+    assert soft and w.order[-len(soft):] == soft, "soft frames not moved to the end"
+    assert all(w._state(p) == REJECT for p in soft)
+    from imai.widgets import BORDER_ROLE
+    assert w.strip.item(len(w.order) - 1).data(BORDER_ROLE) == "reject"
     w.undo()
     assert w.session.counts() == counts0, (w.session.counts(), counts0)
+    assert w.order == natural and not w.tail, "undo did not restore the order"
+
+    # last pass auto-cull: a softer duplicate pick moves to the end, still picked, dashed red
+    w.show_pos(w.order.index(w.files[3]))
+    w.decide(PICK, advance=False)
+    w.show_pos(w.order.index(w.files[1]))
+    w.decide(PICK, advance=False)
+    w._compute_last_pass()
+    assert w.move_lastpass_to_end() >= 1
+    assert w.files[1] in w.order[-3:] and w._state(w.files[1]) == PICK
+    assert w._border(w.files[1]) == "culled" and w._border(w.files[3]) == "pick"
+    w.undo()
+    w.undo()
+    assert w.files[1] not in w.tail, w.tail
+    w.tail = {}
+    w.flags = {}
+    w._rebuild_order()
 
     # last pass flags undecided frames
     w.run_last_pass()

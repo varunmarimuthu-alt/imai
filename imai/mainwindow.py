@@ -187,9 +187,10 @@ class SettingsDialog(QDialog):
         asw = QWidget()
         f = QFormLayout(asw)
         self.first = _combo([("Off", "off"), ("Show suggestions (keeper ◆ / soft ≈) only", "suggest"),
-                             ("Show suggestions and offer to reject the soft frames", "ask")],
+                             ("Auto-cull: offer to reject the soft frames and move them to the end of the filmstrip", "ask")],
                             v("first_pass", "suggest"))
         self.last = _combo([("Off", "off"), ("Run when I reach the end of the folder", "end"),
+                            ("Run at the end and move its flagged picks to the end of the filmstrip (auto-cull)", "auto"),
                             ("Only when I ask (Ctrl+L)", "manual")], v("last_pass", "end"))
         self.ratio = QSpinBox()
         self.ratio.setRange(20, 95)
@@ -406,6 +407,7 @@ class MainWindow(QMainWindow):
         self.groups: list = []
         self.suggest: dict = {}          # first pass: path -> keeper / blurry
         self.flags: dict = {}            # last pass: path -> [issues]
+        self.tail: dict = {}             # moved to the end of the filmstrip: path -> "first" | "last"
         self._suggest_done = False
         self._analysing = False
         self._suggest_after_scan = None
@@ -656,6 +658,7 @@ class MainWindow(QMainWindow):
         self.compare_act.setChecked(False)
         self.meta_all, self.bursts, self.burst_index, self.quick = {}, {}, {}, {}
         self.groups, self.suggest, self.flags, self._suggest_done = [], {}, {}, False
+        self.tail = {}
         self._peak_cache = {}
         if self.survey_mode:
             self.survey_act.setChecked(False)
@@ -877,7 +880,11 @@ class MainWindow(QMainWindow):
             base = self.files
         else:
             base = [p for p in self.files if self._state(p) == want[f]]
-        self.order = [p for p in base if self._passes(p)]
+        order = [p for p in base if self._passes(p)]
+        if self.tail:
+            inset = set(order)
+            order = [p for p in order if p not in self.tail] + [p for p in self.tail if p in inset]
+        self.order = order
         self.strip.populate(self.order)
         self._refresh_entries(self.order)
         for p in self.order:
@@ -921,16 +928,26 @@ class MainWindow(QMainWindow):
         line2 = " ".join(x for x in (("★" * r) if r else "", f"◉{pct}" + ("★" if best else "") if pct is not None and len(self._burst(path)) > 1 else "",
                                       sug, "⚑" if path in self.flags else "", "●" if lab else "") if x)
         color = {PICK: GREEN, REJECT: RED}.get(st) or (LABEL_COLORS.get(lab) if lab else "#aab4be")
+        moved = {"first": "⤓", "last": "⤓⚑"}.get(self.tail.get(path), "")
+        if moved:
+            line2 = (moved + " " + line2).strip()
         return mark + name + ("\n" + line2 if line2 else ""), color
+
+    def _border(self, path):
+        st = self._state(path)
+        if self.tail.get(path) == "last" and st == PICK:
+            return "culled"              # flagged by the last pass: still picked until you decide
+        return {PICK: "pick", REJECT: "reject"}.get(st)
 
     def _refresh_entries(self, paths):
         for p in paths:
             text, color = self._entry(p)
             b = self.burst_index.get(p, 0)
             tint = ("#1c2630" if b % 2 else "#251f18") if b else None
-            self.strip.set_entry(p, text, color, tint)
+            border = self._border(p)
+            self.strip.set_entry(p, text, color, tint, border)
             if self.burst_mode:
-                self.grid.set_entry(p, text, color)
+                self.grid.set_entry(p, text, color, border)
 
     # ------------------------------------------------------------------ navigation
     @property
@@ -1378,6 +1395,8 @@ class MainWindow(QMainWindow):
         if not path or not self.session:
             return
         self.session.set_state(self._rel(path), self._src(path), self.sidecars.get(path, ()), state)
+        if self.tail.get(path) == "last":
+            self.tail[path] = "reviewed"
         if self.flags:
             self._compute_last_pass()
         self._refresh_entries([path])
@@ -1463,6 +1482,13 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Nothing to undo", 2500)
             return
         changed = {r for r in set(before) | set(self.session.states) if before.get(r) != self.session.states.get(r)}
+        back = [p for p in (os.path.join(self.input_dir, r) for r in changed)
+                if (self.tail.get(p) == "first" and self._state(p) != REJECT)
+                or (self.tail.get(p) == "last" and self._state(p) != PICK)]
+        if back:
+            for p in back:
+                self.tail.pop(p, None)
+            self._rebuild_order()
         self._refresh_entries([os.path.join(self.input_dir, r) for r in changed | {rel}])
         path = os.path.join(self.input_dir, rel)
         if path in self.order:
@@ -1480,10 +1506,16 @@ class MainWindow(QMainWindow):
         box.setWindowTitle("End of folder")
         text = f"<b>You reached the last photo.</b><br><br>Picks: {p}<br>Rejects: {r}<br>Undecided: {und}"
         review_b = None
-        if self.s.value("last_pass", "end") == "end":
+        moved = 0
+        if self.s.value("last_pass", "end") in ("end", "auto"):
             summary = self._compute_last_pass()
+            if self.s.value("last_pass", "end") == "auto":
+                moved = self.move_lastpass_to_end()
             if summary:
                 text += "<br><br><b>Last pass found:</b><br>" + "<br>".join(f"⚑ {v} × {k}" for k, v in summary.items())
+            if moved:
+                text += (f"<br><br>{moved} flagged pick(s) were moved to the end of the filmstrip (dashed red). "
+                         "They are still picked — press → to go through them; X rejects, P keeps.")
         box.setText(text)
         if self.flags:
             review_b = box.addButton("Review flagged photos", QMessageBox.ButtonRole.ActionRole)
@@ -1917,9 +1949,41 @@ class MainWindow(QMainWindow):
             self.session.set_state(self._rel(p), self._src(p), self.sidecars.get(p, ()), REJECT, batch=b)
         for p in keep:
             self.session.set_state(self._rel(p), self._src(p), self.sidecars.get(p, ()), PICK, batch=b)
-        self._refresh_entries(soft + keep)
-        self._refresh_current_ui()
-        self.statusBar().showMessage(f"Applied: {len(soft)} rejected, {len(keep)} picked. Ctrl+Z undoes all.", 6000)
+        self._move_to_end(soft, "first")
+        self.statusBar().showMessage(f"{len(soft)} soft frame(s) rejected and moved to the end of the filmstrip"
+                                     + (f", {len(keep)} keeper(s) picked" if keep else "")
+                                     + ". Scroll to the end to pick any back (P). Ctrl+Z undoes all.", 9000)
+
+    def _move_to_end(self, paths, reason):
+        moved = set(paths)
+        cur, old = self.cur, list(self.order)
+        for p in paths:
+            self.tail.pop(p, None)
+            self.tail[p] = reason
+        if cur in moved:
+            # stay where you were in the list: continue with the next photo that wasn't moved
+            i = old.index(cur)
+            nxt = next((p for p in old[i:] + old[:i] if p not in moved), cur)
+            self._rebuild_order(keep=False)
+            self.pos = -1
+            self.show_pos(self.order.index(nxt) if nxt in self.order else 0)
+        else:
+            self._rebuild_order()
+
+    def _lastpass_culls(self):
+        """Picks the last pass would cull (not the 'still undecided' notes)."""
+        return [p for p in self.files if self._state(p) == PICK
+                and any(m != "still undecided" for m in self.flags.get(p, []))]
+
+    def move_lastpass_to_end(self):
+        culls = self._lastpass_culls()
+        if not culls:
+            self.statusBar().showMessage("The last pass has no flagged picks to move.", 4000)
+            return 0
+        self._move_to_end(culls, "last")
+        self.statusBar().showMessage(f"{len(culls)} flagged pick(s) moved to the end of the filmstrip (dashed red). "
+                                     "They are still picked: X rejects, P keeps.", 8000)
+        return len(culls)
 
     def _compute_last_pass(self):
         states = {p: self._state(p) for p in self.files}
@@ -1947,10 +2011,14 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setWindowTitle("Last pass")
         box.setText(f"<b>Checked {len(self.files)} photos.</b><br><br>{lines}")
+        mv = box.addButton("Move flagged picks to the end", QMessageBox.ButtonRole.ActionRole) \
+            if self._lastpass_culls() else None
         rv = box.addButton("Review flagged photos", QMessageBox.ButtonRole.AcceptRole) if self.flags else None
         box.addButton("Close", QMessageBox.ButtonRole.RejectRole)
         box.exec()
-        if rv is not None and box.clickedButton() is rv:
+        if mv is not None and box.clickedButton() is mv:
+            self.move_lastpass_to_end()
+        elif rv is not None and box.clickedButton() is rv:
             self._show_flags()
         if self.cur:
             self._refresh_current_ui()

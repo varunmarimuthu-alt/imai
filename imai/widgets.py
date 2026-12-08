@@ -5,6 +5,7 @@ import os
 
 from PySide6.QtCore import QDateTime, QPointF, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (QStyle, QStyledItemDelegate)
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox,
                                QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QListView,
                                QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSizePolicy,
@@ -174,6 +175,33 @@ class InfoPanel(QWidget):
             self.state.setStyleSheet("background:#2a3038;color:#aab4be;border-radius:5px;")
 
 
+BORDER_ROLE = Qt.ItemDataRole.UserRole + 1
+AMBER_CUR = "#ffb547"
+
+
+class StateBorderDelegate(QStyledItemDelegate):
+    """Green box = picked, red = rejected, dashed red = flagged by the last pass,
+    amber (outermost, thicker) = the photo you are on."""
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        state = index.data(BORDER_ROLE)
+        r = option.rect
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if state in ("pick", "reject", "culled"):
+            pen = QPen(QColor(GREEN if state == "pick" else RED), 3)
+            if state == "culled":
+                pen.setStyle(Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            painter.drawRect(r.adjusted(5, 5, -6, -6))
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.setPen(QPen(QColor(AMBER_CUR), 4))
+            painter.drawRect(r.adjusted(2, 2, -3, -3))
+        painter.restore()
+
+
 class Filmstrip(QListWidget):
     """Horizontal strip; thumbnails are filled in lazily."""
     THUMB = QSize(132, 88)
@@ -194,7 +222,8 @@ class Filmstrip(QListWidget):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setStyleSheet("QListWidget{background:#0f1114;border:none;border-top:1px solid #23272e;}"
                            "QListWidget::item{color:#aab4be;border-radius:4px;}"
-                           "QListWidget::item:selected{background:#2d5a7a;color:white;border:2px solid #ffb547;}")
+                           "QListWidget::item:selected{background:#2b2418;color:white;}")
+        self.setItemDelegate(StateBorderDelegate(self))
         self._placeholder = QIcon(self._blank())
         self._rows = {}
 
@@ -235,7 +264,7 @@ class Filmstrip(QListWidget):
                                            Qt.TransformationMode.SmoothTransformation)
         self.item(r).setIcon(QIcon(pm))
 
-    def set_entry(self, path, text, color, tint=None):
+    def set_entry(self, path, text, color, tint=None, border=None):
         r = self._rows.get(path)
         if r is None:
             return
@@ -243,6 +272,7 @@ class Filmstrip(QListWidget):
         it.setText(text)
         it.setForeground(QColor(color))
         it.setBackground(QBrush(QColor(tint)) if tint else QBrush())
+        it.setData(BORDER_ROLE, border)
 
     def visible_rows(self):
         vr = self.viewport().rect()
@@ -272,7 +302,8 @@ class BurstGrid(QListWidget):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setStyleSheet("QListWidget{background:#111317;border:none;}"
                            "QListWidget::item{color:#cfd7de;border-radius:6px;padding:4px;}"
-                           "QListWidget::item:selected{background:#2d5a7a;color:white;border:3px solid #ffb547;}")
+                           "QListWidget::item:selected{background:#2b2418;color:white;}")
+        self.setItemDelegate(StateBorderDelegate(self))
         self.paths = []
         self._rows = {}
         blank = QPixmap(self.ICON)
@@ -303,12 +334,13 @@ class BurstGrid(QListWidget):
                                            Qt.TransformationMode.SmoothTransformation)
         self.item(r).setIcon(QIcon(pm))
 
-    def set_entry(self, path, text, color):
+    def set_entry(self, path, text, color, border=None):
         r = self._rows.get(path)
         if r is None:
             return
         self.item(r).setText(text)
         self.item(r).setForeground(QColor(color))
+        self.item(r).setData(BORDER_ROLE, border)
 
 
 class FilterDialog(QDialog):

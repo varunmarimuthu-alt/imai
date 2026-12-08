@@ -4,7 +4,7 @@ rem  Imai - ONE-CLICK installer maker for Windows 10/11
 rem  Double-click this file. It will:
 rem    1. install Python 3.12 and Inno Setup 6 if they are missing (via winget)
 rem    2. build Imai.exe
-rem    3. build the GUI installer  dist\installer\Imai-Setup-1.2.0-x64.exe
+rem    3. build the GUI installer  dist\installer\Imai-Setup-1.2.1-x64.exe
 rem  Needs an internet connection the first time (about 5-10 minutes).
 rem ======================================================================
 setlocal
@@ -49,10 +49,10 @@ set "PY=%PYEXE%"
 call build_windows.bat
 if errorlevel 1 ( pause & exit /b 1 )
 
-if exist "dist\installer\Imai-Setup-1.2.0-x64.exe" (
+if exist "dist\installer\Imai-Setup-1.2.1-x64.exe" (
   echo.
   echo  ============================================================
-  echo   SUCCESS:  dist\installer\Imai-Setup-1.2.0-x64.exe
+  echo   SUCCESS:  dist\installer\Imai-Setup-1.2.1-x64.exe
   echo  ============================================================
   explorer "dist\installer"
 )
