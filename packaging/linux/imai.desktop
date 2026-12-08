@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Imai
+GenericName=RAW Culling Viewer
+Comment=Cull RAW photos in the blink of an eye
+Exec=@EXEC@ %f
+Icon=imai
+Terminal=false
+Categories=Graphics;Photography;Viewer;
+MimeType=inode/directory;
+Keywords=raw;photo;cull;nef;cr3;arw;wildlife;

@@ -1,0 +1,22 @@
+Imai — fast RAW culling viewer
+Copyright (c) 2026 Varun Marimuthu. All rights reserved.
+Built with AI assistance.
+
+PERSONAL, NON-COMMERCIAL USE LICENCE
+
+You may use, copy and modify this software, and its source code, for your own
+personal, non-commercial purposes. You may share unmodified copies with others
+for their personal, non-commercial use, provided this notice is kept.
+
+Commercial use, sale, or redistribution as part of a commercial product or
+service requires written permission from the copyright holder.
+
+Imai only ever COPIES files into the output folder you choose and never
+modifies, moves or deletes files in your input folder. Even so, keep your own
+backups of irreplaceable photos.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR
+OTHER LIABILITY ARISING FROM THE USE OF THE SOFTWARE.
+
+Third-party components keep their own licences; see NOTICE.txt.

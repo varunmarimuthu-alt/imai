@@ -1,0 +1,56 @@
+name: Build Imai
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python -m pip install -r requirements-build.txt
+      - run: python tests/test_rawfile.py
+      - run: pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/imai.spec
+      - run: choco install innosetup -y --no-progress
+      - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\installer.iss'
+      - uses: actions/upload-artifact@v4
+        with: { name: Imai-Windows, path: dist/installer/*.exe }
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python -m pip install -r requirements-build.txt
+      - run: python tests/test_rawfile.py
+      - run: pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/imai.spec
+      - run: hdiutil create -volname Imai -srcfolder dist/Imai.app -ov -format UDZO dist/Imai-1.0.0-macOS.dmg
+      - uses: actions/upload-artifact@v4
+        with: { name: Imai-macOS, path: dist/*.dmg }
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: sudo apt-get update && sudo apt-get install -y libxcb-cursor0 libegl1
+      - run: bash build_linux.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: Imai-Linux, path: dist/*.tar.gz }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with: { files: out/* }

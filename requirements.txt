@@ -1,0 +1,2 @@
+PySide6>=6.6
+rawpy>=0.21        # optional: LibRaw decoding for files without a usable embedded preview ("R" key)
