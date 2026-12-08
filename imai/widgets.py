@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QPointF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QListView, QListWidget,
-                               QListWidgetItem, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout,
-                               QWidget)
+from PySide6.QtCore import QDateTime, QPointF, QSize, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox,
+                               QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QListView,
+                               QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSizePolicy,
+                               QSpinBox, QVBoxLayout, QWidget)
 
 from .session import PICK, REJECT
 
@@ -206,21 +207,14 @@ class Filmstrip(QListWidget):
                                            Qt.TransformationMode.SmoothTransformation)
         self.item(r).setIcon(QIcon(pm))
 
-    def set_state(self, path, state):
+    def set_entry(self, path, text, color, tint=None):
         r = self._rows.get(path)
         if r is None:
             return
         it = self.item(r)
-        name = os.path.basename(path)
-        if state == PICK:
-            it.setText("✓ " + name)
-            it.setForeground(QColor(GREEN))
-        elif state == REJECT:
-            it.setText("✕ " + name)
-            it.setForeground(QColor(RED))
-        else:
-            it.setText(name)
-            it.setForeground(QColor("#aab4be"))
+        it.setText(text)
+        it.setForeground(QColor(color))
+        it.setBackground(QBrush(QColor(tint)) if tint else QBrush())
 
     def visible_rows(self):
         vr = self.viewport().rect()
@@ -229,3 +223,148 @@ class Filmstrip(QListWidget):
         a = first.row() if first.isValid() else 0
         b = last.row() if last.isValid() else min(self.count() - 1, a + 20)
         return range(max(0, a - 3), min(self.count(), b + 4))
+
+
+class BurstGrid(QListWidget):
+    """All frames of the current burst side by side."""
+    ICON = QSize(300, 200)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setViewMode(QListView.ViewMode.IconMode)
+        self.setFlow(QListView.Flow.LeftToRight)
+        self.setWrapping(True)
+        self.setResizeMode(QListView.ResizeMode.Adjust)
+        self.setMovement(QListView.Movement.Static)
+        self.setUniformItemSizes(True)
+        self.setIconSize(self.ICON)
+        self.setGridSize(QSize(self.ICON.width() + 16, self.ICON.height() + 54))
+        self.setSpacing(6)
+        self.setWordWrap(True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setStyleSheet("QListWidget{background:#111317;border:none;}"
+                           "QListWidget::item{color:#cfd7de;border-radius:6px;padding:4px;}"
+                           "QListWidget::item:selected{background:#2d5a7a;color:white;border:3px solid #ffb547;}")
+        self.paths = []
+        self._rows = {}
+        blank = QPixmap(self.ICON)
+        blank.fill(QColor(30, 34, 40))
+        self._blank = QIcon(blank)
+
+    def show_group(self, paths, current):
+        if paths != self.paths:
+            self.clear()
+            self.paths = list(paths)
+            self._rows = {}
+            for i, p in enumerate(paths):
+                it = QListWidgetItem(self._blank, "")
+                it.setData(Qt.ItemDataRole.UserRole, p)
+                it.setTextAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+                self.addItem(it)
+                self._rows[p] = i
+        r = self._rows.get(current)
+        if r is not None:
+            self.setCurrentRow(r)
+            self.scrollToItem(self.item(r))
+
+    def set_thumb(self, path, img):
+        r = self._rows.get(path)
+        if r is None:
+            return
+        pm = QPixmap.fromImage(img).scaled(self.ICON, Qt.AspectRatioMode.KeepAspectRatio,
+                                           Qt.TransformationMode.SmoothTransformation)
+        self.item(r).setIcon(QIcon(pm))
+
+    def set_entry(self, path, text, color):
+        r = self._rows.get(path)
+        if r is None:
+            return
+        self.item(r).setText(text)
+        self.item(r).setForeground(QColor(color))
+
+
+class FilterDialog(QDialog):
+    """Quick filters on ISO, lens, capture time, stars and colour label."""
+
+    def __init__(self, current, lenses, t_min, t_max, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Filter photos")
+        f = QFormLayout(self)
+        self.iso_min = QSpinBox()
+        self.iso_max = QSpinBox()
+        for sb in (self.iso_min, self.iso_max):
+            sb.setRange(0, 409600)
+            sb.setSingleStep(100)
+            sb.setSpecialValueText("any")
+        self.iso_min.setValue(current.get("iso_min", 0))
+        self.iso_max.setValue(current.get("iso_max", 0))
+        row = QHBoxLayout()
+        row.addWidget(self.iso_min)
+        row.addWidget(QLabel("to"))
+        row.addWidget(self.iso_max)
+        f.addRow("ISO from", row)
+        self.lens = QComboBox()
+        self.lens.addItem("Any lens", "")
+        for ln in sorted(lenses):
+            self.lens.addItem(ln, ln)
+        i = self.lens.findData(current.get("lens", ""))
+        self.lens.setCurrentIndex(max(0, i))
+        f.addRow("Lens", self.lens)
+        self.use_time = QCheckBox("Only photos taken between")
+        self.t_from = QDateTimeEdit()
+        self.t_to = QDateTimeEdit()
+        for w, v in ((self.t_from, current.get("t_from") or t_min), (self.t_to, current.get("t_to") or t_max)):
+            w.setDisplayFormat("yyyy-MM-dd  HH:mm:ss")
+            w.setCalendarPopup(True)
+            w.setTimeSpec(Qt.TimeSpec.UTC)
+            if v:
+                w.setDateTime(QDateTime.fromSecsSinceEpoch(int(v), Qt.TimeSpec.UTC))
+        self.use_time.setChecked(bool(current.get("t_from")))
+        f.addRow(self.use_time)
+        f.addRow("From", self.t_from)
+        f.addRow("To", self.t_to)
+        self.stars = QSpinBox()
+        self.stars.setRange(0, 5)
+        self.stars.setSpecialValueText("any")
+        self.stars.setValue(current.get("min_rating", 0))
+        f.addRow("At least ★", self.stars)
+        self.label = QComboBox()
+        for name in ("Any label", "Red", "Yellow", "Green", "Blue"):
+            self.label.addItem(name, "" if name == "Any label" else name)
+        self.label.setCurrentIndex(max(0, self.label.findData(current.get("label", ""))))
+        f.addRow("Colour label", self.label)
+        note = QLabel("Photos whose details are still being read are shown until they're known.")
+        note.setStyleSheet("color:#8a96a3;")
+        note.setWordWrap(True)
+        f.addRow(note)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+                              | QDialogButtonBox.StandardButton.Reset)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        bb.button(QDialogButtonBox.StandardButton.Reset).setText("Clear filters")
+        bb.button(QDialogButtonBox.StandardButton.Reset).clicked.connect(self._clear)
+        f.addRow(bb)
+        self.cleared = False
+
+    def _clear(self):
+        self.cleared = True
+        self.accept()
+
+    def result_filters(self):
+        if self.cleared:
+            return {}
+        r = {}
+        if self.iso_min.value():
+            r["iso_min"] = self.iso_min.value()
+        if self.iso_max.value():
+            r["iso_max"] = self.iso_max.value()
+        if self.lens.currentData():
+            r["lens"] = self.lens.currentData()
+        if self.use_time.isChecked():
+            r["t_from"] = self.t_from.dateTime().toSecsSinceEpoch()
+            r["t_to"] = self.t_to.dateTime().toSecsSinceEpoch()
+        if self.stars.value():
+            r["min_rating"] = self.stars.value()
+        if self.label.currentData():
+            r["label"] = self.label.currentData()
+        return r

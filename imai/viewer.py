@@ -3,14 +3,16 @@ low-res preview can be swapped for the full-res image without the view jumping."
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QTransform
-from PySide6.QtWidgets import QFrame, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, QLabel
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QTransform
+from PySide6.QtWidgets import (QFrame, QGraphicsPixmapItem, QGraphicsRectItem, QGraphicsScene,
+                               QGraphicsView, QLabel)
 
 MAX_ZOOM = 8.0     # 800 %
 
 
 class ImageView(QGraphicsView):
     zoomChanged = Signal()
+    viewChanged = Signal()           # pan or zoom (used to keep compare views in sync)
     clicked = Signal()
 
     def __init__(self, parent=None):
@@ -19,6 +21,18 @@ class ImageView(QGraphicsView):
         self._item = QGraphicsPixmapItem()
         self._item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
         self.scene().addItem(self._item)
+        self._clip = QGraphicsPixmapItem()
+        self._clip.setZValue(1)
+        self._clip.hide()
+        self.scene().addItem(self._clip)
+        self._af = QGraphicsRectItem()
+        pen = QPen(QColor(255, 181, 71), 2.5)
+        pen.setCosmetic(True)
+        self._af.setPen(pen)
+        self._af.setZValue(2)
+        self._af.hide()
+        self.scene().addItem(self._af)
+        self._af_center = None
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
@@ -46,6 +60,10 @@ class ImageView(QGraphicsView):
         self.loading.setStyleSheet("color:#ffb547;background:rgba(0,0,0,150);padding:3px 8px;"
                                    "border-radius:4px;font-size:12px;")
         self.loading.hide()
+        self.info = QLabel(self)
+        self.info.setStyleSheet("color:#eef2f5;background:rgba(0,0,0,150);padding:4px 10px;"
+                                "border-radius:4px;font-size:12px;")
+        self.info.hide()
 
     # ---- content ---------------------------------------------------------------
     def has_image(self):
@@ -53,6 +71,8 @@ class ImageView(QGraphicsView):
 
     def clear(self, text=""):
         self._item.setPixmap(QPixmap())
+        self.set_clip(None)
+        self.set_af(None)
         self._lw = self._lh = 0
         self.setSceneRect(QRectF())
         self.show_message(text)
@@ -88,6 +108,67 @@ class ImageView(QGraphicsView):
             self.centerOn(QPointF(rel[0] * lw, rel[1] * lh))
         self.zoomChanged.emit()
 
+    # ---- overlays in image space -----------------------------------------------
+    def set_af(self, rect):
+        """rect = (cx, cy, w, h) in logical pixels, or None."""
+        if not rect or not self._lw:
+            self._af.hide()
+            self._af_center = None
+            return
+        cx, cy, w, h = rect
+        w, h = max(w, self._lw * 0.015), max(h, self._lw * 0.015)
+        self._af.setRect(QRectF(cx - w / 2, cy - h / 2, w, h))
+        self._af_center = QPointF(cx, cy)
+
+    def show_af(self, on):
+        self._af.setVisible(bool(on) and self._af_center is not None)
+
+    def af_center(self):
+        return self._af_center
+
+    def set_clip(self, img):
+        if img is None or img.isNull() or not self._lw:
+            self._clip.hide()
+            self._clip.setPixmap(QPixmap())
+            return
+        self._clip.setPixmap(QPixmap.fromImage(img))
+        self._clip.setScale(self._lw / max(1, img.width()))
+        self._clip.show()
+
+    def set_info(self, text):
+        self.info.setText(text)
+        self.info.setVisible(bool(text))
+        self.info.adjustSize()
+        self._layout_overlays()
+
+    def zoom_at_scene(self, pct, scene_pt):
+        if not self._lw:
+            return
+        self._fit = False
+        self._set_scale(max(self.fit_scale(), pct / 100 / self.dpr()))
+        self.centerOn(scene_pt)
+        self.zoomChanged.emit()
+        self._update_zoom_label()
+
+    def view_state(self):
+        if not self._lw:
+            return None
+        c = self.mapToScene(self.viewport().rect().center())
+        return self._fit, self.scale_value() * self._lw, c.x() / self._lw, c.y() / self._lh
+
+    def apply_state(self, st):
+        """Show the same framing as another view (scaled for different resolutions)."""
+        if not st or not self._lw:
+            return
+        fit, scaled, rx, ry = st
+        if fit:
+            self.fit()
+            return
+        self._fit = False
+        self._set_scale(scaled / self._lw)
+        self.centerOn(QPointF(rx * self._lw, ry * self._lh))
+        self._update_zoom_label()
+
     # ---- zoom ------------------------------------------------------------------
     def is_fit(self):
         return self._fit
@@ -114,6 +195,7 @@ class ImageView(QGraphicsView):
             self.centerOn(self._lw / 2, self._lh / 2)
         self.zoomChanged.emit()
         self._update_zoom_label()
+        self.viewChanged.emit()
 
     def _set_scale(self, s):
         self.setTransform(QTransform.fromScale(s, s))
@@ -181,6 +263,10 @@ class ImageView(QGraphicsView):
         self.clicked.emit()
         super().mousePressEvent(e)
 
+    def scrollContentsBy(self, dx, dy):
+        super().scrollContentsBy(dx, dy)
+        self.viewChanged.emit()
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
         if self._fit:
@@ -217,6 +303,7 @@ class ImageView(QGraphicsView):
         r = self.viewport().rect()
         self.message.setGeometry(r)
         self.badge.move(r.width() - self.badge.width() - 14, 14)
+        self.info.move(14, 14)
         self.zoom_label.move(14, r.height() - self.zoom_label.height() - 12)
         self.loading.adjustSize()
         self.loading.move(r.width() - self.loading.width() - 14, r.height() - self.loading.height() - 12)

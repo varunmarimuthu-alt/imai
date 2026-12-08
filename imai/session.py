@@ -14,6 +14,8 @@ import time
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
+from . import xmp
+
 PICK, REJECT = "pick", "reject"
 SESSION_FILE = ".imai-session.json"
 
@@ -74,6 +76,10 @@ class CopyWorker(QThread):
                         tmp = dst + ".imai-part"
                         shutil.copy2(src, tmp)
                         os.replace(tmp, dst)
+                elif kind == "xmp":
+                    _, path, rating, label = op
+                    self._guard(path)
+                    xmp.write(path, rating, label)
                 elif kind == "delete":
                     _, path = op
                     self._guard(path)
@@ -114,6 +120,9 @@ class Session(QObject):
             raise ValueError("The input folder can't be one of the output's Picks/Rejects folders.")
         self.states: dict = {}
         self.dests: dict = {}
+        self.ratings: dict = {}
+        self.labels: dict = {}
+        self._batch = 0
         self.undo_stack: list = []
         self.worker = CopyWorker(self.output_dir, self.input_dir, self)
         self.worker.start()
@@ -144,13 +153,19 @@ class Session(QObject):
             if rec.get("s") in (PICK, REJECT):
                 self.states[rel] = rec["s"]
                 self.dests[rel] = list(rec.get("d", []))
+            if rec.get("r"):
+                self.ratings[rel] = int(rec["r"])
+            if rec.get("l"):
+                self.labels[rel] = rec["l"]
 
     def save(self):
         data = self._read_all()
         data["sessions"][norm(self.input_dir)] = {
             "input": self.input_dir,
             "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "files": {rel: {"s": st, "d": self.dests.get(rel, [])} for rel, st in self.states.items()},
+            "files": {rel: {"s": self.states.get(rel), "d": self.dests.get(rel, []),
+                            "r": self.ratings.get(rel, 0), "l": self.labels.get(rel)}
+                      for rel in set(self.states) | set(self.ratings) | set(self.labels)},
         }
         os.makedirs(self.output_dir, exist_ok=True)
         tmp = self.session_path + ".tmp"
@@ -181,13 +196,17 @@ class Session(QObject):
             cand = os.path.join(folder, f"{stem} ({i}){ext}")
             i += 1
 
-    def set_state(self, rel, src, sidecars=(), new=None, record_undo=True):
+    def new_batch(self):
+        self._batch += 1
+        return self._batch
+
+    def set_state(self, rel, src, sidecars=(), new=None, record_undo=True, batch=None):
         old = self.states.get(rel)
         if old == new:
             return False
         if record_undo:
-            self.undo_stack.append((rel, src, tuple(sidecars), old))
-            del self.undo_stack[:-500]
+            self.undo_stack.append((rel, src, tuple(sidecars), old, batch))
+            del self.undo_stack[:-1000]
         for d in self.dests.pop(rel, []):
             self.worker.submit(("delete", d))
         if new in (PICK, REJECT):
@@ -209,6 +228,8 @@ class Session(QObject):
                     self.worker.submit(("copy", sc, d))
             self.dests[rel] = dests
             self.states[rel] = new
+            if self.ratings.get(rel) or self.labels.get(rel):
+                self._queue_xmp(rel)
         else:
             self.states.pop(rel, None)
         self._save_timer.start()
@@ -216,11 +237,47 @@ class Session(QObject):
         return True
 
     def undo(self):
+        """Undo the last decision (or the whole group from a 'keep best, reject rest')."""
         if not self.undo_stack:
             return None
-        rel, src, sidecars, old = self.undo_stack.pop()
+        rel, src, sidecars, old, batch = self.undo_stack.pop()
         self.set_state(rel, src, sidecars, old, record_undo=False)
-        return rel
+        first = rel
+        while batch is not None and self.undo_stack and self.undo_stack[-1][4] == batch:
+            rel, src, sidecars, old, _ = self.undo_stack.pop()
+            self.set_state(rel, src, sidecars, old, record_undo=False)
+            first = rel
+        return first
+
+    # ---- ratings / labels --------------------------------------------------------
+    def _xmp_path(self, rel):
+        return os.path.splitext(self.dests[rel][0])[0] + ".xmp"
+
+    def _queue_xmp(self, rel):
+        if not self.dests.get(rel):
+            return
+        xp = self._xmp_path(rel)
+        if norm(xp) not in {norm(d) for d in self.dests[rel]}:
+            self.dests[rel].append(xp)
+        self.worker.submit(("xmp", xp, self.ratings.get(rel, 0), self.labels.get(rel)))
+
+    def set_rating(self, rel, rating):
+        if rating:
+            self.ratings[rel] = int(rating)
+        else:
+            self.ratings.pop(rel, None)
+        self._queue_xmp(rel)
+        self._save_timer.start()
+        self.changed.emit(rel)
+
+    def set_label(self, rel, label):
+        if label:
+            self.labels[rel] = label
+        else:
+            self.labels.pop(rel, None)
+        self._queue_xmp(rel)
+        self._save_timer.start()
+        self.changed.emit(rel)
 
     def close(self):
         self._save_timer.stop()

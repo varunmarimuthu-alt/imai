@@ -196,6 +196,26 @@ def _apply_nikon_makernote(meta, t, entry):
     lens = mt.get(e, 0x0084)
     if isinstance(lens, list) and len(lens) == 4:
         meta.setdefault("lens_spec", lens)
+    af = mt.get(e, 0x00B7)
+    if isinstance(af, bytes):
+        area = _nikon_af_area(af, mt.e)
+        if area:
+            meta.setdefault("af_area", area)
+
+
+def _nikon_af_area(blob, e):
+    """Nikon AFInfo2 (mirrorless / live-view layouts) stores AFImageWidth, AFImageHeight,
+    AFAreaX (centre), AFAreaY (centre), AFAreaWidth, AFAreaHeight as six consecutive
+    16-bit values; their offset differs by firmware version, so locate them by shape."""
+    n = len(blob)
+    for i in range(4, n - 11):
+        W, H = struct.unpack_from(e + "HH", blob, i)
+        if not (2000 <= W <= 12000 and 0.5 * W <= H <= 0.9 * W):
+            continue
+        x, y, w, h = struct.unpack_from(e + "4H", blob, i + 4)
+        if 0 < x < W and 0 < y < H and 0 < w < W and 0 < h < H and w * h < 0.5 * W * H:
+            return (x, y, w, h, W, H)
+    return None
 
 
 def _apply_gps(meta, t, e):
@@ -294,7 +314,7 @@ def jpeg_info(buf, start: int, end: int | None = None):
 
 
 def _add_candidate(cands, buf, start, length=0, label=""):
-    if start <= 0 or start >= len(buf):
+    if cands is None or start <= 0 or start >= len(buf):
         return
     info = None
     if length:
@@ -357,6 +377,9 @@ def _parse_tiff_raw(buf, cands, meta, base=0):
         if 0x002E in e:                                   # Panasonic JpgFromRaw
             typ, cnt, voff = e[0x002E]
             _add_candidate(cands, buf, base + voff, cnt, "rw2")
+            if "date_original" not in meta:
+                for k, v in meta_from_jpeg(bytes(buf[base + voff:base + voff + min(cnt, 262144)])).items():
+                    meta.setdefault(k, v)
         # sensor size: full-resolution main image directories
         nst = _first(t.get(e, 0x00FE)) or 0
         w, hh = _first(t.get(e, 0x0100)), _first(t.get(e, 0x0101))
@@ -544,6 +567,72 @@ def load_preview(path: str, min_good_edge: int = 1000, allow_rawpy: bool = True)
     return pv
 
 
+def read_meta(path: str) -> dict:
+    """Metadata only (no preview copy, no file scan) - cheap enough for 1000s of files."""
+    meta = {}
+    with open(path, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        if size < 64:
+            return {"file_size": size}
+        mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            head = mm[:16]
+            if head.startswith(b"FUJIFILMCCD-RAW"):
+                off, ln = struct.unpack_from(">II", mm, 84)
+                meta.update(meta_from_jpeg(mm[off:off + min(ln, 262144)]))
+            elif head[4:8] == b"ftyp":
+                _parse_bmff(mm, None, meta)
+            elif head[:2] in (b"II", b"MM"):
+                _parse_tiff_raw(mm, None, meta)
+        except (struct.error, ValueError, IndexError):
+            pass
+        finally:
+            mm.close()
+    meta["file_size"] = size
+    return meta
+
+
+def capture_ts(meta) -> float | None:
+    """Capture time in seconds (with sub-seconds) or None."""
+    if not meta:
+        return None
+    dt = meta.get("date_original") or meta.get("datetime")
+    if not dt or len(dt) < 19:
+        return None
+    try:
+        import calendar
+        import time as _t
+        base = calendar.timegm(_t.strptime(dt[:19], "%Y:%m:%d %H:%M:%S"))
+    except (ValueError, OverflowError):
+        return None
+    sub = str(meta.get("subsec") or "").strip()
+    frac = float("0." + sub) if sub.isdigit() else 0.0
+    return base + frac
+
+
+def lens_name(meta) -> str:
+    if not meta:
+        return ""
+    return meta.get("lens") or (format_lens_spec(meta["lens_spec"]) if meta.get("lens_spec") else "") or ""
+
+
+def af_rect(meta, lw=1.0, lh=1.0):
+    """Focus area as (cx, cy, w, h) in the displayed (rotated) image, scaled to lw x lh."""
+    af = (meta or {}).get("af_area")
+    if not af:
+        return None
+    x, y, w, h, W, H = af
+    cx, cy, rw, rh = x / W, y / H, w / W, h / H
+    o = meta.get("orientation", 1)
+    if o == 3:
+        cx, cy = 1 - cx, 1 - cy
+    elif o == 6:
+        cx, cy, rw, rh = 1 - cy, cx, rh, rw
+    elif o == 8:
+        cx, cy, rw, rh = cy, 1 - cx, rh, rw
+    return cx * lw, cy * lh, rw * lw, rh * lh
+
+
 # --------------------------------------------------------------------------
 # Formatting for display
 # --------------------------------------------------------------------------
@@ -589,8 +678,7 @@ def describe(meta: dict, preview_size=(0, 0)) -> list[tuple[str, str]]:
     make, model = meta.get("make", ""), meta.get("model", "")
     camera = model if model.upper().startswith(make.split(" ")[0].upper()) else f"{make} {model}".strip()
     add("Camera", camera)
-    lens = meta.get("lens") or (format_lens_spec(meta["lens_spec"]) if meta.get("lens_spec") else None)
-    add("Lens", lens)
+    add("Lens", lens_name(meta))
     fl = meta.get("focal_length")
     if fl:
         f35 = meta.get("focal_length_35")
@@ -605,6 +693,8 @@ def describe(meta: dict, preview_size=(0, 0)) -> list[tuple[str, str]]:
     add("Mode", _PROGRAMS.get(meta.get("exposure_program")))
     add("Metering", _METERING.get(meta.get("metering_mode")))
     add("Focus mode", meta.get("focus_mode"))
+    if meta.get("af_area"):
+        add("Focus point", "recorded (A to show)")
     fl_ = meta.get("flash")
     if fl_ is not None:
         add("Flash", "Fired" if fl_ & 1 else "Off")

@@ -10,7 +10,7 @@ libjpeg-turbo (bundled with Qt's JPEG plugin) — IJG / BSD-style licences.
 LibRaw (via rawpy) — LibRaw LLC. LGPL v2.1 or CDDL v1.0.
   https://www.libraw.org/ · rawpy (MIT): https://github.com/letmaik/rawpy
 
-NumPy (required by rawpy) — BSD 3-Clause. https://numpy.org/
+NumPy (sharpness, clipping view; also required by rawpy) — BSD 3-Clause. https://numpy.org/
 
 Python — Python Software Foundation Licence. https://www.python.org/
 

@@ -1,7 +1,7 @@
 @echo off
 rem ======================================================================
 rem  Imai - Windows build: makes dist\Imai\Imai.exe and the installer
-rem  dist\installer\Imai-Setup-1.0.1-x64.exe
+rem  dist\installer\Imai-Setup-1.1.0-x64.exe
 rem  Needs: Python 3.11-3.13 (python.org), Inno Setup 6 (for the installer)
 rem         winget install JRSoftware.InnoSetup
 rem ======================================================================
@@ -24,6 +24,9 @@ python -m pip install -r requirements-build.txt || goto :fail
 
 echo Running tests...
 python tests\test_rawfile.py || goto :fail
+set QT_QPA_PLATFORM=offscreen
+python tests\smoke_gui.py || goto :fail
+set QT_QPA_PLATFORM=
 
 echo Building Imai.exe ...
 pyinstaller --noconfirm --clean --distpath dist --workpath build packaging\imai.spec || goto :fail
@@ -35,7 +38,7 @@ if exist "%ISCC%" (
   echo Building installer...
   "%ISCC%" packaging\installer.iss || goto :fail
   echo.
-  echo DONE: dist\installer\Imai-Setup-1.0.1-x64.exe
+  echo DONE: dist\installer\Imai-Setup-1.1.0-x64.exe
 ) else (
   echo.
   echo Imai.exe is ready in dist\Imai\  but Inno Setup 6 was not found,

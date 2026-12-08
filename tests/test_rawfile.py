@@ -68,19 +68,25 @@ def rat(tag, *pairs):
     return (tag, 5, len(pairs), b"".join(struct.pack("<II", a, b) for a, b in pairs))
 
 
-def build_fake_nef():
-    big = make_jpeg(3000, 2000)
+def build_fake_nef(date="2026:12:08 07:15:32", subsec="00", seed=0, af=True):
+    import random
+    rnd = random.Random(seed)
+    big = make_jpeg(3000, 2000, (rnd.randint(40, 220), rnd.randint(40, 220), rnd.randint(40, 220)))
     small = make_jpeg(160, 120, (10, 10, 10))
     lossless = bytes.fromhex("ffd8ffc3000b08157000020111000000ffda0008010100000000") + b"\x00" * 64 + b"\xff\xd9"
 
     mk = TiffBuilder()
-    mk.set_first(mk.ifd([ascii_(0x0007, "AF-C   "), long_(0x00A7, 12345),
-                         rat(0x0084, (180, 1), (600, 1), (56, 10), (63, 10))]))
+    afblob = b"0400" + bytes(40) + struct.pack("<6H", 8256, 5504, 4128, 2752, 600, 400) + bytes(20)
+    mk_entries = [ascii_(0x0007, "AF-C   "), long_(0x00A7, 12345),
+                  rat(0x0084, (180, 1), (600, 1), (56, 10), (63, 10))]
+    if af:
+        mk_entries.append((0x00B7, 7, len(afblob), afblob))
+    mk.set_first(mk.ifd(mk_entries))
     makernote = b"Nikon\0\x02\x10\0\0" + bytes(mk.buf)
 
     t = TiffBuilder()
     exif = t.ifd([rat(0x829A, (1, 2000)), rat(0x829D, (63, 10)), short(0x8827, 1600),
-                  ascii_(0x9003, "2026:12:08 07:15:32"), rat(0x920A, (600, 1)),
+                  ascii_(0x9003, date), ascii_(0x9291, subsec), rat(0x920A, (600, 1)),
                   (0x9204, 10, 1, struct.pack("<ii", -7, 10)),
                   short(0x8822, 3), short(0x9207, 5),
                   (0x927C, 7, len(makernote), makernote)])
@@ -158,6 +164,7 @@ def test_all():
         assert abs(m["exposure_time"] - 1 / 2000) < 1e-9 and abs(m["fnumber"] - 6.3) < 1e-9
         assert m["focus_mode"] == "AF-C" and m["shutter_count"] == 12345
         assert (m["raw_width"], m["raw_height"]) == (8256, 5504)
+        assert m["af_area"] == (4128, 2752, 600, 400, 8256, 5504), m.get("af_area")
         rows = dict(describe(m, pv.jpeg_size))
         assert rows["Shutter"] == "1/2000 s" and rows["Lens"] == "180-600mm f/5.6-6.3", rows
         assert rows["Exposure comp."] == "-0.7 EV" and rows["Camera"] == "NIKON Z 8"
@@ -179,3 +186,27 @@ def test_all():
 
 if __name__ == "__main__":
     test_all()
+
+
+def test_meta_and_af():
+    import struct as st
+    from imai.rawfile import _nikon_af_area, af_rect, capture_ts, read_meta
+    blob = b"0400" + bytes(40) + st.pack(">6H", 8256, 5504, 2000, 1500, 400, 300) + bytes(20)
+    assert _nikon_af_area(blob, ">") == (2000, 1500, 400, 300, 8256, 5504)
+    r = af_rect({"af_area": (2000, 1500, 400, 300, 8256, 5504), "orientation": 6})
+    assert abs(r[0] - (1 - 1500 / 5504)) < 1e-9 and abs(r[1] - 2000 / 8256) < 1e-9
+    t1 = capture_ts({"date_original": "2026:12:08 07:15:32", "subsec": "45"})
+    t2 = capture_ts({"date_original": "2026:12:08 07:15:33", "subsec": "05"})
+    assert abs((t2 - t1) - 0.6) < 1e-6
+    with tempfile.TemporaryDirectory() as tmp:
+        m = read_meta(_write(tmp, "a.NEF", build_fake_nef()))
+        assert m["model"] == "NIKON Z 8" and m["shutter_count"] == 12345
+        m = read_meta(_write(tmp, "b.CR3", build_fake_cr3()))
+        assert m["iso"] == 800
+        m = read_meta(_write(tmp, "c.RAF", build_fake_raf()))
+        assert m["model"] == "X-H2S"
+    print("metadata / focus-point tests passed")
+
+
+if __name__ == "__main__":
+    test_meta_and_af()

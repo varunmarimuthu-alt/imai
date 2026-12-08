@@ -33,29 +33,44 @@ NEF, NRW, CR3, CR2, CRW, ARW, SR2, SRF, RAF, ORF, RW2, RWL, DNG, PEF, SRW, IIQ, 
 ERF, MEF, MOS, KDC, DCR, MRW, X3F, GPR and more. Files without a usable embedded preview
 fall back to LibRaw (rawpy).
 
+## Features
+- **Burst view (B)** — frames shot within 1 s of each other (adjustable) are grouped; see the
+  whole burst side by side. **K** keeps the current frame and rejects the other undecided
+  frames in one go (one **Ctrl+Z** undoes it all).
+- **Sharpness score** — every frame gets a focus score measured around the camera's focus
+  point (or on the sharpest part of the frame). Shown as a percentage of the burst's best,
+  with a ★ on the sharpest; **J** jumps to it.
+- **Focus point (A)** — the AF area recorded by Nikon Z bodies is drawn on the photo, and
+  **Z** zooms to 100 % right on it.
+- **Clipping (H)** — blown highlights in red, blocked shadows in blue.
+- **Compare (C)** — pin a frame on the left and browse on the right; zoom and pan stay in sync.
+- **Stars and colour labels** — 1–5 / 0 and 6–9 (red, yellow, green, blue), written as `.xmp`
+  next to the copies in the output folder, so Lightroom, Bridge and Capture One see them.
+- **Quick filters (Ctrl+F)** — ISO range, lens, capture-time range, minimum stars, label.
+- **Card cache** — from a memory card, Imai first copies the RAWs to a fast local disk in the
+  background (nearest frames first) and reads from there. Deleted when you open another
+  folder or quit.
+
 ## Keyboard
 | Key | Action |
 |---|---|
-| **P** | Pick → copy to *Picks*, next photo |
-| **X** / **Delete** | Reject → copy to *Rejects*, next photo |
-| **U** | Clear the decision (removes the copy) |
-| **Ctrl+Z** | Undo the last decision |
-| **→ / Space**, **← / Backspace** | Next / previous |
-| **Home / End**, **N** | First / last, next undecided |
-| **Z** or double-click | Fit ↔ 100 % centred on the cursor — check the eye |
-| Mouse wheel, drag | Zoom at cursor, pan |
-| **F / 0**, **1 / 2 / 3**, **+ / −** | Fit, 100 / 200 / 50 %, zoom in / out |
-| **L** | Lock zoom & position across frames (great for bursts) |
-| **R** | Render this frame from RAW data (LibRaw) |
-| **I / S / F11** | Info panel / filmstrip / full screen |
+| **P** / **X** (or Delete) / **U** | Pick / reject (copy, then next) / clear |
+| **Ctrl+Z** | Undo |
+| **→ / Space**, **← / Backspace**, **Home / End**, **N** | Navigate, next undecided |
+| **B**, **K**, **J** | Burst view, keep best & reject rest, jump to sharpest |
+| **C**, **Shift+C** | Compare on/off, pin the current frame |
+| **Z** or double-click | Fit ↔ 100 % (on the focus point / at the cursor) |
+| **A**, **H** | Focus point, clipping overlay |
+| **F**, **Ctrl+1 / 2 / 3**, **+ / −**, wheel | Fit, 100 / 200 / 50 %, zoom |
+| **L** | Lock zoom across frames |
+| **1–5**, **0**, **6–9** | Stars, clear stars, colour labels |
+| **Ctrl+F**, **Ctrl+Shift+F** | Filters, clear filters |
+| **R** | Render from RAW (LibRaw) |
+| **I / S / F11 / Esc** | Info panel / filmstrip / full screen / leave mode |
 | **Ctrl+O**, **Ctrl+Shift+O**, **Ctrl+E** | Open input, change output, open output folder |
 
-The right-hand panel shows the camera, lens, focal length, shutter speed, aperture, ISO,
-exposure compensation, mode, metering, focus mode and shutter count (Nikon), capture time,
-sensor size, GPS and an RGB histogram with clipping warnings.
-
 ## Install (Windows)
-Run `Imai-Setup-1.0.1-x64.exe`. You can choose the install folder (any drive), install for
+Run `Imai-Setup-1.1.0-x64.exe`. You can choose the install folder (any drive), install for
 just yourself without admin rights, add a desktop shortcut, and add **“Cull with Imai”** to the
 right-click menu of folders. The installer adds a Start-menu entry and an uninstaller.
 
@@ -66,12 +81,12 @@ right-click menu of folders. The installer adds a Start-menu entry and an uninst
 ```
 build_windows.bat
 ```
-→ `dist\installer\Imai-Setup-1.0.1-x64.exe` (the app itself is in `dist\Imai\`).
+→ `dist\installer\Imai-Setup-1.1.0-x64.exe` (the app itself is in `dist\Imai\`).
 
-**macOS:** `./build_macos.sh` → `dist/Imai-1.0.1-macOS.dmg`
-**Linux:** `./build_linux.sh` → `dist/Imai-1.0.1-linux-x86_64.tar.gz` (then `Imai/install.sh`)
+**macOS:** `./build_macos.sh` → `dist/Imai-1.1.0-macOS.dmg`
+**Linux:** `./build_linux.sh` → `dist/Imai-1.1.0-linux-x86_64.tar.gz` (then `Imai/install.sh`)
 
-**All three at once:** push this folder to a GitHub repository and push a tag such as `v1.0.1`.
+**All three at once:** push this folder to a GitHub repository and push a tag such as `v1.1.0`.
 `.github/workflows/build.yml` builds the Windows installer, macOS DMG and Linux tarball and
 attaches them to a GitHub Release. You can also start it by hand from the Actions tab.
 
