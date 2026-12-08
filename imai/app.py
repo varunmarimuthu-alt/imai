@@ -23,7 +23,6 @@ QComboBox { background:#2a3038; border:1px solid #353c46; border-radius:5px; pad
 QToolBar QComboBox { margin:0 4px; font-size:13px; background:#1d2126; border:1px solid #2f353d;
                      border-radius:5px; padding:1px 6px; color:#dfe6ec; }
 QToolBar QComboBox:hover { background:#2a3038; }
-QToolBar QComboBox::drop-down { border:none; width:16px; }
 QComboBox QAbstractItemView { background:#1d2126; selection-background-color:#2d5a7a; }
 QLineEdit { background:#0f1114; border:1px solid #353c46; border-radius:4px; padding:5px; }
 QSplitter::handle { background:#23272e; width:2px; }

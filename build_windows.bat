@@ -1,7 +1,7 @@
 @echo off
 rem ======================================================================
 rem  Imai - Windows build: makes dist\Imai\Imai.exe and the installer
-rem  dist\installer\Imai-Setup-1.2.2-x64.exe
+rem  dist\installer\Imai-Setup-1.2.3-x64.exe
 rem  Needs: Python 3.11-3.13 (python.org), Inno Setup 6 (for the installer)
 rem         winget install JRSoftware.InnoSetup
 rem ======================================================================
@@ -38,7 +38,7 @@ if exist "%ISCC%" (
   echo Building installer...
   "%ISCC%" packaging\installer.iss || goto :fail
   echo.
-  echo DONE: dist\installer\Imai-Setup-1.2.2-x64.exe
+  echo DONE: dist\installer\Imai-Setup-1.2.3-x64.exe
 ) else (
   echo.
   echo Imai.exe is ready in dist\Imai\  but Inno Setup 6 was not found,

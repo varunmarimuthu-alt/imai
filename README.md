@@ -93,7 +93,7 @@ fall back to LibRaw (rawpy).
 | **Ctrl+O**, **Ctrl+Shift+O**, **Ctrl+E** | Open input, change output, open output folder |
 
 ## Install (Windows)
-Run `Imai-Setup-1.2.2-x64.exe`. You can choose the install folder (any drive), install for
+Run `Imai-Setup-1.2.3-x64.exe`. You can choose the install folder (any drive), install for
 just yourself without admin rights, add a desktop shortcut, and add **“Cull with Imai”** to the
 right-click menu of folders. The installer adds a Start-menu entry and an uninstaller.
 
@@ -104,12 +104,12 @@ right-click menu of folders. The installer adds a Start-menu entry and an uninst
 ```
 build_windows.bat
 ```
-→ `dist\installer\Imai-Setup-1.2.2-x64.exe` (the app itself is in `dist\Imai\`).
+→ `dist\installer\Imai-Setup-1.2.3-x64.exe` (the app itself is in `dist\Imai\`).
 
-**macOS:** `./build_macos.sh` → `dist/Imai-1.2.2-macOS.dmg`
-**Linux:** `./build_linux.sh` → `dist/Imai-1.2.2-linux-x86_64.tar.gz` (then `Imai/install.sh`)
+**macOS:** `./build_macos.sh` → `dist/Imai-1.2.3-macOS.dmg`
+**Linux:** `./build_linux.sh` → `dist/Imai-1.2.3-linux-x86_64.tar.gz` (then `Imai/install.sh`)
 
-**All three at once:** push this folder to a GitHub repository and push a tag such as `v1.2.2`.
+**All three at once:** push this folder to a GitHub repository and push a tag such as `v1.2.3`.
 `.github/workflows/build.yml` builds the Windows installer, macOS DMG and Linux tarball and
 attaches them to a GitHub Release. You can also start it by hand from the Actions tab.
 
