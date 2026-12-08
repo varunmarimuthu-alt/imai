@@ -19,7 +19,7 @@ GREEN, RED, AMBER = "#2fae66", "#d9473f", "#ffb547"
 class Histogram(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(110)
+        self.setFixedHeight(84)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.data = None
 
@@ -60,7 +60,7 @@ class CloseUp(QLabel):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(200)
+        self.setFixedHeight(150)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setStyleSheet("background:#0c0e11;border:1px solid #2a3038;color:#6f7b87;")
         self.setText("close-up")
@@ -88,32 +88,32 @@ class InfoPanel(QWidget):
         outer.setContentsMargins(12, 12, 12, 12)
         outer.setSpacing(10)
 
+        outer.setSpacing(6)
         self.name = QLabel("—")
-        self.name.setStyleSheet("font-size:16px;font-weight:600;color:#eef2f5;")
+        self.name.setStyleSheet("font-size:15px;font-weight:600;color:#eef2f5;")
         self.name.setWordWrap(True)
         self.position = QLabel("")
         self.position.setStyleSheet("color:#8a96a3;")
         self.state = QLabel("")
         self.state.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.state.setFixedHeight(30)
+        self.state.setFixedHeight(22)
         outer.addWidget(self.name)
         outer.addWidget(self.position)
         outer.addWidget(self.state)
 
         btns = QHBoxLayout()
-        self.pick_btn = QPushButton("✓  Pick  (P)")
-        self.reject_btn = QPushButton("✕  Reject  (X)")
-        for b, col in ((self.pick_btn, GREEN), (self.reject_btn, RED)):
+        btns.setSpacing(4)
+        self.pick_btn = QPushButton("✓ Pick (P)")
+        self.reject_btn = QPushButton("✕ Reject (X)")
+        self.clear_btn = QPushButton("Clear (U)")
+        for b, col in ((self.pick_btn, GREEN), (self.reject_btn, RED), (self.clear_btn, "#3a424d")):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            b.setMinimumHeight(38)
-            b.setStyleSheet(f"QPushButton{{background:{col};color:white;border:none;border-radius:6px;"
-                            f"font-weight:600;font-size:13px}} QPushButton:hover{{background:{col}cc}}")
+            b.setFixedHeight(26)
+            b.setStyleSheet(f"QPushButton{{background:{col};color:white;border:none;border-radius:5px;"
+                            f"font-weight:600;font-size:12px;padding:0 6px}} QPushButton:hover{{background:{col}cc}}")
             btns.addWidget(b)
         outer.addLayout(btns)
-        self.clear_btn = QPushButton("Clear decision  (U)")
-        self.clear_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        outer.addWidget(self.clear_btn)
         self.pick_btn.clicked.connect(lambda: self.pickClicked.emit())
         self.reject_btn.clicked.connect(lambda: self.rejectClicked.emit())
         self.clear_btn.clicked.connect(lambda: self.clearClicked.emit())
@@ -133,18 +133,14 @@ class InfoPanel(QWidget):
         self.grid = QGridLayout(self.grid_host)
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setHorizontalSpacing(10)
-        self.grid.setVerticalSpacing(5)
+        self.grid.setVerticalSpacing(2)
         self.grid.setColumnStretch(1, 1)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(self.grid_host)
         outer.addWidget(scroll, 1)
-
-        self.counts = QLabel("")
-        self.counts.setStyleSheet("color:#aab4be;")
-        self.counts.setWordWrap(True)
-        outer.addWidget(self.counts)
+        self.counts = QLabel("")          # counts live in the status bar now (kept for compatibility)
 
     def set_rows(self, rows):
         while self.grid.count():
@@ -153,12 +149,12 @@ class InfoPanel(QWidget):
                 w.deleteLater()
         for i, (k, v) in enumerate(rows):
             kl = QLabel(k)
-            kl.setStyleSheet("color:#8a96a3;")
+            kl.setStyleSheet("color:#8a96a3;font-size:12px;")
             kl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
             vl = QLabel(v)
             vl.setWordWrap(True)
             vl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            vl.setStyleSheet("color:#e6ebef;")
+            vl.setStyleSheet("color:#e6ebef;font-size:12px;")
             self.grid.addWidget(kl, i, 0)
             self.grid.addWidget(vl, i, 1)
         self.grid.setRowStretch(len(rows), 1)
@@ -177,6 +173,8 @@ class InfoPanel(QWidget):
 
 BORDER_ROLE = Qt.ItemDataRole.UserRole + 1
 AMBER_CUR = "#ffb547"
+BOX_WIDTH = 3          # same thickness for green / red / amber boxes
+BOX_OPACITY = 0.30
 
 
 class StateBorderDelegate(QStyledItemDelegate):
@@ -191,13 +189,17 @@ class StateBorderDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         if state in ("pick", "reject", "culled"):
-            pen = QPen(QColor(GREEN if state == "pick" else RED), 3)
+            c = QColor(GREEN if state == "pick" else RED)
+            c.setAlphaF(BOX_OPACITY)
+            pen = QPen(c, BOX_WIDTH)
             if state == "culled":
                 pen.setStyle(Qt.PenStyle.DashLine)
             painter.setPen(pen)
-            painter.drawRect(r.adjusted(5, 5, -6, -6))
+            painter.drawRect(r.adjusted(6, 6, -7, -7))
         if option.state & QStyle.StateFlag.State_Selected:
-            painter.setPen(QPen(QColor(AMBER_CUR), 4))
+            c = QColor(AMBER_CUR)
+            c.setAlphaF(BOX_OPACITY)
+            painter.setPen(QPen(c, BOX_WIDTH))
             painter.drawRect(r.adjusted(2, 2, -3, -3))
         painter.restore()
 
@@ -222,7 +224,7 @@ class Filmstrip(QListWidget):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setStyleSheet("QListWidget{background:#0f1114;border:none;border-top:1px solid #23272e;}"
                            "QListWidget::item{color:#aab4be;border-radius:4px;}"
-                           "QListWidget::item:selected{background:#2b2418;color:white;}")
+                           "QListWidget::item:selected{background:transparent;color:white;}")
         self.setItemDelegate(StateBorderDelegate(self))
         self._placeholder = QIcon(self._blank())
         self._rows = {}
@@ -302,7 +304,7 @@ class BurstGrid(QListWidget):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setStyleSheet("QListWidget{background:#111317;border:none;}"
                            "QListWidget::item{color:#cfd7de;border-radius:6px;padding:4px;}"
-                           "QListWidget::item:selected{background:#2b2418;color:white;}")
+                           "QListWidget::item:selected{background:transparent;color:white;}")
         self.setItemDelegate(StateBorderDelegate(self))
         self.paths = []
         self._rows = {}

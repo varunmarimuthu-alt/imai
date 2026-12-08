@@ -19,7 +19,9 @@ QToolBar QToolButton:checked { background:#2d5a7a; }
 QStatusBar { background:#1d2126; color:#aab4be; border-top:1px solid #262b32; }
 QPushButton { background:#2a3038; border:1px solid #353c46; border-radius:5px; padding:6px 12px; }
 QPushButton:hover { background:#333a44; }
-QComboBox { background:#2a3038; border:1px solid #353c46; border-radius:5px; padding:4px 10px; min-width:120px; }
+QComboBox { background:#2a3038; border:1px solid #353c46; border-radius:5px; padding:2px 8px; }
+QToolBar QComboBox { margin:0 4px; font-size:12px; }
+QComboBox QAbstractItemView { background:#1d2126; selection-background-color:#2d5a7a; }
 QLineEdit { background:#0f1114; border:1px solid #353c46; border-radius:4px; padding:5px; }
 QSplitter::handle { background:#23272e; width:2px; }
 QScrollBar:horizontal { height:10px; background:#0f1114; }

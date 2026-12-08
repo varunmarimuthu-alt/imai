@@ -592,6 +592,9 @@ class MainWindow(QMainWindow):
         self.filter_box = QComboBox()
         self.filter_box.addItems(FILTERS)
         self.filter_box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.filter_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.filter_box.setFixedHeight(26)
+        self.filter_box.setToolTip("Show: all photos, undecided, picks, rejects, or assist suggestions")
         self.filter_box.currentIndexChanged.connect(lambda _: self._rebuild_order())
         tb.addWidget(self.filter_box)
         self.filter_act = A("⛃ Filter…", ["Ctrl+F"], self.open_filters, toolbar=tb, menu=m_view)
@@ -1083,7 +1086,7 @@ class MainWindow(QMainWindow):
             und = len(self.files) - p - r
             txt = f"Picks {p}   ·   Rejects {r}   ·   Undecided {und}   (of {len(self.files)})"
             self.st_counts.setText(txt)
-            self.panel.counts.setText(txt.replace("   ·   ", "\n").replace("   (of", "\nTotal").rstrip(")"))
+
 
     def _on_copy_queue(self, n):
         self.st_copy.setText(f"   copying {n}…" if n else "   ✓ all copies written")

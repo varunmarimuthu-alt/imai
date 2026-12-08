@@ -1,0 +1,31 @@
+name: Real RAW test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  real-raw:
+    runs-on: ubuntu-22.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: sudo apt-get update && sudo apt-get install -y libxcb-cursor0 libegl1 fonts-dejavu
+      - run: python -m pip install -r requirements-build.txt
+      - run: python tests/test_real_raw.py
+        env: { QT_QPA_PLATFORM: offscreen }
+      - name: Publish screenshots to the ci-screens branch
+        if: always()
+        run: |
+          [ -d tests/_screens ] || exit 0
+          git config user.name "imai-ci"
+          git config user.email "imai-ci@users.noreply.github.com"
+          cp -r tests/_screens /tmp/screens
+          git checkout --orphan ci-screens
+          git rm -rq --cached . || true
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp /tmp/screens/* .
+          git add -A
+          git commit -qm "screens from run ${{ github.run_id }}"
+          git push -f origin ci-screens
