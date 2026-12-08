@@ -1,23 +1,24 @@
-Imai uses the following third-party software. Each keeps its own licence.
+Imai — fast RAW culling viewer
+Copyright (C) 2026 Varun Marimuthu. Built with AI assistance.
+Licensed under the GNU General Public License v3.0 or later (see LICENSE.txt).
 
-Qt 6 and Qt for Python (PySide6, shiboken6) — The Qt Company
-  LGPL v3. https://www.qt.io/ · https://doc.qt.io/qtforpython/
-  Imai ships Qt as separate shared libraries (not statically linked), so you can
-  replace them with your own build.
+Imai only ever COPIES files into the output folder you choose and never modifies,
+moves or deletes files in your input folder or on a memory card. Keep your own backups
+of irreplaceable photos all the same.
 
-libjpeg-turbo (bundled with Qt's JPEG plugin) — IJG / BSD-style licences.
+Third-party software used by Imai (each under its own licence):
 
-LibRaw (via rawpy) — LibRaw LLC. LGPL v2.1 or CDDL v1.0.
-  https://www.libraw.org/ · rawpy (MIT): https://github.com/letmaik/rawpy
+  Qt 6 and Qt for Python (PySide6, shiboken6) — The Qt Company. LGPL v3.
+    https://www.qt.io/  ·  https://doc.qt.io/qtforpython/
+    Shipped as separate shared libraries, so they can be replaced with your own build.
+  libjpeg-turbo (bundled with Qt's JPEG plugin) — IJG / BSD-style licences.
+  LibRaw — LibRaw LLC. LGPL v2.1 or CDDL v1.0. https://www.libraw.org/
+  rawpy — MIT. https://github.com/letmaik/rawpy
+  NumPy — BSD 3-Clause. https://numpy.org/
+  Python — Python Software Foundation Licence. https://www.python.org/
+  PyInstaller (build tool; bootloader GPL v2 with a linking exception). https://pyinstaller.org/
+  Inno Setup (installer build tool) — Inno Setup licence. https://jrsoftware.org/isinfo.php
+  Fira Sans (logo artwork only) — SIL Open Font Licence 1.1.
 
-NumPy (sharpness, clipping view; also required by rawpy) — BSD 3-Clause. https://numpy.org/
-
-Python — Python Software Foundation Licence. https://www.python.org/
-
-PyInstaller (build tool; its bootloader is GPL v2 with a linking exception
-  that allows distribution of the bundled app). https://pyinstaller.org/
-
-Inno Setup (installer, build tool) — Jordan Russell & Martijn Laan,
-  Inno Setup licence. https://jrsoftware.org/isinfo.php
-
-Fira Sans (used only in the logo/banner artwork) — SIL Open Font Licence 1.1.
+Sample RAW files used by the automated tests are downloaded at test time from
+raw.pixls.us (CC0) and are not part of this repository.

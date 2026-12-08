@@ -2212,9 +2212,13 @@ class MainWindow(QMainWindow):
         QMessageBox.about(self, f"About {__app_name__}",
                           f"<h2>{__app_name__} {__version__}</h2><p><i>{__tagline__}.</i></p>"
                           f"<p><b>Imai</b> (இமை) is Tamil for <i>eyelid</i> — decide on each frame in a blink.</p>"
-                          f"<p>Created by {__author__}. Built with AI assistance.</p>"
+                          f"<p>© 2026 {__author__}. Built with AI assistance.</p>"
+                          "<p>Free software under the <b>GNU General Public License v3</b> (or later): you may use, "
+                          "study, share and change it; versions you distribute must stay under the GPL. "
+                          "No warranty.<br><a href='https://github.com/varunmarimuthu-alt/imai'>"
+                          "github.com/varunmarimuthu-alt/imai</a></p>"
                           "<p>Uses Qt / PySide6 (LGPL v3), LibRaw via rawpy (LGPL v2.1 / CDDL), NumPy (BSD), "
-                          "Python (PSF). See NOTICE.txt for details.</p>")
+                          "Python (PSF). See NOTICE.txt.</p>")
 
     # ------------------------------------------------------------------ window events
     def dragEnterEvent(self, e):

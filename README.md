@@ -2,135 +2,152 @@
 
 # Imai — cull RAW in the blink of an eye
 
-**Imai** (இமை, Tamil for *eyelid*) is a fast RAW culling viewer for Windows, macOS and Linux.
-Point it at a card or folder, press **P** to keep a frame and **X** to reject it, and Imai
-copies each file into a *Picks* or *Rejects* folder and jumps to the next frame.
+**Imai** (இமை, Tamil for *eyelid*) is a fast, free RAW photo culling app for Windows, macOS
+and Linux, built for wildlife and bird photographers who shoot long bursts.
 
-Created by Varun Marimuthu. Built with AI assistance.
+Open a folder or card, press **P** to keep a frame and **X** to reject it. Imai copies each
+frame into a *Picks* or *Rejects* folder and moves on to the next. Your original files are never
+touched.
 
-## Why it's fast
-- **No demosaicing.** Imai pulls the camera's own embedded JPEG preview out of the RAW
-  (Nikon Z bodies embed a full-resolution one), using memory-mapped reads that touch only a
-  few kilobytes of file structure.
-- **Screen-sized decode first.** libjpeg-turbo decodes at reduced size for the monitor,
-  then the full-resolution preview loads in the background for 100 % zoom.
-- **Prefetching.** The next frames (in the direction you are moving) are already decoded
-  while you look at the current one.
-- **Copies never block you.** Files are copied on a background thread while you keep culling.
+**[⬇ Download the latest release](https://github.com/varunmarimuthu-alt/imai/releases/latest)**
 
-## Safe by design
-- Your **input folder is never modified.** Every write is checked to land inside the output
-  folder, and the output can't be inside the input folder.
-- Decisions are **copies**, never moves. Changing your mind (or **U** / **Ctrl+Z**) removes
-  only Imai's own copy from the output folder.
-- JPEGs in the input folder are ignored. Matching `.xmp` sidecars are copied too (this can be
-  turned off in Settings).
-- Progress is saved in `.imai-session.json` in the output folder. Reopen the same folder to
-  resume at the first undecided frame.
+---
 
-## Supported RAW formats
-NEF, NRW, CR3, CR2, CRW, ARW, SR2, SRF, RAF, ORF, RW2, RWL, DNG, PEF, SRW, IIQ, 3FR, FFF,
-ERF, MEF, MOS, KDC, DCR, MRW, X3F, GPR and more. Files without a usable embedded preview
-fall back to LibRaw (rawpy).
+## Why Imai
+
+- **Fast.** No RAW processing is needed to look at a photo: Imai shows the full-size JPEG the
+  camera embeds in every RAW, decodes it at screen size first, and preloads the next frames.
+- **Safe.** Decisions are *copies*. The input folder or card is only ever read, and every write is
+  checked to land inside the output folder you chose.
+- **Made for bursts.** Burst grouping, sharpness scoring, keep-best-reject-rest, compare and
+  survey views all work burst by burst.
 
 ## Features
-- **Burst view (B)** — frames shot within 1 s of each other (adjustable) are grouped; see the
-  whole burst side by side. **K** keeps the current frame and rejects the other undecided
-  frames in one go (one **Ctrl+Z** undoes it all).
-- **Sharpness score** — every frame gets a focus score measured around the camera's focus
-  point (or on the sharpest part of the frame). Shown as a percentage of the burst's best,
-  with a ★ on the sharpest; **J** jumps to it.
-- **Focus point (A)** — the AF area recorded by Nikon Z bodies is drawn on the photo, and
-  **Z** zooms to 100 % right on it.
-- **Clipping (H)** — blown highlights in red, blocked shadows in blue.
-- **Compare (C)** — in a burst, the sharpest frame is pinned on the left and you step through the
-  burst's other frames on the right; compare closes by itself when the next burst starts.
-  On a single frame, that frame is pinned and you browse on as usual. Zoom and pan stay in sync.
-  **Shift+P / Shift+X** decide the pinned frame.
-- **Stars and colour labels** — 1–5 / 0 and 6–9 (red, yellow, green, blue), written as `.xmp`
-  next to the copies in the output folder, so Lightroom, Bridge and Capture One see them.
-- **Quick filters (Ctrl+F)** — ISO range, lens, capture-time range, minimum stars, label.
-- **Close-up panel (/)** — the subject at 100 % (or 200 %) beside the full photo, centred on the
-  focus point or, if none is recorded, on the sharpest part of the frame. Optional **hold Space
-  to peek** at 100 %.
-- **Focus peaking (E)** — in-focus edges coloured; sensitivity and colour in Settings.
-- **RAW histogram** — histogram and clipping (H) measured from the RAW sensor data via LibRaw,
-  with per-channel clipped percentages; or the instant embedded-JPEG version (Settings).
-- **Survey (V)** — 2–4 frames side by side at the same zoom; Z zooms each to its own focus point.
-- **First pass** — after opening a folder Imai measures every frame and suggests the keeper of
-  each burst (◆) and the soft frames (≈). Optionally offers to reject the soft frames for you.
-- **Last pass (Ctrl+L, or automatically at the end of the folder)** — flags picks that are softer
-  than another pick in the same burst, soft picks, picks with blown highlights, and anything
-  still undecided.
-- **Card import (Ctrl+I)** — copy a card to a working folder and a backup folder at once,
-  renamed with a template, into date folders, optionally checksum-verified; then start culling.
-- **Auto-cull keeps you in charge** — when the first pass rejects soft frames, they move to the
-  end of the filmstrip so you can scroll there and pick any back. The last pass (auto-cull mode)
-  moves its flagged picks to the end *without* rejecting them, for you to keep (P) or drop (X).
-- **Filmstrip borders** — green = picked, red = rejected, dashed red = flagged by the last pass,
-  amber = the photo you're on.
-- Every one of these can be switched on/off in **Settings**.
-- **Card cache** — from a memory card, Imai first copies the RAWs to a fast local disk in the
-  background (nearest frames first) and reads from there. Deleted when you open another
-  folder or quit.
+
+**Culling**
+- Pick / reject / clear with auto-advance, and undo (a whole burst action undoes in one step).
+- Star ratings (1–5) and colour labels (6–9), written as `.xmp` next to the copies, so Lightroom,
+  Bridge and Capture One see them.
+- Filters by decision, ISO, lens, capture time, stars and colour label.
+- Progress is saved, so reopening a folder resumes at the first undecided frame.
+
+**Bursts**
+- Frames shot within 1 s of each other (adjustable) are grouped, and two camera bodies are kept apart.
+- **Burst view (B)**: the whole burst side by side.
+- **Sharpness score** for every frame, measured around the camera's focus point, or on the sharpest
+  part of the frame if none is recorded. Shown as a percentage of the burst's best, with ★ on the best.
+- **J** jumps to the sharpest frame; **K** keeps the current frame and rejects the rest.
+- **Compare (C)**: the burst's sharpest frame is pinned on the left while you step through the rest
+  on the right. Zoom and pan stay in sync, and compare closes when the next burst starts.
+- **Survey (V)**: 2–4 frames side by side; **Z** zooms each one to its own focus point.
+
+**Checking focus and exposure**
+- **Z** or double-click: 100 % on the focus point (Nikon Z) or at the cursor. Optional *hold Space to peek*.
+- **Focus point (A)** box drawn on the photo.
+- **Close-up panel (/)**: the subject at 100 % beside the full photo.
+- **Focus peaking (E)**, with adjustable sensitivity and colour.
+- **RAW histogram** and **clipping view (H)** measured from the sensor data, with per-channel
+  clipped percentages.
+
+**Assist (suggestions only, you decide)**
+- **First pass**: after a folder opens, marks each burst's keeper (◆) and soft frames (≈).
+  Optionally rejects the soft frames and moves them to the end of the filmstrip for review.
+- **Last pass (Ctrl+L)**: flags softer duplicate picks, soft picks, blown highlights and undecided
+  frames. Optionally moves flagged picks to the end, still picked, for you to confirm.
+
+**Workflow**
+- **Card import (Ctrl+I)**: copy a card to a working folder and a backup folder at once, renaming
+  with a template, sorting into date folders and optionally checksum-verifying each copy.
+- **Card cache**: when you cull straight from a card, RAWs are copied to a fast disk in the background.
+- Filmstrip boxes: green = picked, red = rejected, dashed red = flagged by the last pass, amber = current.
+- Every optional feature can be switched on or off in **Settings**.
 
 ## Keyboard
+
 | Key | Action |
 |---|---|
-| **P** / **X** (or Delete) / **U** | Pick / reject (copy, then next) / clear |
+| **P** / **X** (Delete) / **U** | Pick / reject / clear |
 | **Ctrl+Z** | Undo |
-| **→ / Space**, **← / Backspace**, **Home / End**, **N** | Navigate, next undecided |
-| **B**, **K**, **J** | Burst view, keep best & reject rest, jump to sharpest |
-| **C**, **Shift+C**, **Shift+P / X** | Compare on/off, pin the current frame, pick / reject the pinned frame |
-| **Z** or double-click | Fit ↔ 100 % (on the focus point / at the cursor) |
-| **A**, **H** | Focus point, clipping overlay |
-| **F**, **Ctrl+1 / 2 / 3**, **+ / −**, wheel | Fit, 100 / 200 / 50 %, zoom |
+| **→** Space · **←** Backspace · Home / End · **N** | Navigate · next undecided |
+| **B** · **K** · **J** | Burst view · keep best, reject rest · jump to sharpest |
+| **C** · Shift+C · Shift+P / Shift+X | Compare · pin current · decide the pinned frame |
+| **V** | Survey |
+| **Z** · **F** · Ctrl+1/2/3 · wheel | 100 % ↔ fit · fit · 100/200/50 % · zoom |
 | **L** | Lock zoom across frames |
-| **1–5**, **0**, **6–9** | Stars, clear stars, colour labels |
-| **Ctrl+F**, **Ctrl+Shift+F** | Filters, clear filters |
-| **R** | Render from RAW (LibRaw) |
-| **I / S / F11 / Esc** | Info panel / filmstrip / full screen / leave mode |
-| **Ctrl+O**, **Ctrl+Shift+O**, **Ctrl+E** | Open input, change output, open output folder |
+| **A** · **E** · **H** · **/** | Focus point · peaking · clipping · close-up panel |
+| **1–5**, **0** · **6–9** | Stars, clear · colour labels |
+| Ctrl+F · Ctrl+Shift+F | Filters · clear filters |
+| Ctrl+Shift+A · Ctrl+L | Apply first-pass suggestions · last pass |
+| Ctrl+I · Ctrl+O · Ctrl+Shift+O · Ctrl+E | Import card · open folder · change output · open output folder |
+| **R** | Render this frame from RAW data |
+| I · S · F11 · F1 | Info panel · filmstrip · full screen · all shortcuts |
 
-## Install (Windows)
-Run `Imai-Setup-1.2.3-x64.exe`. You can choose the install folder (any drive), install for
-just yourself without admin rights, add a desktop shortcut, and add **“Cull with Imai”** to the
-right-click menu of folders. The installer adds a Start-menu entry and an uninstaller.
+## Supported cameras
 
-## Build it yourself
-**Windows, easiest:** double-click `MAKE_INSTALLER.bat` — it installs Python and Inno Setup if needed and builds the installer.
+Every major RAW format: NEF, NRW, CR3, CR2, CRW, ARW, SR2, SRF, RAF, ORF, RW2, RWL, DNG, PEF,
+SRW, IIQ, 3FR, FFF, ERF, MEF, MOS, KDC, DCR, MRW, X3F, GPR and more. Tested on real files from
+the Nikon Z 8 and Z 9, Canon EOS R5 and R6, Sony A1 and A7R V, and Fujifilm X-H2S and X-T5.
 
-**Windows, manual** (Python 3.11–3.13 from python.org, plus `winget install JRSoftware.InnoSetup`):
+Known limits:
+- **Nikon High Efficiency (HE / HE★) NEFs.** LibRaw can't decode these yet, so the histogram and
+  clipping view use the camera's full-size embedded JPEG instead. Everything else works.
+- **Focus point.** Currently read from Nikon Z files shot with a focus area. Auto-area shots, and
+  other brands, use the sharpest part of the frame instead.
+
+## Install
+
+- **Windows:** run `Imai-Setup-x.y.z-x64.exe` from
+  [Releases](https://github.com/varunmarimuthu-alt/imai/releases/latest). You can pick any drive,
+  install without admin rights, and add a right-click **Cull with Imai** option to folders.
+  The installer is not code-signed, so if SmartScreen appears click **More info → Run anyway**.
+- **Linux:** unpack the `.tar.gz` and run `Imai/install.sh`.
+- **macOS:** use the `.dmg` when a release includes one (unsigned, so open it with right-click → Open).
+
+## Build from source
+
+Python 3.11–3.13.
+
 ```
-build_windows.bat
+pip install -r requirements.txt
+python run_imai.py [folder]
 ```
-→ `dist\installer\Imai-Setup-1.2.3-x64.exe` (the app itself is in `dist\Imai\`).
 
-**macOS:** `./build_macos.sh` → `dist/Imai-1.2.3-macOS.dmg`
-**Linux:** `./build_linux.sh` → `dist/Imai-1.2.3-linux-x86_64.tar.gz` (then `Imai/install.sh`)
+| Platform | Command | Output |
+|---|---|---|
+| Windows | `MAKE_INSTALLER.bat` (installs Python and Inno Setup if needed) | `dist\installer\Imai-Setup-…exe` |
+| macOS | `./build_macos.sh` | `dist/Imai-…-macOS.dmg` |
+| Linux | `./build_linux.sh` | `dist/Imai-…-linux-x86_64.tar.gz` |
 
-**All three at once:** push this folder to a GitHub repository and push a tag such as `v1.2.3`.
-`.github/workflows/build.yml` builds the Windows installer, macOS DMG and Linux tarball and
-attaches them to a GitHub Release. You can also start it by hand from the Actions tab.
+GitHub Actions builds all three and publishes a release (`.github/workflows/build.yml`).
 
-**Run from source:** `pip install -r requirements.txt` then `python run_imai.py [folder]`.
+**Tests**
+- `tests/test_rawfile.py`, `tests/test_assist.py`: the RAW engine and assist logic.
+- `tests/smoke_gui.py`: drives the real window headless through every feature.
+- `tests/test_real_raw.py`: downloads CC0 samples from [raw.pixls.us](https://raw.pixls.us) and checks
+  previews, metadata, focus points and RAW histograms.
 
-**Diagnostics:** `python -m imai.rawfile path\to\DSC_0001.NEF` prints what preview was found,
-how long extraction took, and the parsed metadata.
-
-**Icons:** `python tools/make_icons.py` regenerates every icon from the SVG logo
-(needs Pillow and `rsvg-convert`).
+**Diagnostics:** `python -m imai.rawfile FILE.NEF` prints the preview found, the timing and the metadata.
 
 ## Project layout
+
 ```
-imai/rawfile.py     RAW container parsing, embedded-preview extraction, EXIF (pure Python)
-imai/loader.py      thread-pool decoding, multi-level caches, histogram
-imai/viewer.py      zoom/pan view
-imai/session.py     decisions + background copier (non-destructive guards)
-imai/widgets.py     info panel, histogram, filmstrip
-imai/mainwindow.py  window, shortcuts, navigation
-assets/             logo (SVG), PNG/ICO/ICNS icons, installer artwork
-packaging/          PyInstaller spec, Inno Setup script, Linux desktop entry
+imai/rawfile.py      RAW parsing, embedded-preview extraction, EXIF / Nikon maker notes
+imai/loader.py       background decoding, caches, analysis jobs
+imai/analysis.py     sharpness, focus peaking, clipping, RAW histogram (LibRaw)
+imai/assist.py       first-pass / last-pass logic
+imai/session.py      decisions, background copier, XMP ratings
+imai/importer.py     card import with backup and renaming
+imai/background.py   metadata scan, burst grouping, card cache
+imai/viewer.py · survey.py · widgets.py · mainwindow.py   user interface
+assets/              logo (SVG), icons, installer artwork
+packaging/           PyInstaller spec, Inno Setup script, Linux desktop entry
 ```
 
-See `LICENSE.txt` (personal, non-commercial use) and `NOTICE.txt` (third-party credits).
+## Licence
+
+Copyright © 2026 Varun Marimuthu. Built with AI assistance.
+
+Imai is free software: you can redistribute it and/or modify it under the terms of the
+**GNU General Public License v3.0** or (at your option) any later version. It comes with **no warranty**.
+See [LICENSE.txt](LICENSE.txt). Third-party components and their licences are listed in
+[NOTICE.txt](NOTICE.txt).
