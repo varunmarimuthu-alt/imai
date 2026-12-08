@@ -23,6 +23,7 @@ from .rawfile import af_rect, load_preview, render_raw
 
 THUMB, SCREEN, FULL, RAW = 0, 1, 2, 3
 ANALYZE = 4          # background job: thumbnail + sharpness score
+RAWSTATS = 5         # background job: histogram + clipping from the RAW sensor data
 LEVEL_NAMES = {THUMB: "thumbnail", SCREEN: "preview", FULL: "full preview", RAW: "RAW render"}
 
 
@@ -111,15 +112,17 @@ class _Signals(QObject):
     image = Signal(str, int, QImage, int, int)
     info = Signal(str, object, object)          # path, meta, preview size
     hist = Signal(str, object)
-    sharp = Signal(str, object)
+    sharp = Signal(str, object, object)
+    rawstats = Signal(str, object)
     failed = Signal(str, int, str)
 
 
 class _Job(QRunnable):
-    def __init__(self, store: "PreviewStore", path: str, level: int):
+    def __init__(self, store: "PreviewStore", path: str, level: int, priority=0, sticky=False):
         super().__init__()
         self.setAutoDelete(False)
         self.store, self.path, self.level = store, path, level
+        self.priority, self.sticky = priority, sticky
         self.started = False
 
     def run(self):
@@ -135,6 +138,7 @@ class PreviewStore(QObject):
     infoReady = Signal(str)
     histReady = Signal(str)
     sharpReady = Signal(str)
+    rawStatsReady = Signal(str)
     loadFailed = Signal(str, int, str)
 
     LIMITS = {THUMB: 600, SCREEN: 10, FULL: 4, RAW: 2}
@@ -146,6 +150,7 @@ class PreviewStore(QObject):
         self._sig.info.connect(self._on_info)
         self._sig.hist.connect(self._on_hist)
         self._sig.sharp.connect(self._on_sharp)
+        self._sig.rawstats.connect(self._on_rawstats)
         self._sig.failed.connect(self._on_failed)
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(max(2, min(6, (os.cpu_count() or 4) - 1)))
@@ -155,6 +160,8 @@ class PreviewStore(QObject):
         self.analysis_edge = 1600
         self.resolver = lambda p: p          # card cache can redirect reads to a local copy
         self.sharp: dict = {}
+        self.sharp_loc: dict = {}
+        self.rawstats: OrderedDict = OrderedDict()
         self._images = {lvl: OrderedDict() for lvl in (THUMB, SCREEN, FULL, RAW)}
         self._jobs: dict = {}
         self._graveyard = deque(maxlen=1024)       # keeps finished/cancelled runnables alive safely
@@ -180,28 +187,41 @@ class PreviewStore(QObject):
     def pending(self, path, level):
         return (path, level) in self._jobs
 
-    def request(self, path: str, level: int, priority: int = 0) -> bool:
-        """Queue a decode. Returns True if the image is already cached."""
+    def request(self, path: str, level: int, priority: int = 0, sticky: bool = False) -> bool:
+        """Queue a job. Returns True if the result is already available.
+        sticky jobs (whole-folder analysis) survive cancel_pending()."""
         if level == ANALYZE:
             if path in self.sharp or path in self.errors:
+                return True
+        elif level == RAWSTATS:
+            if path in self.rawstats:
                 return True
         elif path in self._images[level]:
             self._images[level].move_to_end(path)
             return True
         key = (path, level)
-        if key in self._jobs:
+        pool = self.thumb_pool if level == ANALYZE else self.pool
+        old = self._jobs.get(key)
+        if old is not None:
+            if not old.started and priority > old.priority and pool.tryTake(old):
+                old.priority = priority          # bump a queued background job
+                old.sticky = old.sticky or sticky
+                pool.start(old, priority)
             return False
-        job = _Job(self, path, level)
+        job = _Job(self, path, level, priority, sticky)
         self._jobs[key] = job
-        (self.thumb_pool if level == ANALYZE else self.pool).start(job, priority)
+        pool.start(job, priority)
         return False
+
+    def pending_count(self, level):
+        return sum(1 for k in self._jobs if k[1] == level)
 
     def cancel_pending(self, thumbs: bool = False):
         pool = self.thumb_pool if thumbs else self.pool
-        pool.clear()
         for key, job in list(self._jobs.items()):
-            if (key[1] == ANALYZE) == thumbs and not job.started:
-                self._graveyard.append(self._jobs.pop(key))
+            if (key[1] == ANALYZE) == thumbs and not job.started and not job.sticky:
+                if pool.tryTake(job):
+                    self._graveyard.append(self._jobs.pop(key))
 
     def put(self, path, level, img, w, h):
         c = self._images[level]
@@ -210,6 +230,8 @@ class PreviewStore(QObject):
             c.popitem(last=False)
 
     def shutdown(self):
+        for key, job in list(self._jobs.items()):
+            (self.thumb_pool if key[1] == ANALYZE else self.pool).tryTake(job)
         self.pool.clear()
         self.thumb_pool.clear()
         self.pool.waitForDone(3000)
@@ -238,6 +260,9 @@ class PreviewStore(QObject):
             return pv
 
     def _work(self, path, level):
+        if level == RAWSTATS:
+            self._sig.rawstats.emit(path, analysis.raw_stats(self.resolver(path)))
+            return
         if level == RAW:
             data, w, h = render_raw(self.resolver(path))
             img = QImage(data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
@@ -248,15 +273,15 @@ class PreviewStore(QObject):
             self._sig.info.emit(path, pv.meta, pv.jpeg_size if pv.jpeg else (pv.rgb[1], pv.rgb[2]))
         if level == ANALYZE:
             img, w, h = decode_preview(pv, THUMB, self.analysis_edge)
-            score = None
+            score = loc = None
             try:
-                score = analysis.sharpness(img, af_rect(pv.meta))
+                score, loc = analysis.sharpness_info(img, af_rect(pv.meta))
             except Exception:                         # noqa: BLE001
                 pass
             thumb = img.scaled(320, 320, Qt.AspectRatioMode.KeepAspectRatio,
                                Qt.TransformationMode.SmoothTransformation)
             self._sig.image.emit(path, THUMB, thumb, w, h)
-            self._sig.sharp.emit(path, score)
+            self._sig.sharp.emit(path, score, loc)
             return
         img, w, h = decode_preview(pv, level, self.screen_edge)
         if level == SCREEN and path not in self.hist:
@@ -288,10 +313,18 @@ class PreviewStore(QObject):
         self.preview_size[path] = tuple(size) if size else (0, 0)
         self.infoReady.emit(path)
 
-    def _on_sharp(self, path, score):
+    def _on_sharp(self, path, score, loc):
         self._finish(path, ANALYZE)
         self.sharp[path] = score
+        self.sharp_loc[path] = loc
         self.sharpReady.emit(path)
+
+    def _on_rawstats(self, path, st):
+        self._finish(path, RAWSTATS)
+        self.rawstats[path] = st
+        while len(self.rawstats) > 8:
+            self.rawstats.popitem(last=False)
+        self.rawStatsReady.emit(path)
 
     def _on_hist(self, path, hist):
         self.hist[path] = hist
@@ -299,5 +332,9 @@ class PreviewStore(QObject):
 
     def _on_failed(self, path, level, msg):
         self._finish(path, level)
-        self.errors[path] = msg
+        if level == RAWSTATS:
+            self.rawstats[path] = None          # don't retry; fall back to the JPEG histogram
+            self.rawStatsReady.emit(path)
+        elif level != RAW:
+            self.errors[path] = msg
         self.loadFailed.emit(path, level, msg)

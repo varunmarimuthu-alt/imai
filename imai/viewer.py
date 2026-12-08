@@ -25,6 +25,10 @@ class ImageView(QGraphicsView):
         self._clip.setZValue(1)
         self._clip.hide()
         self.scene().addItem(self._clip)
+        self._peak = QGraphicsPixmapItem()
+        self._peak.setZValue(1.5)
+        self._peak.hide()
+        self.scene().addItem(self._peak)
         self._af = QGraphicsRectItem()
         pen = QPen(QColor(255, 181, 71), 2.5)
         pen.setCosmetic(True)
@@ -72,6 +76,7 @@ class ImageView(QGraphicsView):
     def clear(self, text=""):
         self._item.setPixmap(QPixmap())
         self.set_clip(None)
+        self.set_peak(None)
         self.set_af(None)
         self._lw = self._lh = 0
         self.setSceneRect(QRectF())
@@ -134,6 +139,19 @@ class ImageView(QGraphicsView):
         self._clip.setPixmap(QPixmap.fromImage(img))
         self._clip.setScale(self._lw / max(1, img.width()))
         self._clip.show()
+
+    def set_peak(self, img):
+        if img is None or img.isNull() or not self._lw:
+            self._peak.hide()
+            self._peak.setPixmap(QPixmap())
+            return
+        self._peak.setPixmap(QPixmap.fromImage(img))
+        self._peak.setScale(self._lw / max(1, img.width()))
+        self._peak.show()
+
+    def set_frame(self, color):
+        """Coloured border (used to mark the active frame in survey mode)."""
+        self.setStyleSheet(f"QGraphicsView{{border:3px solid {color};}}" if color else "")
 
     def set_info(self, text):
         self.info.setText(text)

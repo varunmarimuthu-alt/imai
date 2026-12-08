@@ -54,6 +54,26 @@ class Histogram(QWidget):
             p.fillRect(r.left() + 2, r.top() + 2, 5, 5, QColor(80, 140, 255))
 
 
+class CloseUp(QLabel):
+    """Enlarged crop of the subject (focus point / sharpest area) beside the full photo."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(200)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setStyleSheet("background:#0c0e11;border:1px solid #2a3038;color:#6f7b87;")
+        self.setText("close-up")
+
+    def set_image(self, img):
+        if img is None or img.isNull():
+            self.setPixmap(QPixmap())
+            self.setText("close-up")
+            return
+        self.setPixmap(QPixmap.fromImage(img).scaled(self.width() - 2, self.height() - 2,
+                                                     Qt.AspectRatioMode.KeepAspectRatio,
+                                                     Qt.TransformationMode.SmoothTransformation))
+
+
 class InfoPanel(QWidget):
     pickClicked = Signal()
     rejectClicked = Signal()
@@ -97,7 +117,15 @@ class InfoPanel(QWidget):
         self.reject_btn.clicked.connect(lambda: self.rejectClicked.emit())
         self.clear_btn.clicked.connect(lambda: self.clearClicked.emit())
 
+        self.closeup_caption = QLabel("")
+        self.closeup_caption.setStyleSheet("color:#8a96a3;font-size:11px;")
+        self.closeup = CloseUp()
+        outer.addWidget(self.closeup_caption)
+        outer.addWidget(self.closeup)
+        self.hist_caption = QLabel("")
+        self.hist_caption.setStyleSheet("color:#8a96a3;font-size:11px;")
         self.hist = Histogram()
+        outer.addWidget(self.hist_caption)
         outer.addWidget(self.hist)
 
         self.grid_host = QWidget()

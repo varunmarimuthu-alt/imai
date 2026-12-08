@@ -20,6 +20,7 @@ QCoreApplication.setOrganizationName("ImaiSmokeTest")
 QMessageBox.exec = lambda self: 0          # never block on dialogs
 QMessageBox.information = staticmethod(lambda *a, **k: 0)
 QMessageBox.warning = staticmethod(lambda *a, **k: 0)
+QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes)
 
 from imai import mainwindow  # noqa: E402
 from imai.mainwindow import MainWindow  # noqa: E402
@@ -48,7 +49,9 @@ def main():
     # burst A: 6 frames 0.1 s apart; single frame; burst B: 4 frames
     k = 0
     for i in range(6):
-        open(os.path.join(inp, f"DSC_{k:04d}.NEF"), "wb").write(build_fake_nef("2026:12:08 07:00:01", f"{i}0", seed=k)); k += 1
+        tex = "sharp" if i == 3 else "blur"
+        open(os.path.join(inp, f"DSC_{k:04d}.NEF"), "wb").write(
+            build_fake_nef("2026:12:08 07:00:01", f"{i}0", seed=k, af=False, texture=tex)); k += 1
     open(os.path.join(inp, f"DSC_{k:04d}.NEF"), "wb").write(build_fake_nef("2026:12:08 07:05:00", "00", seed=k)); k += 1
     for i in range(4):
         open(os.path.join(inp, f"DSC_{k:04d}.NEF"), "wb").write(build_fake_nef("2026:12:08 07:09:00", f"{i}5", seed=k, af=False)); k += 1
@@ -71,7 +74,15 @@ def main():
     sizes = sorted({len(g) for g in w.bursts.values()})
     assert sizes == [1, 4, 6], sizes
 
-    # focus point + zoom to it
+    # first pass: sharp frame 3 is the burst keeper, its blurred neighbours look soft
+    assert pump(lambda: w._suggest_done, 60), "first pass did not finish"
+    assert w.suggest.get(w.files[3]) == "keeper", w.suggest
+    assert w.suggest.get(w.files[1]) == "blurry", w.suggest
+    assert w.store.sharp_loc.get(w.files[3]) is not None
+
+    # focus point + zoom to it (frame 6 has a recorded Nikon AF area)
+    w.show_pos(6)
+    pump(lambda: w._shown[1] is not None)
     w._set_show_af(True)
     pump(timeout=0.3)
     assert w.view.af_center() is not None, "AF point not shown"
@@ -81,10 +92,30 @@ def main():
     assert pump(lambda: w.store.has(w.cur, FULL)), "full-res not loaded on zoom"
     w._fit()
 
-    # clipping overlay
+    # clipping overlay (RAW data unavailable for fake files -> JPEG fallback)
     w._set_show_clip(True)
+    pump(timeout=1.0)
+    assert w._clip_cache[1] is not None, "clip overlay not computed"
+    assert pump(lambda: w.cur in w.store.rawstats, 10) and "JPEG" in w.panel.hist_caption.text()
+
+    # focus peaking + close-up panel
+    w._set_show_peak(True)
     pump(timeout=0.3)
-    assert w._clip_cache[0] == w.cur, "clip overlay not computed"
+    assert w.cur in w._peak_cache and w._peak_cache[w.cur] is not None, "peaking not computed"
+    w.peak_act.setChecked(False)
+    assert pump(lambda: w.panel.closeup.pixmap() is not None and not w.panel.closeup.pixmap().isNull(), 5), "no close-up"
+
+    # hold-Space peek
+    w.s.setValue("space_peek", True)
+    w._apply_settings()
+    w._peek(True)
+    assert not w.view.is_fit()
+    w._peek(False)
+    assert w.view.is_fit()
+    w.s.setValue("space_peek", False)
+    w._apply_settings()
+    w.show_pos(0)
+    pump(lambda: w._shown[1] is not None)
 
     # ratings + label then pick
     w.rate(4)
@@ -145,6 +176,46 @@ def main():
     last = w.cur
     w.compare_act.setChecked(False)
     assert w.cur == last and w.pinned is None
+
+    # survey view: 3 frames, zoom each to its focus point, decide the active one, then leave
+    w.show_pos(0)
+    w.survey_act.setChecked(True)
+    assert pump(lambda: all(v.has_image() for v in w.survey.views), 10), "survey images missing"
+    assert w.survey.paths[0] == w.cur
+    w._survey_zoom_toggle()
+    pump(timeout=0.3)
+    assert all(not v.is_fit() for v in w.survey.views), "survey zoom"
+    w.go(1)
+    w.go(1)
+    w.go(1)
+    pump(timeout=0.3)
+    assert w.survey.paths[0] == w.order[3], w.survey.paths
+    w.survey_act.setChecked(False)
+    assert w.stack.currentWidget() is w.views
+
+    # apply first-pass suggestions, then undo them in one go
+    before = w.session.counts()
+    w.apply_suggestions(confirm=False)
+    assert w.session.counts()[1] > before[1], "nothing rejected"
+    w.undo()
+    assert w.session.counts() == before, (w.session.counts(), before)
+
+    # last pass flags undecided frames
+    w.run_last_pass()
+    assert w.flags, "last pass found nothing"
+
+    # card import with backup + rename (no culling afterwards)
+    imp_dest, imp_bak = os.path.join(tmp, "imported"), os.path.join(tmp, "backup")
+    for k_, v_ in {"import_src": inp, "import_dest": imp_dest, "import_backup": imp_bak, "import_use_backup": True,
+                   "import_template": "{date}_{name}", "import_dated": True, "import_cull": False}.items():
+        w.s.setValue(k_, v_)
+    mainwindow.ImportDialog.exec = lambda self: 1
+    w.import_card()
+    assert pump(lambda: w.importer is not None and w.importer.isFinished(), 30), "import did not finish"
+    pump(timeout=0.3)
+    got = sorted(os.listdir(os.path.join(imp_dest, "2026-12-08")))
+    assert len(got) == 11 and got[0] == "20261208_DSC_0000.NEF", got
+    assert sorted(os.listdir(os.path.join(imp_bak, "2026-12-08"))) == got
 
     # filters
     w.quick = {"min_rating": 4}

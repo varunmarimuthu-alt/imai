@@ -12,9 +12,14 @@ from PIL import Image  # test-only dependency
 from imai.rawfile import describe, jpeg_info, load_preview
 
 
-def make_jpeg(w, h, color=(200, 120, 40), exif=None):
+def make_jpeg(w, h, color=(200, 120, 40), exif=None, texture=None):
     b = io.BytesIO()
     im = Image.new("RGB", (w, h), color)
+    if texture:
+        from PIL import ImageFilter
+        im = Image.effect_noise((w, h), 80).convert("RGB")
+        if texture == "blur":
+            im = im.filter(ImageFilter.GaussianBlur(6))
     if exif is not None:
         im.save(b, "JPEG", quality=80, exif=exif)
     else:
@@ -68,10 +73,10 @@ def rat(tag, *pairs):
     return (tag, 5, len(pairs), b"".join(struct.pack("<II", a, b) for a, b in pairs))
 
 
-def build_fake_nef(date="2026:12:08 07:15:32", subsec="00", seed=0, af=True):
+def build_fake_nef(date="2026:12:08 07:15:32", subsec="00", seed=0, af=True, texture=None):
     import random
     rnd = random.Random(seed)
-    big = make_jpeg(3000, 2000, (rnd.randint(40, 220), rnd.randint(40, 220), rnd.randint(40, 220)))
+    big = make_jpeg(3000, 2000, (rnd.randint(40, 220), rnd.randint(40, 220), rnd.randint(40, 220)), texture=texture)
     small = make_jpeg(160, 120, (10, 10, 10))
     lossless = bytes.fromhex("ffd8ffc3000b08157000020111000000ffda0008010100000000") + b"\x00" * 64 + b"\xff\xd9"
 

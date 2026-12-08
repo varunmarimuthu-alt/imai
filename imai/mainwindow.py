@@ -5,26 +5,31 @@ import os
 import re
 import shutil
 
-from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QPointF, QRect, QSettings, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
-                               QMessageBox, QPushButton, QSizePolicy, QSplitter, QStackedWidget,
-                               QTextBrowser, QToolBar, QVBoxLayout, QWidget)
+                               QMessageBox, QProgressDialog, QPushButton, QSizePolicy, QSpinBox,
+                               QSplitter, QStackedWidget, QTabWidget, QTextBrowser, QToolBar,
+                               QVBoxLayout, QWidget)
 
 from . import __app_name__, __author__, __tagline__, __version__
 from .analysis import AVAILABLE as _ANALYSIS_OK
-from .analysis import clipping_overlay
+from .analysis import clipping_overlay, peaking_overlay
+from .assist import BLURRY, KEEPER, first_pass, last_pass
 from .background import CardCache, MetaScanner, group_bursts, is_removable
-from .loader import ANALYZE, FULL, RAW, SCREEN, THUMB, PreviewStore
+from .importer import TOKENS_HELP, ImportWorker
+from .loader import ANALYZE, FULL, RAW, RAWSTATS, SCREEN, THUMB, PreviewStore, apply_orientation
 from .rawfile import (RAW_EXTENSIONS, SIDECAR_EXTENSIONS, af_rect, capture_ts, describe, lens_name,
                       rawpy_available)
 from .session import PICK, REJECT, Session, is_within
+from .survey import SurveyView
 from .viewer import ImageView
 from .widgets import GREEN, RED, BurstGrid, FilterDialog, Filmstrip, InfoPanel
 from .xmp import LABEL_COLORS, LABELS
 
-FILTERS = ["All photos", "Undecided", "Picks", "Rejects"]
+FILTERS = ["All photos", "Undecided", "Picks", "Rejects", "Suggested keepers ◆", "Likely soft ≈", "Last-pass flags ⚑"]
+PEAK_COLORS = {"green": (60, 255, 90), "red": (255, 60, 60), "yellow": (255, 230, 40), "cyan": (40, 220, 255)}
 
 
 def analysis_available():
@@ -95,62 +100,225 @@ class OutputDialog(QDialog):
         return os.path.normpath(self.edit.text().strip())
 
 
+def _chk(text, val, tip=None):
+    c = QCheckBox(text)
+    c.setChecked(bool(val))
+    if tip:
+        c.setToolTip(tip)
+    return c
+
+
+def _combo(items, current):
+    c = QComboBox()
+    for label, val in items:
+        c.addItem(label, val)
+    c.setCurrentIndex(max(0, c.findData(current)))
+    return c
+
+
 class SettingsDialog(QDialog):
+    """Every optional feature can be switched on or off here."""
+
     def __init__(self, s: QSettings, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Settings")
+        self.setMinimumWidth(620)
         self.s = s
-        form = QFormLayout(self)
-        self.pick = QLineEdit(s.value("pick_name", "Picks"))
-        self.rej = QLineEdit(s.value("reject_name", "Rejects"))
-        self.side = QCheckBox("Also copy .xmp sidecar files")
-        self.side.setChecked(s.value("sidecars", True, type=bool))
-        self.rec = QCheckBox("Include subfolders when opening a folder (e.g. a card's DCIM)")
-        self.rec.setChecked(s.value("recursive", False, type=bool))
-        self.adv = QCheckBox("Auto-advance to the next photo after Pick / Reject")
-        self.adv.setChecked(s.value("auto_advance", True, type=bool))
-        self.zaf = QCheckBox("Z zooms to the camera's focus point when it is recorded")
-        self.zaf.setChecked(s.value("z_to_af", True, type=bool))
+        v = lambda k, d, t=None: s.value(k, d, type=t) if t else s.value(k, d)    # noqa: E731
+        tabs = QTabWidget()
+
+        # --- General
+        g = QWidget()
+        f = QFormLayout(g)
+        self.pick = QLineEdit(v("pick_name", "Picks"))
+        self.rej = QLineEdit(v("reject_name", "Rejects"))
+        self.side = _chk("Also copy .xmp sidecar files", v("sidecars", True, bool))
+        self.rec = _chk("Include subfolders when opening a folder (e.g. a card's DCIM)", v("recursive", False, bool))
+        self.adv = _chk("Auto-advance to the next photo after Pick / Reject", v("auto_advance", True, bool))
         self.gap = QDoubleSpinBox()
         self.gap.setRange(0.1, 10.0)
         self.gap.setSingleStep(0.1)
         self.gap.setSuffix(" s")
-        self.gap.setValue(float(s.value("burst_gap", 1.0)))
-        self.cache = QComboBox()
-        for label, val in (("Automatic — only for memory cards / removable drives", "auto"),
-                           ("Always", "always"), ("Off", "off")):
-            self.cache.addItem(label, val)
-        self.cache.setCurrentIndex(max(0, self.cache.findData(s.value("cache_mode", "auto"))))
-        self.cache_dir = QLineEdit(s.value("cache_dir", default_cache_root()))
-        form.addRow("Picks folder name", self.pick)
-        form.addRow("Rejects folder name", self.rej)
-        form.addRow(self.side)
-        form.addRow(self.rec)
-        form.addRow(self.adv)
-        form.addRow(self.zaf)
-        form.addRow("New burst after a gap of", self.gap)
-        form.addRow("Copy card to fast disk first", self.cache)
-        form.addRow("Card cache folder", self.cache_dir)
-        note = QLabel("Folder names, burst gap and cache settings apply the next time you open a folder.\n"
-                      "The card cache is a temporary copy; it is deleted when you open another folder or quit.")
+        self.gap.setValue(float(v("burst_gap", 1.0)))
+        self.cache = _combo([("Automatic — only for memory cards / removable drives", "auto"),
+                             ("Always", "always"), ("Off", "off")], v("cache_mode", "auto"))
+        self.cache_dir = QLineEdit(v("cache_dir", default_cache_root()))
+        f.addRow("Picks folder name", self.pick)
+        f.addRow("Rejects folder name", self.rej)
+        f.addRow(self.side)
+        f.addRow(self.rec)
+        f.addRow(self.adv)
+        f.addRow("New burst after a gap of", self.gap)
+        f.addRow("Copy card to fast disk first", self.cache)
+        f.addRow("Card cache folder", self.cache_dir)
+        tabs.addTab(g, "General")
+
+        # --- Viewing aids
+        va = QWidget()
+        f = QFormLayout(va)
+        self.zaf = _chk("Z zooms to the camera's focus point when it is recorded", v("z_to_af", True, bool))
+        self.closeup = _chk("Show the close-up panel (subject at 100 % beside the photo)  — key /",
+                            v("show_closeup", True, bool))
+        self.closeup_zoom = _combo([("100 %", 100), ("200 %", 200), ("50 %", 50)], int(v("closeup_zoom", 100)))
+        self.peek = _chk("Hold Space to peek at 100 % (then Space no longer means “next photo”)",
+                         v("space_peek", False, bool))
+        self.peak_on = _chk("Enable focus peaking  — key E", v("peaking_enabled", True, bool))
+        self.peak_level = _combo([("Low (only the crispest edges)", "low"), ("Medium", "medium"),
+                                  ("High (more edges)", "high")], v("peak_level", "medium"))
+        self.peak_color = _combo([("Green", "green"), ("Red", "red"), ("Yellow", "yellow"), ("Cyan", "cyan")],
+                                 v("peak_color", "green"))
+        self.hist_src = _combo([("RAW sensor data (accurate; computed in the background)", "raw"),
+                                ("Embedded JPEG preview (instant)", "jpeg")], v("hist_source", "raw"))
+        self.survey_on = _chk("Enable survey view  — key V", v("survey_enabled", True, bool))
+        self.survey_n = _combo([("2 frames", 2), ("3 frames", 3), ("4 frames", 4)], int(v("survey_count", 3)))
+        f.addRow(self.zaf)
+        f.addRow(self.closeup)
+        f.addRow("Close-up magnification", self.closeup_zoom)
+        f.addRow(self.peek)
+        f.addRow(self.peak_on)
+        f.addRow("Peaking sensitivity", self.peak_level)
+        f.addRow("Peaking colour", self.peak_color)
+        f.addRow("Histogram and clipping (H) from", self.hist_src)
+        f.addRow(self.survey_on)
+        f.addRow("Survey shows", self.survey_n)
+        tabs.addTab(va, "Viewing aids")
+
+        # --- Assist
+        asw = QWidget()
+        f = QFormLayout(asw)
+        self.first = _combo([("Off", "off"), ("Show suggestions (keeper ◆ / soft ≈) only", "suggest"),
+                             ("Show suggestions and offer to reject the soft frames", "ask")],
+                            v("first_pass", "suggest"))
+        self.last = _combo([("Off", "off"), ("Run when I reach the end of the folder", "end"),
+                            ("Only when I ask (Ctrl+L)", "manual")], v("last_pass", "end"))
+        self.ratio = QSpinBox()
+        self.ratio.setRange(20, 95)
+        self.ratio.setSuffix(" % of the burst's sharpest frame")
+        self.ratio.setValue(int(float(v("blur_ratio", 0.6)) * 100))
+        self.pick_keepers = _chk("When applying suggestions, also pick the suggested keepers",
+                                 v("apply_picks_keepers", False, bool))
+        f.addRow("Automatic first pass", self.first)
+        f.addRow("Automatic last pass", self.last)
+        f.addRow("Call a frame soft below", self.ratio)
+        f.addRow(self.pick_keepers)
+        note = QLabel("Both passes only suggest. Nothing is copied or rejected until you confirm, and one "
+                      "Ctrl+Z undoes an applied suggestion set.")
+        note.setWordWrap(True)
         note.setStyleSheet("color:#8a96a3;")
-        form.addRow(note)
+        f.addRow(note)
+        tabs.addTab(asw, "Assist")
+
+        lay = QVBoxLayout(self)
+        lay.addWidget(tabs)
+        info = QLabel("Folder names, burst gap and cache settings apply the next time you open a folder.")
+        info.setStyleSheet("color:#8a96a3;")
+        lay.addWidget(info)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self._ok)
         bb.rejected.connect(self.reject)
-        form.addRow(bb)
+        lay.addWidget(bb)
 
     def _ok(self):
         clean = lambda t, d: re.sub(r'[<>:"/\\|?*]', "", t).strip() or d     # noqa: E731
-        self.s.setValue("pick_name", clean(self.pick.text(), "Picks"))
-        self.s.setValue("reject_name", clean(self.rej.text(), "Rejects"))
-        self.s.setValue("sidecars", self.side.isChecked())
-        self.s.setValue("recursive", self.rec.isChecked())
-        self.s.setValue("auto_advance", self.adv.isChecked())
-        self.s.setValue("z_to_af", self.zaf.isChecked())
-        self.s.setValue("burst_gap", self.gap.value())
-        self.s.setValue("cache_mode", self.cache.currentData())
-        self.s.setValue("cache_dir", self.cache_dir.text().strip() or default_cache_root())
+        s = self.s
+        s.setValue("pick_name", clean(self.pick.text(), "Picks"))
+        s.setValue("reject_name", clean(self.rej.text(), "Rejects"))
+        s.setValue("sidecars", self.side.isChecked())
+        s.setValue("recursive", self.rec.isChecked())
+        s.setValue("auto_advance", self.adv.isChecked())
+        s.setValue("burst_gap", self.gap.value())
+        s.setValue("cache_mode", self.cache.currentData())
+        s.setValue("cache_dir", self.cache_dir.text().strip() or default_cache_root())
+        s.setValue("z_to_af", self.zaf.isChecked())
+        s.setValue("show_closeup", self.closeup.isChecked())
+        s.setValue("closeup_zoom", self.closeup_zoom.currentData())
+        s.setValue("space_peek", self.peek.isChecked())
+        s.setValue("peaking_enabled", self.peak_on.isChecked())
+        s.setValue("peak_level", self.peak_level.currentData())
+        s.setValue("peak_color", self.peak_color.currentData())
+        s.setValue("hist_source", self.hist_src.currentData())
+        s.setValue("survey_enabled", self.survey_on.isChecked())
+        s.setValue("survey_count", self.survey_n.currentData())
+        s.setValue("first_pass", self.first.currentData())
+        s.setValue("last_pass", self.last.currentData())
+        s.setValue("blur_ratio", self.ratio.value() / 100)
+        s.setValue("apply_picks_keepers", self.pick_keepers.isChecked())
+        self.accept()
+
+
+class ImportDialog(QDialog):
+    """Copy a card to a working folder and a backup folder at the same time."""
+
+    def __init__(self, s: QSettings, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Import memory card")
+        self.setMinimumWidth(640)
+        self.s = s
+        f = QFormLayout(self)
+        self.src = self._path_row(f, "Card / source folder", s.value("import_src", ""))
+        self.dest = self._path_row(f, "Copy to (working folder)", s.value("import_dest", ""))
+        self.use_backup = _chk("Also copy to a backup folder (e.g. another drive)", s.value("import_use_backup", True, type=bool))
+        f.addRow(self.use_backup)
+        self.backup = self._path_row(f, "Backup folder", s.value("import_backup", ""))
+        self.template = QLineEdit(s.value("import_template", "{date}_{name}"))
+        f.addRow("Rename files to", self.template)
+        hint = QLabel(TOKENS_HELP)
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#8a96a3;font-size:11px;")
+        f.addRow("", hint)
+        self.dated = _chk("Put files in date folders (2026-12-08)", s.value("import_dated", True, type=bool))
+        self.all = _chk("Also copy JPEG / HEIF / video files", s.value("import_all", False, type=bool))
+        self.verify = _chk("Verify every copy with a checksum (slower, safest)", s.value("import_verify", False, type=bool))
+        self.cull = _chk("Start culling the imported photos when done", s.value("import_cull", True, type=bool))
+        for c in (self.dated, self.all, self.verify, self.cull):
+            f.addRow(c)
+        note = QLabel("The card is only read — nothing on it is changed or deleted. Files already imported "
+                      "(same size and date) are skipped, so you can import a card again safely.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#8a96a3;")
+        f.addRow(note)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.button(QDialogButtonBox.StandardButton.Ok).setText("Import")
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        f.addRow(bb)
+
+    def _path_row(self, form, label, value):
+        row = QHBoxLayout()
+        e = QLineEdit(value)
+        b = QPushButton("Browse…")
+        b.clicked.connect(lambda: e.setText(os.path.normpath(
+            QFileDialog.getExistingDirectory(self, label, e.text()) or e.text())))
+        row.addWidget(e, 1)
+        row.addWidget(b)
+        form.addRow(label, row)
+        return e
+
+    def _ok(self):
+        src, dest, bak = self.src.text().strip(), self.dest.text().strip(), self.backup.text().strip()
+        if not os.path.isdir(src):
+            QMessageBox.warning(self, "Import", "Choose the card or source folder.")
+            return
+        if not dest:
+            QMessageBox.warning(self, "Import", "Choose where to copy the photos.")
+            return
+        for d in [dest] + ([bak] if self.use_backup.isChecked() else []):
+            if is_within(d, src):
+                QMessageBox.warning(self, "Import", "Destinations can't be on/inside the card folder.")
+                return
+        if self.use_backup.isChecked() and (not bak or is_within(bak, dest) or is_within(dest, bak)):
+            QMessageBox.warning(self, "Import", "Choose a separate backup folder (ideally on another drive).")
+            return
+        s = self.s
+        s.setValue("import_src", src)
+        s.setValue("import_dest", dest)
+        s.setValue("import_backup", bak)
+        s.setValue("import_use_backup", self.use_backup.isChecked())
+        s.setValue("import_template", self.template.text().strip() or "{name}")
+        s.setValue("import_dated", self.dated.isChecked())
+        s.setValue("import_all", self.all.isChecked())
+        s.setValue("import_verify", self.verify.isChecked())
+        s.setValue("import_cull", self.cull.isChecked())
         self.accept()
 
 
@@ -174,7 +342,11 @@ SHORTCUTS = [
           "and you browse on as usual. C again closes and continues from the photo on the right."),
     ("Shift+C", "Pin the current frame instead"),
     ("Shift+P / Shift+X", "Pick / reject the pinned (left) frame"),
+    ("V", "Survey: 2–4 frames side by side at the same zoom (Z zooms each to its own focus point)"),
     ("Z  or  double-click", "Fit ↔ 100 % (on the focus point if recorded, else at the cursor)"),
+    ("Hold Space", "Peek at 100 % while held (turn on in Settings → Viewing aids)"),
+    ("E", "Focus peaking: colour the in-focus edges"),
+    ("/", "Close-up panel: the subject at 100 % beside the photo"),
     ("A", "Show the camera's focus point"),
     ("H", "Show blown highlights (red) and blocked shadows (blue)"),
     ("Mouse wheel, drag", "Zoom at the cursor, pan"),
@@ -183,6 +355,9 @@ SHORTCUTS = [
     ("1 – 5,  0", "Star rating,  clear stars"),
     ("6 / 7 / 8 / 9", "Colour label red / yellow / green / blue (again to clear)"),
     ("Ctrl+F,  Ctrl+Shift+F", "Filter by ISO, lens, time, stars, label,  clear filters"),
+    ("Ctrl+Shift+A", "Apply first-pass suggestions (reject the soft frames; one Ctrl+Z undoes)"),
+    ("Ctrl+L", "Last pass: check your picks (softer duplicates, soft picks, blown highlights, undecided)"),
+    ("Ctrl+I", "Import a memory card to a working folder + backup folder, renaming on the way"),
     ("R", "Render this frame from the RAW data"),
     ("I / S / F11", "Info panel / filmstrip / full screen"),
     ("Ctrl+O,  Ctrl+Shift+O,  Ctrl+E", "Open input,  change output,  open output folder"),
@@ -223,7 +398,20 @@ class MainWindow(QMainWindow):
         self.burst_mode = False
         self.show_af = self.s.value("show_af", False, type=bool)
         self.show_clip = False
+        self.show_peak = False
         self._clip_cache = (None, None)
+        self._peak_cache = {}
+        self.survey_mode = False
+        self._survey_start = 0
+        self.groups: list = []
+        self.suggest: dict = {}          # first pass: path -> keeper / blurry
+        self.flags: dict = {}            # last pass: path -> [issues]
+        self._suggest_done = False
+        self._analysing = False
+        self._suggest_after_scan = None
+        self._assist_text = ""
+        self._peek_state = None
+        self.importer = None
 
         self.store = PreviewStore(self)
         scr = QGuiApplication.primaryScreen()
@@ -234,6 +422,7 @@ class MainWindow(QMainWindow):
         self.store.infoReady.connect(self._on_info)
         self.store.histReady.connect(self._on_hist)
         self.store.sharpReady.connect(self._on_sharp)
+        self.store.rawStatsReady.connect(self._on_rawstats)
         self.store.loadFailed.connect(self._on_failed)
 
         # ---- layout ----
@@ -254,6 +443,10 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.stack.addWidget(self.views)
         self.stack.addWidget(self.grid)
+        self.survey = SurveyView()
+        self.survey.activated.connect(self._survey_clicked)
+        self.survey.zoomed.connect(self._survey_zoomed)
+        self.stack.addWidget(self.survey)
 
         self.panel = InfoPanel()
         self.panel.pickClicked.connect(lambda: self.decide(PICK))
@@ -294,6 +487,9 @@ class MainWindow(QMainWindow):
 
         self._build_actions()
         self._build_status()
+        self._apply_settings()
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance().installEventFilter(self)
 
         geo = self.s.value("geometry")
         if geo:
@@ -305,7 +501,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, lambda: self.open_input(initial_folder))
 
     # ------------------------------------------------------------------ UI build
-    def _act(self, text, keys, slot, checkable=False, checked=False, toolbar=None, tip=None):
+    def _act(self, text, keys, slot, checkable=False, checked=False, toolbar=None, tip=None, menu=None):
         a = QAction(text, self)
         if keys:
             a.setShortcuts([QKeySequence(k) for k in keys])
@@ -321,73 +517,96 @@ class MainWindow(QMainWindow):
         self.addAction(a)
         if toolbar is not None:
             toolbar.addAction(a)
+        if menu is not None:
+            menu.addAction(a)
         return a
 
     def _build_actions(self):
+        mb = self.menuBar()
+        m_file, m_cull, m_view, m_help = (mb.addMenu("&File"), mb.addMenu("&Cull"),
+                                          mb.addMenu("&View"), mb.addMenu("&Help"))
         tb = QToolBar("Main")
         tb.setMovable(False)
         tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         self.addToolBar(tb)
         self.toolbar = tb
-        self._act("📂 Open", ["Ctrl+O"], lambda: self.open_input(), toolbar=tb)
-        self._act("📁 Output…", ["Ctrl+Shift+O"], self.change_output, toolbar=tb)
+        A = self._act
+        A("📂 Open", ["Ctrl+O"], lambda: self.open_input(), toolbar=tb, menu=m_file)
+        A("⤓ Import card…", ["Ctrl+I"], self.import_card, toolbar=tb, menu=m_file,
+          tip="Copy a memory card to a working folder and a backup folder")
+        A("📁 Output…", ["Ctrl+Shift+O"], self.change_output, toolbar=tb, menu=m_file)
+        A("Open output folder", ["Ctrl+E"], self.open_output_folder, menu=m_file)
+        m_file.addSeparator()
+        A("Settings…", ["Ctrl+,"], self.open_settings, menu=m_file)
+        A("Quit", ["Ctrl+Q"], self.close, menu=m_file)
         tb.addSeparator()
-        self._act("✓ Pick", ["P"], lambda: self.decide(PICK), toolbar=tb)
-        self._act("✕ Reject", ["X", "Delete"], lambda: self.decide(REJECT), toolbar=tb)
-        self._act("↶ Undo", ["Ctrl+Z"], self.undo, toolbar=tb)
+        A("✓ Pick", ["P"], lambda: self.decide(PICK), toolbar=tb, menu=m_cull)
+        A("✕ Reject", ["X", "Delete"], lambda: self.decide(REJECT), toolbar=tb, menu=m_cull)
+        A("Clear decision", ["U"], lambda: self.decide(None), menu=m_cull)
+        A("↶ Undo", ["Ctrl+Z"], self.undo, toolbar=tb, menu=m_cull)
+        m_cull.addSeparator()
+        A("Keep best", ["K"], self.keep_best, toolbar=tb, menu=m_cull, tip="Keep this frame, reject the rest of the burst")
+        A("Sharpest", ["J"], self.jump_sharpest, toolbar=tb, menu=m_cull, tip="Jump to the sharpest frame of the burst")
+        A("Pick pinned frame", ["Shift+P"], lambda: self.decide_pinned(PICK), menu=m_cull)
+        A("Reject pinned frame", ["Shift+X"], lambda: self.decide_pinned(REJECT), menu=m_cull)
+        m_cull.addSeparator()
+        self.apply_act = A("✨ Apply first-pass suggestions…", ["Ctrl+Shift+A"], self.apply_suggestions, menu=m_cull)
+        self.lastpass_act = A("⚑ Check my culling (last pass)", ["Ctrl+L"], self.run_last_pass, menu=m_cull)
+        m_cull.addSeparator()
+        for n in range(6):
+            A(f"Rate {n} ★" if n else "Clear stars", [str(n)], lambda n=n: self.rate(n), menu=m_cull)
+        for key, name in LABELS.items():
+            A(f"Label {name}", [str(key)], lambda name=name: self.label(name), menu=m_cull)
         tb.addSeparator()
-        self.burst_act = self._act("▦ Burst", ["B"], self.toggle_burst_view, checkable=True, toolbar=tb)
-        self._act("Keep best", ["K"], self.keep_best, toolbar=tb, tip="Keep this frame, reject the rest of the burst")
-        self._act("Sharpest", ["J"], self.jump_sharpest, toolbar=tb, tip="Jump to the sharpest frame of the burst")
-        self.compare_act = self._act("◫ Compare", ["C"], self.toggle_compare, checkable=True, toolbar=tb)
-        tb.addSeparator()
-        self._act("Fit", ["F"], self._fit, toolbar=tb)
-        self._act("100%", ["Ctrl+1"], lambda: self.view.zoom_to_percent(100), toolbar=tb)
-        self.lock_act = self._act("🔒 Lock zoom", ["L"], self._set_keep_zoom, checkable=True,
-                                  checked=self.view.keep_zoom, toolbar=tb)
-        self.af_act = self._act("⌖ Focus point", ["A"], self._set_show_af, checkable=True,
-                                checked=self.show_af, toolbar=tb)
-        self.clip_act = self._act("◐ Clipping", ["H"], self._set_show_clip, checkable=True, toolbar=tb)
+        self.burst_act = A("▦ Burst", ["B"], self.toggle_burst_view, checkable=True, toolbar=tb, menu=m_view)
+        self.compare_act = A("◫ Compare", ["C"], self.toggle_compare, checkable=True, toolbar=tb, menu=m_view)
+        A("Pin current frame", ["Shift+C"], self.repin, menu=m_view)
+        self.survey_act = A("⊞ Survey", ["V"], self.toggle_survey, checkable=True, toolbar=tb, menu=m_view,
+                            tip="Several frames side by side at the same zoom")
+        m_view.addSeparator()
+        A("Fit", ["F", "Ctrl+0"], self._fit, toolbar=tb, menu=m_view)
+        A("100%", ["Ctrl+1"], lambda: self._zoom_pct(100), toolbar=tb, menu=m_view)
+        A("200%", ["Ctrl+2"], lambda: self._zoom_pct(200), menu=m_view)
+        A("50%", ["Ctrl+3"], lambda: self._zoom_pct(50), menu=m_view)
+        A("Toggle zoom (focus point)", ["Z"], self._toggle_zoom, menu=m_view)
+        A("Zoom in", ["+", "=", "Ctrl++"], lambda: self.view.zoom_by(1.25), menu=m_view)
+        A("Zoom out", ["-", "Ctrl+-"], lambda: self.view.zoom_by(0.8), menu=m_view)
+        self.lock_act = A("🔒 Lock zoom", ["L"], self._set_keep_zoom, checkable=True,
+                          checked=self.view.keep_zoom, toolbar=tb, menu=m_view)
+        m_view.addSeparator()
+        self.af_act = A("⌖ Focus point", ["A"], self._set_show_af, checkable=True,
+                        checked=self.show_af, toolbar=tb, menu=m_view)
+        self.peak_act = A("✳ Peaking", ["E"], self._set_show_peak, checkable=True, toolbar=tb, menu=m_view,
+                          tip="Focus peaking: colour the in-focus edges")
+        self.clip_act = A("◐ Clipping", ["H"], self._set_show_clip, checkable=True, toolbar=tb, menu=m_view)
+        self.closeup_act = A("Close-up panel", ["/"], self._set_closeup, checkable=True,
+                             checked=self.s.value("show_closeup", True, type=bool), menu=m_view)
+        A("Render from RAW", ["R"], self.render_raw, menu=m_view)
+        m_view.addSeparator()
+        A("Info panel", ["I"], lambda: self._toggle(self.panel, "show_info"), menu=m_view)
+        A("Filmstrip", ["S"], lambda: self._toggle(self.strip, "show_strip"), menu=m_view)
+        A("Full screen", ["F11"], self._toggle_fullscreen, menu=m_view)
         tb.addSeparator()
         self.filter_box = QComboBox()
         self.filter_box.addItems(FILTERS)
         self.filter_box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.filter_box.currentIndexChanged.connect(lambda _: self._rebuild_order())
         tb.addWidget(self.filter_box)
-        self.filter_act = self._act("⛃ Filter…", ["Ctrl+F"], self.open_filters, toolbar=tb)
+        self.filter_act = A("⛃ Filter…", ["Ctrl+F"], self.open_filters, toolbar=tb, menu=m_view)
+        A("Clear filters", ["Ctrl+Shift+F"], self.clear_filters, menu=m_view)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         tb.addWidget(spacer)
-        self._act("⚙", None, self.open_settings, toolbar=tb, tip="Settings")
-        self._act("?", ["F1"], self.show_help, toolbar=tb, tip="Keyboard shortcuts")
-        self._act("About", None, self.show_about, toolbar=tb)
+        A("⚙", None, self.open_settings, toolbar=tb, tip="Settings")
+        A("Keyboard shortcuts", ["F1"], self.show_help, menu=m_help)
+        A("About Imai", None, self.show_about, menu=m_help)
 
-        self._act("Next", ["Right", "Space"], lambda: self.go(1))
-        self._act("Previous", ["Left", "Backspace"], lambda: self.go(-1))
-        self._act("First", ["Home"], lambda: self.show_pos(0))
-        self._act("Last", ["End"], lambda: self.show_pos(len(self.order) - 1))
-        self._act("Next undecided", ["N"], self.next_undecided)
-        self._act("Clear decision", ["U"], lambda: self.decide(None))
-        self._act("Re-pin", ["Shift+C"], self.repin)
-        self._act("Pick pinned", ["Shift+P"], lambda: self.decide_pinned(PICK))
-        self._act("Reject pinned", ["Shift+X"], lambda: self.decide_pinned(REJECT))
-        self._act("Toggle zoom", ["Z"], self._toggle_zoom)
-        self._act("Fit", ["Ctrl+0"], self._fit)
-        self._act("200%", ["Ctrl+2"], lambda: self.view.zoom_to_percent(200))
-        self._act("50%", ["Ctrl+3"], lambda: self.view.zoom_to_percent(50))
-        self._act("Zoom in", ["+", "=", "Ctrl++"], lambda: self.view.zoom_by(1.25))
-        self._act("Zoom out", ["-", "Ctrl+-"], lambda: self.view.zoom_by(0.8))
-        for n in range(6):
-            self._act(f"Rate {n}", [str(n)], lambda n=n: self.rate(n))
-        for key, name in LABELS.items():
-            self._act(f"Label {name}", [str(key)], lambda name=name: self.label(name))
-        self._act("Clear filters", ["Ctrl+Shift+F"], self.clear_filters)
-        self._act("RAW render", ["R"], self.render_raw)
-        self._act("Info panel", ["I"], lambda: self._toggle(self.panel, "show_info"))
-        self._act("Filmstrip", ["S"], lambda: self._toggle(self.strip, "show_strip"))
-        self._act("Full screen", ["F11"], self._toggle_fullscreen)
-        self._act("Leave", ["Escape"], self._escape)
-        self._act("Open output folder", ["Ctrl+E"], self.open_output_folder)
+        self.next_act = A("Next", ["Right", "Space"], lambda: self.go(1))
+        A("Previous", ["Left", "Backspace"], lambda: self.go(-1))
+        A("First", ["Home"], lambda: self.show_pos(0))
+        A("Last", ["End"], lambda: self.show_pos(len(self.order) - 1))
+        A("Next undecided", ["N"], self.next_undecided)
+        A("Leave", ["Escape"], self._escape)
 
     def _build_status(self):
         sb = self.statusBar()
@@ -405,14 +624,15 @@ class MainWindow(QMainWindow):
         sb.addPermanentWidget(self.st_out)
 
     # ------------------------------------------------------------------ folders
-    def open_input(self, folder=None):
+    def open_input(self, folder=None, recursive=None):
         if folder is None:
             folder = QFileDialog.getExistingDirectory(self, "Open a folder of RAW files",
                                                       self.s.value("last_input", os.path.expanduser("~")))
             if not folder:
                 return
         folder = os.path.normpath(folder)
-        recursive = self.s.value("recursive", False, type=bool)
+        if recursive is None:
+            recursive = self.s.value("recursive", False, type=bool)
         files, sidecars = scan_folder(folder, recursive)
         if not files:
             QMessageBox.information(self, __app_name__,
@@ -435,6 +655,10 @@ class MainWindow(QMainWindow):
         self.pinned = None
         self.compare_act.setChecked(False)
         self.meta_all, self.bursts, self.burst_index, self.quick = {}, {}, {}, {}
+        self.groups, self.suggest, self.flags, self._suggest_done = [], {}, {}, False
+        self._peak_cache = {}
+        if self.survey_mode:
+            self.survey_act.setChecked(False)
         self._clip_cache = (None, None)
         self._update_filter_label()
         self._start_background(folder, files)
@@ -445,6 +669,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{__app_name__} — {folder}")
         first = next((i for i, p in enumerate(self.order) if self._state(p) is None), 0)
         self.show_pos(first)
+        if self.s.value("first_pass", "suggest") != "off":
+            self._analyse_folder()
 
     def _start_background(self, folder, files):
         self.scanner = MetaScanner(files, self)
@@ -552,19 +778,26 @@ class MainWindow(QMainWindow):
             self._regroup()
             if self.quick:
                 self._rebuild_order()
+            if self._suggest_after_scan is not None and not self._analysing \
+                    and all(p in self.store.sharp or p in self.store.errors for p in self.files):
+                ask = self._suggest_after_scan
+                self._suggest_after_scan = None
+                QTimer.singleShot(0, lambda: self._compute_suggestions(ask=ask))
 
     def _on_cache_progress(self, i, n):
         self._cache_text = "card cached ✓" if i >= n else f"caching card {i}/{n}"
         self._update_bg_status()
 
     def _update_bg_status(self):
-        parts = [t for t in (getattr(self, "_scan_text", ""), getattr(self, "_cache_text", "") if self.cache else "") if t]
+        parts = [t for t in (getattr(self, "_scan_text", ""), getattr(self, "_cache_text", "") if self.cache else "",
+                             self._assist_text) if t]
         self.st_bg.setText("   ·   ".join(parts))
 
     def _regroup(self):
         gap = float(self.s.value("burst_gap", 1.0))
         groups = group_bursts(self.files, self.meta_all, gap)
         self.bursts, self.burst_index = {}, {}
+        self.groups = groups
         n = 0
         for g in groups:
             if len(g) > 1:
@@ -572,6 +805,8 @@ class MainWindow(QMainWindow):
             for p in g:
                 self.bursts[p] = g
                 self.burst_index[p] = n if len(g) > 1 else 0
+        if self._suggest_done:
+            self._compute_suggestions(ask=False)
         self._refresh_entries(self.order)
         if self.cur:
             self._refresh_current_ui()
@@ -632,7 +867,16 @@ class MainWindow(QMainWindow):
         cur = self.cur if keep else None
         f = FILTERS[self.filter_box.currentIndex()]
         want = {"Undecided": None, "Picks": PICK, "Rejects": REJECT}
-        base = self.files if f == "All photos" else [p for p in self.files if self._state(p) == want[f]]
+        if f.startswith("Suggested keepers"):
+            base = [p for p in self.files if self.suggest.get(p) == KEEPER]
+        elif f.startswith("Likely soft"):
+            base = [p for p in self.files if self.suggest.get(p) == BLURRY]
+        elif f.startswith("Last-pass"):
+            base = [p for p in self.files if p in self.flags]
+        elif f == "All photos":
+            base = self.files
+        else:
+            base = [p for p in self.files if self._state(p) == want[f]]
         self.order = [p for p in base if self._passes(p)]
         self.strip.populate(self.order)
         self._refresh_entries(self.order)
@@ -673,8 +917,9 @@ class MainWindow(QMainWindow):
         name = os.path.basename(path)
         mark = {PICK: "✓ ", REJECT: "✕ "}.get(st, "")
         pct, best = self._rel_sharp(path)
+        sug = {KEEPER: "◆", BLURRY: "≈soft"}.get(self.suggest.get(path), "")
         line2 = " ".join(x for x in (("★" * r) if r else "", f"◉{pct}" + ("★" if best else "") if pct is not None and len(self._burst(path)) > 1 else "",
-                                      "●" if lab else "") if x)
+                                      sug, "⚑" if path in self.flags else "", "●" if lab else "") if x)
         color = {PICK: GREEN, REJECT: RED}.get(st) or (LABEL_COLORS.get(lab) if lab else "#aab4be")
         return mark + name + ("\n" + line2 if line2 else ""), color
 
@@ -745,6 +990,8 @@ class MainWindow(QMainWindow):
         self.strip.center_on(pos)
         if self.burst_mode:
             self._show_grid()
+        if self.survey_mode:
+            self._survey_refresh()
         self._thumb_timer.start()
 
     def _refresh_current_ui(self):
@@ -755,7 +1002,8 @@ class MainWindow(QMainWindow):
         sub = os.path.dirname(self._rel(path))
         self.panel.position.setText(f"{self.pos + 1} of {len(self.order)}" + (f"   ·   {sub}" if sub not in ("", ".") else ""))
         self._update_info(path)
-        self.panel.hist.set_data(self.store.hist.get(path))
+        self._update_hist(path)
+        self._update_closeup()
         st = self._state(path)
         self.panel.set_state(st)
         self.view.set_badge({PICK: "✓ PICK", REJECT: "✕ REJECT"}.get(st, ""), {PICK: GREEN, REJECT: RED}.get(st, ""))
@@ -800,6 +1048,11 @@ class MainWindow(QMainWindow):
         if pct is not None:
             rows.append(("Sharpness", (f"{pct}% of burst best" + ("  ★" if best else "")) if len(g) > 1
                          else f"{self.store.sharp.get(path):.0f}"))
+        sug = self.suggest.get(path)
+        if sug:
+            rows.append(("First pass", "◆ suggested keeper" if sug == KEEPER else "≈ looks soft"))
+        for msg in self.flags.get(path, []):
+            rows.append(("Last pass ⚑", msg))
         if meta is None:
             rows.append(("", "reading…"))
         else:
@@ -897,20 +1150,84 @@ class MainWindow(QMainWindow):
         meta = self._meta(path)
         view.set_af(af_rect(meta, w, h) if meta else None)
         view.show_af(self.show_af)
-        if self.show_clip and view is self.view:
-            if self._clip_cache[0] != path:
-                src = self.store.get(path, SCREEN) or self.store.get(path, FULL)
-                ov = None
-                if src:
-                    img = src[0]
-                    if max(img.width(), img.height()) > self.store.screen_edge:
-                        img = img.scaled(self.store.screen_edge, self.store.screen_edge,
-                                         Qt.AspectRatioMode.KeepAspectRatio)
-                    ov = clipping_overlay(img)
-                self._clip_cache = (path, ov) if ov is not None else (None, None)
-            view.set_clip(self._clip_cache[1])
+        main = view is self.view
+        # focus peaking (main view and survey views)
+        if self.show_peak and (main or view in self.survey.views):
+            view.set_peak(self._peak_for(path))
+        else:
+            view.set_peak(None)
+        if self.show_clip and main:
+            view.set_clip(self._clip_for(path))
         else:
             view.set_clip(None)
+
+    def _screen_img(self, path):
+        src = self.store.get(path, SCREEN) or self.store.get(path, FULL)
+        if not src:
+            return None
+        img = src[0]
+        if max(img.width(), img.height()) > self.store.screen_edge:
+            img = img.scaled(self.store.screen_edge, self.store.screen_edge, Qt.AspectRatioMode.KeepAspectRatio)
+        return img
+
+    def _peak_for(self, path):
+        if path in self._peak_cache:
+            return self._peak_cache[path]
+        img = self._screen_img(path)
+        if img is None:
+            return None
+        ov = peaking_overlay(img, self.s.value("peak_level", "medium"),
+                             PEAK_COLORS.get(self.s.value("peak_color", "green"), (60, 255, 90)))
+        self._peak_cache[path] = ov
+        while len(self._peak_cache) > 8:
+            self._peak_cache.pop(next(iter(self._peak_cache)))
+        return ov
+
+    def _use_raw_stats(self):
+        return self.s.value("hist_source", "raw") == "raw" and rawpy_available() and analysis_available()
+
+    def _clip_for(self, path):
+        key = (path, "raw" if self._use_raw_stats() else "jpeg")
+        if self._clip_cache[0] == key:
+            return self._clip_cache[1]
+        ov = None
+        if key[1] == "raw":
+            st = self.store.rawstats.get(path)
+            if st:
+                meta = self._meta(path) or {}
+                ov = apply_orientation(st["mask"], meta.get("orientation", 1))
+            elif path not in self.store.rawstats:
+                self.store.request(path, RAWSTATS, 1200)
+        if ov is None:
+            img = self._screen_img(path)
+            ov = clipping_overlay(img) if img is not None else None
+            if key[1] == "raw" and path not in self.store.rawstats:
+                key = (None, None)          # temporary JPEG version until the RAW data arrives
+        if ov is not None:
+            self._clip_cache = (key, ov)
+        return ov
+
+    def _update_hist(self, path):
+        st = self.store.rawstats.get(path) if self._use_raw_stats() else None
+        if st:
+            c = st["clip"]
+            self.panel.hist_caption.setText(f"RAW histogram (−12 … 0 EV)   clipped  R {c['r']:.1f}%  "
+                                            f"G {c['g']:.1f}%  B {c['b']:.1f}%")
+            self.panel.hist.set_data(st)
+        else:
+            self.panel.hist_caption.setText("Histogram (embedded JPEG)" +
+                                            ("  · RAW data loading…" if self._use_raw_stats()
+                                             and path not in self.store.rawstats else ""))
+            self.panel.hist.set_data(self.store.hist.get(path))
+
+    def _on_rawstats(self, path):
+        if path != self.cur:
+            return
+        self._update_hist(path)
+        if self.show_clip and self._shown[0] == path and self._shown[1] is not None:
+            got = self.store.get(path, self._shown[1])
+            if got:
+                self._apply_overlays(self.view, path, got[1], got[2])
 
     def _sync(self, src, dst):
         if self._syncing or not self.pinned or self._in_display:
@@ -942,6 +1259,12 @@ class MainWindow(QMainWindow):
             st.request(self.pinned, SCREEN, 990)
             if not self.view2.is_fit():
                 st.request(self.pinned, FULL, 930)
+        if self.survey_mode:
+            for i, p in enumerate(self.survey.paths):
+                if p:
+                    st.request(p, SCREEN, 990 - i)
+                    if self.survey.views and not self.survey.views[0].is_fit():
+                        st.request(p, FULL, 960 - i)
         pri = 800
         d = self._dir
         for step in (1, 2, 3, -1, 4, 5, -2, 6):
@@ -954,6 +1277,8 @@ class MainWindow(QMainWindow):
     def _preload_full(self):
         if self.cur:
             self.store.request(self.cur, FULL, 100)
+            if self._use_raw_stats():
+                self.store.request(self.cur, RAWSTATS, 60)
 
     def _request_thumbs(self):
         """Background analysis (thumbnail + sharpness): current burst first, then the visible strip."""
@@ -993,6 +1318,10 @@ class MainWindow(QMainWindow):
             self._display_best(new_photo=self._shown[0] != path or self._shown[1] is None)
         if path == self.pinned:
             self._display_pinned(new_photo=self._shown2[0] != path)
+        if self.survey_mode and path in self.survey.paths:
+            self._survey_refresh()
+        if path == self.cur and level in (SCREEN, FULL):
+            self._update_closeup()
 
     def _on_info(self, path):
         if path == self.cur:
@@ -1004,9 +1333,19 @@ class MainWindow(QMainWindow):
 
     def _on_hist(self, path):
         if path == self.cur:
-            self.panel.hist.set_data(self.store.hist.get(path))
+            self._update_hist(path)
 
     def _on_sharp(self, path):
+        if self._analysing:
+            done = sum(1 for p in self.files if p in self.store.sharp or p in self.store.errors)
+            self._assist_text = f"first pass {done}/{len(self.files)}"
+            if done >= len(self.files):
+                self._analysing = False
+                self._assist_text = ""
+                self._compute_suggestions(ask=True)
+            self._update_bg_status()
+        if path == self.cur:
+            self._update_closeup()
         if self.pinned and self._pin_auto and self.compare_burst and path in self.compare_burst:
             best = self._sharpest(self.compare_burst)
             if best is not None:
@@ -1039,6 +1378,8 @@ class MainWindow(QMainWindow):
         if not path or not self.session:
             return
         self.session.set_state(self._rel(path), self._src(path), self.sidecars.get(path, ()), state)
+        if self.flags:
+            self._compute_last_pass()
         self._refresh_entries([path])
         self._refresh_current_ui()
         if advance and state is not None and self.s.value("auto_advance", True, type=bool):
@@ -1137,12 +1478,22 @@ class MainWindow(QMainWindow):
         und = len(self.files) - p - r
         box = QMessageBox(self)
         box.setWindowTitle("End of folder")
-        box.setText(f"<b>You reached the last photo.</b><br><br>Picks: {p}<br>Rejects: {r}<br>Undecided: {und}")
+        text = f"<b>You reached the last photo.</b><br><br>Picks: {p}<br>Rejects: {r}<br>Undecided: {und}"
+        review_b = None
+        if self.s.value("last_pass", "end") == "end":
+            summary = self._compute_last_pass()
+            if summary:
+                text += "<br><br><b>Last pass found:</b><br>" + "<br>".join(f"⚑ {v} × {k}" for k, v in summary.items())
+        box.setText(text)
+        if self.flags:
+            review_b = box.addButton("Review flagged photos", QMessageBox.ButtonRole.ActionRole)
         open_b = box.addButton("Open Picks folder", QMessageBox.ButtonRole.AcceptRole)
         und_b = box.addButton("Go to first undecided", QMessageBox.ButtonRole.ActionRole) if und else None
         box.addButton("Stay here", QMessageBox.ButtonRole.RejectRole)
         box.exec()
-        if box.clickedButton() is open_b:
+        if review_b is not None and box.clickedButton() is review_b:
+            self._show_flags()
+        elif box.clickedButton() is open_b:
             QDesktopServices.openUrl(QUrl.fromLocalFile(self.session.pick_dir))
         elif und_b is not None and box.clickedButton() is und_b:
             self.pos = -1
@@ -1153,6 +1504,8 @@ class MainWindow(QMainWindow):
         if on and not self.cur:
             self.burst_act.setChecked(False)
             return
+        if on and self.survey_mode:
+            self.survey_act.setChecked(False)
         self.burst_mode = on
         if on:
             self._show_grid()
@@ -1214,6 +1567,8 @@ class MainWindow(QMainWindow):
                 return
             if self.burst_mode:
                 self.burst_act.setChecked(False)
+            if self.survey_mode:
+                self.survey_act.setChecked(False)
             g = self._burst(self.cur)
             self.view2.show()
             half = max(200, self.views.width() // 2)
@@ -1274,6 +1629,391 @@ class MainWindow(QMainWindow):
         self._pin(self.cur)
         self._refresh_current_ui()
 
+    # ------------------------------------------------------------------ settings, peek, close-up, peaking
+    def _apply_settings(self):
+        s = self.s
+        self._peek_enabled = s.value("space_peek", False, type=bool)
+        self.next_act.setShortcuts([QKeySequence("Right")] + ([] if self._peek_enabled else [QKeySequence("Space")]))
+        peak_ok = s.value("peaking_enabled", True, type=bool)
+        if not peak_ok and self.peak_act.isChecked():
+            self.peak_act.setChecked(False)
+        self.peak_act.setEnabled(peak_ok)
+        self.peak_act.setVisible(peak_ok)
+        survey_ok = s.value("survey_enabled", True, type=bool)
+        if not survey_ok and self.survey_act.isChecked():
+            self.survey_act.setChecked(False)
+        self.survey_act.setEnabled(survey_ok)
+        self.survey_act.setVisible(survey_ok)
+        if self.survey_mode:
+            self.survey.set_count(int(s.value("survey_count", 3)))
+            for v in self.survey.views:
+                v.keep_zoom = True
+            self.survey.paths = [None] * self.survey.count()
+            self._survey_refresh()
+        self.closeup_act.blockSignals(True)
+        self.closeup_act.setChecked(s.value("show_closeup", True, type=bool))
+        self.closeup_act.blockSignals(False)
+        self.apply_act.setEnabled(s.value("first_pass", "suggest") != "off")
+        self._update_closeup()
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if (getattr(self, "_peek_enabled", False) and t in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
+                and ev.key() == Qt.Key.Key_Space and not ev.isAutoRepeat() and self.isActiveWindow()):
+            from PySide6.QtWidgets import QApplication
+            if QApplication.activeModalWidget() is None and not isinstance(QApplication.focusWidget(), QLineEdit):
+                self._peek(t == QEvent.Type.KeyPress)
+                return True
+        return super().eventFilter(obj, ev)
+
+    def _focus_point(self, view, path):
+        """Where to zoom: the camera's focus point, else the sharpest area, else None."""
+        c = view.af_center()
+        if c is not None:
+            return c
+        loc = self.store.sharp_loc.get(path)
+        got = self.store.get(path, SCREEN) or self.store.get(path, FULL)
+        if loc and got:
+            return QPointF(loc[0] * got[1], loc[1] * got[2])
+        return None
+
+    def _peek(self, on):
+        v = self.view
+        if on:
+            if self._peek_state is not None or not v.has_image() or self.stack.currentWidget() is not self.views:
+                return
+            self._peek_state = v.view_state()
+            c = self._focus_point(v, self.cur)
+            if c is not None:
+                v.zoom_at_scene(100, c)
+            else:
+                v.zoom_to_percent(100)
+        elif self._peek_state is not None:
+            st, self._peek_state = self._peek_state, None
+            v.apply_state(st)
+            self._on_zoom()
+
+    def _zoom_pct(self, pct):
+        if self.survey_mode:
+            self.survey.each(lambda v: v.zoom_to_percent(pct))
+        else:
+            self.view.zoom_to_percent(pct)
+
+    def _set_show_peak(self, on):
+        if on and not analysis_available():
+            self.peak_act.setChecked(False)
+            self.statusBar().showMessage("Focus peaking needs NumPy (included in the installer).", 5000)
+            return
+        self.show_peak = on
+        self._reapply_overlays()
+
+    def _reapply_overlays(self):
+        if self.cur and self._shown[1] is not None:
+            got = self.store.get(self.cur, self._shown[1])
+            if got:
+                self._apply_overlays(self.view, self.cur, got[1], got[2])
+        if self.survey_mode:
+            for v, p in zip(self.survey.views, self.survey.paths):
+                if p and v.has_image():
+                    got = self.store.get(p, SCREEN) or self.store.get(p, FULL)
+                    if got:
+                        self._apply_overlays(v, p, got[1], got[2])
+
+    def _set_closeup(self, on):
+        self.s.setValue("show_closeup", on)
+        self._update_closeup()
+
+    def _update_closeup(self):
+        on = self.closeup_act.isChecked()
+        self.panel.closeup.setVisible(on)
+        self.panel.closeup_caption.setVisible(on)
+        path = self.cur
+        if not on or not path or not self.panel.isVisible():
+            return
+        full = self.store.get(path, FULL)
+        src = full or self.store.get(path, SCREEN)
+        if not src:
+            self.panel.closeup.set_image(None)
+            return
+        img, lw, lh = src
+        meta = self._meta(path)
+        r = af_rect(meta, 1, 1) if meta else None
+        loc = self.store.sharp_loc.get(path)
+        if r:
+            cx, cy, what = r[0], r[1], "focus point"
+        elif loc:
+            cx, cy, what = loc[0], loc[1], "sharpest area"
+        else:
+            cx, cy, what = 0.5, 0.5, "centre"
+        zoom = int(self.s.value("closeup_zoom", 100)) / 100
+        dpr = self.devicePixelRatioF() or 1.0
+        cw = max(40, self.panel.closeup.width()) * dpr / zoom
+        ch = max(40, self.panel.closeup.height()) * dpr / zoom
+        k = img.width() / max(1, lw)
+        rect = QRect(int(cx * lw * k - cw * k / 2), int(cy * lh * k - ch * k / 2),
+                     max(1, int(cw * k)), max(1, int(ch * k))).intersected(img.rect())
+        self.panel.closeup.set_image(img.copy(rect))
+        self.panel.closeup_caption.setText(f"Close-up · {what} · {int(zoom * 100)} %"
+                                           + ("" if full else "  (sharpening when full resolution loads)"))
+        if not full:
+            self.store.request(path, FULL, 500)
+
+    # ------------------------------------------------------------------ survey
+    def toggle_survey(self, on):
+        if on:
+            if not self.cur:
+                self.survey_act.setChecked(False)
+                return
+            if self.burst_mode:
+                self.burst_act.setChecked(False)
+            if self.pinned:
+                self.compare_act.setChecked(False)
+            self.survey_mode = True
+            self.survey.set_count(int(self.s.value("survey_count", 3)))
+            for v in self.survey.views:
+                v.keep_zoom = True
+                v.clear()
+            self.survey.paths = [None] * self.survey.count()
+            self.survey.shown = [None] * self.survey.count()
+            self._survey_start = self.pos
+            self.stack.setCurrentWidget(self.survey)
+            self._survey_refresh()
+            self._prefetch()
+            self.statusBar().showMessage("Survey: Z zooms every frame to its own focus point; zoom/pan move "
+                                         "together; P / X decide the highlighted frame.", 6000)
+        else:
+            self.survey_mode = False
+            self.stack.setCurrentWidget(self.views)
+
+    def _survey_refresh(self):
+        if not self.survey_mode or not self.order:
+            return
+        sv = self.survey
+        n = sv.count()
+        start = self._survey_start
+        if self.pos >= start + n:
+            start = self.pos
+        elif self.pos < start:
+            start = max(0, self.pos - n + 1)
+        start = max(0, min(start, max(0, len(self.order) - n)))
+        if not (start <= self.pos < start + n):
+            start = self.pos
+        self._survey_start = start
+        for i, v in enumerate(sv.views):
+            j = start + i
+            p = self.order[j] if j < len(self.order) else None
+            if p is None:
+                if sv.paths[i] is not None:
+                    v.clear("")
+                sv.paths[i], sv.shown[i] = None, None
+                continue
+            want_hi = (not v.is_fit()) and self._needs_hi(v, p)
+            lvl = self._best_level(p, want_hi, False)
+            if lvl is None:
+                if sv.paths[i] != p:
+                    v.clear("loading…")
+                    sv.paths[i], sv.shown[i] = p, None
+                continue
+            if not (sv.paths[i] == p and sv.shown[i] == lvl):
+                img, w, h = self.store.get(p, lvl)
+                new = sv.paths[i] != p or sv.shown[i] is None
+                sv._syncing = True
+                try:
+                    v.set_image(img, w, h, new_photo=new)
+                finally:
+                    sv._syncing = False
+                sv.paths[i], sv.shown[i] = p, lvl
+                self._apply_overlays(v, p, w, h)
+            st = self._state(p)
+            v.set_badge({PICK: "✓ PICK", REJECT: "✕ REJECT"}.get(st, ""), {PICK: GREEN, REJECT: RED}.get(st, ""))
+            v.set_info(self._overlay_text(p))
+        sv.set_active(self.pos - start)
+
+    def _survey_clicked(self, i):
+        p = self.survey.paths[i] if i < len(self.survey.paths) else None
+        if p and p in self.order:
+            self.show_pos(self.order.index(p))
+
+    def _survey_zoomed(self):
+        if not self.survey_mode:
+            return
+        for v, p in zip(self.survey.views, self.survey.paths):
+            if p and not v.is_fit():
+                self.store.request(p, FULL, 1500)
+        self._survey_refresh()
+
+    def _survey_zoom_toggle(self):
+        sv = self.survey
+        if any(v.has_image() and not v.is_fit() for v in sv.views):
+            sv.each(lambda v: v.fit())
+            return
+        sv._syncing = True
+        try:
+            for v, p in zip(sv.views, sv.paths):
+                if p and v.has_image():
+                    c = self._focus_point(v, p)
+                    if c is not None:
+                        v.zoom_at_scene(100, c)
+                    else:
+                        v.zoom_to_percent(100)
+        finally:
+            sv._syncing = False
+        self._survey_zoomed()
+
+    # ------------------------------------------------------------------ first pass / last pass
+    def _analyse_folder(self):
+        if not analysis_available() or not self.files:
+            return
+        self._analysing = True
+        for i, p in enumerate(self.files):
+            self.store.request(p, ANALYZE, -10 - i, sticky=True)
+        done = sum(1 for p in self.files if p in self.store.sharp or p in self.store.errors)
+        if done >= len(self.files):
+            self._analysing = False
+            self._compute_suggestions(ask=True)
+        else:
+            self._assist_text = f"first pass {done}/{len(self.files)}"
+            self._update_bg_status()
+
+    def _compute_suggestions(self, ask=False):
+        if self.scanner is not None and len(self.meta_all) < len(self.files):
+            self._suggest_after_scan = bool(ask or self._suggest_after_scan)
+            return
+        groups = self.groups or [[p] for p in self.files]
+        ratio = float(self.s.value("blur_ratio", 0.6))
+        self.suggest = first_pass(groups, {p: self.store.sharp.get(p) for p in self.files}, ratio)
+        self._suggest_done = True
+        self._refresh_entries(self.order)
+        if self.cur:
+            self._refresh_current_ui()
+        keepers = sum(1 for v in self.suggest.values() if v == KEEPER)
+        soft = [p for p, v in self.suggest.items() if v == BLURRY and self._state(p) is None]
+        self.statusBar().showMessage(f"First pass: {keepers} suggested keeper(s) ◆, {len(soft)} soft frame(s) ≈. "
+                                     "Use the filter menu to view them.", 8000)
+        if ask and soft and self.s.value("first_pass", "suggest") == "ask":
+            self.apply_suggestions()
+
+    def apply_suggestions(self, confirm=True):
+        if not self.session or not self.files:
+            return
+        if not self._suggest_done:
+            if not self._analysing:
+                self._analyse_folder()
+            self.statusBar().showMessage("Measuring sharpness for the first pass… try again when it finishes.", 5000)
+            return
+        soft = [p for p in self.files if self.suggest.get(p) == BLURRY and self._state(p) is None]
+        keep = [p for p in self.files if self.suggest.get(p) == KEEPER and self._state(p) is None] \
+            if self.s.value("apply_picks_keepers", False, type=bool) else []
+        if not soft and not keep:
+            self.statusBar().showMessage("No undecided frames to apply suggestions to.", 4000)
+            return
+        if confirm:
+            msg = f"Reject {len(soft)} frame(s) that look soft?" + (f"\nPick {len(keep)} suggested keeper(s)?" if keep else "")
+            msg += "\n\nThey are copied to the output folder like any decision. One Ctrl+Z undoes all of it."
+            if QMessageBox.question(self, "Apply first-pass suggestions", msg) != QMessageBox.StandardButton.Yes:
+                return
+        b = self.session.new_batch()
+        for p in soft:
+            self.session.set_state(self._rel(p), self._src(p), self.sidecars.get(p, ()), REJECT, batch=b)
+        for p in keep:
+            self.session.set_state(self._rel(p), self._src(p), self.sidecars.get(p, ()), PICK, batch=b)
+        self._refresh_entries(soft + keep)
+        self._refresh_current_ui()
+        self.statusBar().showMessage(f"Applied: {len(soft)} rejected, {len(keep)} picked. Ctrl+Z undoes all.", 6000)
+
+    def _compute_last_pass(self):
+        states = {p: self._state(p) for p in self.files}
+        clip = {}
+        for p in self.files:
+            rs = self.store.rawstats.get(p)
+            clip[p] = (rs or {}).get("clip_hi") or (self.store.hist.get(p) or {}).get("clip_hi", 0)
+        groups = self.groups or [[p] for p in self.files]
+        self.flags, summary = last_pass(groups, states, dict(self.store.sharp), clip,
+                                        float(self.s.value("blur_ratio", 0.6)))
+        self._refresh_entries(self.order)
+        return summary
+
+    def run_last_pass(self):
+        if not self.files or not self.session:
+            return
+        missing = [p for p in self.files if p not in self.store.sharp and p not in self.store.errors]
+        if missing and not self._analysing:
+            self._analyse_folder()
+        summary = self._compute_last_pass()
+        lines = "<br>".join(f"⚑ {v} × {k}" for k, v in summary.items()) or "Nothing to flag — looks good. ✓"
+        if missing:
+            lines += f"<br><br><i>Sharpness not measured yet for {len(missing)} photo(s); run this again when the " \
+                     "first pass has finished for a complete check.</i>"
+        box = QMessageBox(self)
+        box.setWindowTitle("Last pass")
+        box.setText(f"<b>Checked {len(self.files)} photos.</b><br><br>{lines}")
+        rv = box.addButton("Review flagged photos", QMessageBox.ButtonRole.AcceptRole) if self.flags else None
+        box.addButton("Close", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if rv is not None and box.clickedButton() is rv:
+            self._show_flags()
+        if self.cur:
+            self._refresh_current_ui()
+
+    def _show_flags(self):
+        self.filter_box.setCurrentIndex(FILTERS.index("Last-pass flags ⚑"))
+        if self.order:
+            self.show_pos(0)
+
+    # ------------------------------------------------------------------ import
+    def import_card(self):
+        if self.importer and self.importer.isRunning():
+            self.statusBar().showMessage("An import is already running.", 4000)
+            return
+        dlg = ImportDialog(self.s, self)
+        if not dlg.exec():
+            return
+        s = self.s
+        self.importer = ImportWorker(s.value("import_src"), s.value("import_dest"),
+                                     s.value("import_backup") if s.value("import_use_backup", True, type=bool) else None,
+                                     s.value("import_template", "{name}"), s.value("import_dated", True, type=bool),
+                                     s.value("import_all", False, type=bool), s.value("import_verify", False, type=bool),
+                                     self)
+        pd = QProgressDialog("Importing…", "Stop", 0, 0, self)
+        pd.setWindowTitle("Import memory card")
+        pd.setWindowModality(Qt.WindowModality.NonModal)
+        pd.setMinimumDuration(0)
+        pd.setAutoClose(False)
+        pd.setAutoReset(False)
+        pd.canceled.connect(self.importer.stop)
+        self._import_dlg = pd
+        self.importer.progress.connect(self._on_import_progress)
+        self.importer.done.connect(self._on_import_done)
+        self.importer.start()
+        pd.show()
+
+    def _on_import_progress(self, i, n, name):
+        pd = getattr(self, "_import_dlg", None)
+        if pd:
+            pd.setMaximum(n)
+            pd.setValue(i)
+            pd.setLabelText(f"Importing {i} / {n}   {name}")
+        self.st_bg.setText(f"importing {i}/{n}")
+
+    def _on_import_done(self, res):
+        pd = getattr(self, "_import_dlg", None)
+        if pd:
+            pd.close()
+            self._import_dlg = None
+        self._update_bg_status()
+        err = res.get("errors", [])
+        text = (f"Copied {res['copied']} photo(s), skipped {res['skipped']} already imported.\n"
+                f"Working folder: {res['dest']}" + (f"\nBackup: {res['backup']}" if res.get("backup") else ""))
+        if err:
+            text += f"\n\n{len(err)} problem(s):\n" + "\n".join(err[:8])
+        QMessageBox.information(self, "Import finished", text)
+        folders = res.get("folders") or []
+        if self.s.value("import_cull", True, type=bool) and folders:
+            if len(folders) == 1:
+                self.open_input(folders[0])
+            else:
+                self.open_input(res["dest"], recursive=True)
+
     # ------------------------------------------------------------------ misc actions
     def render_raw(self):
         if not self.cur:
@@ -1288,11 +2028,16 @@ class MainWindow(QMainWindow):
         self.store.request(self.cur, RAW, 3000)
 
     def _fit(self):
+        if self.survey_mode:
+            self.survey.each(lambda v: v.fit())
         self.view.fit()
         if self.pinned:
             self.view2.fit()
 
     def _toggle_zoom(self):
+        if self.survey_mode:
+            self._survey_zoom_toggle()
+            return
         if self.burst_mode:
             self.burst_act.setChecked(False)
         v = self.view
@@ -1352,11 +2097,21 @@ class MainWindow(QMainWindow):
             self._toggle_fullscreen()
         elif self.burst_mode:
             self.burst_act.setChecked(False)
+        elif self.survey_mode:
+            self.survey_act.setChecked(False)
         elif self.pinned:
             self.compare_act.setChecked(False)
 
     def open_settings(self):
-        SettingsDialog(self.s, self).exec()
+        if SettingsDialog(self.s, self).exec():
+            self._apply_settings()
+            self._peak_cache = {}
+            self._clip_cache = (None, None)
+            if self.cur:
+                self._refresh_current_ui()
+                got = self.store.get(self.cur, self._shown[1]) if self._shown[1] is not None else None
+                if got:
+                    self._apply_overlays(self.view, self.cur, got[1], got[2])
 
     def show_help(self):
         rows = "".join(f"<tr><td style='padding:3px 14px 3px 0'><b>{k}</b></td><td>{v}</td></tr>" for k, v in SHORTCUTS)
@@ -1396,6 +2151,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e):
         self.s.setValue("geometry", self.saveGeometry())
+        if self.importer and self.importer.isRunning():
+            self.importer.stop()
+            self.importer.wait(10000)
         if self.session:
             n = self.session.worker.pending()
             if n:
