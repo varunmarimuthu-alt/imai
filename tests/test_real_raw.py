@@ -144,6 +144,9 @@ def check_gui(files):
     from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication, QMessageBox
     app = QApplication.instance() or QApplication(sys.argv)
+    from imai.app import DARK_QSS
+    app.setStyle("Fusion")
+    app.setStyleSheet(DARK_QSS)
     QMessageBox.exec = lambda self: 0
     QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes)
     from imai.mainwindow import MainWindow
