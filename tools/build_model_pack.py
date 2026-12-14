@@ -22,6 +22,7 @@ import os
 import sys
 import time
 import tomllib
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -161,7 +162,16 @@ def test_images() -> list[tuple[np.ndarray, str]]:
     got = []
     for url, name in TEST_PHOTOS:
         try:
-            im = Image.open(io.BytesIO(fetch(url, 120))).convert("RGB")
+            data = b""
+            for attempt in range(4):                        # Wikimedia rate-limits bursts (HTTP 429)
+                try:
+                    data = fetch(url, 120)
+                    break
+                except urllib.error.HTTPError as ex:
+                    if ex.code != 429 or attempt == 3:
+                        raise
+                    time.sleep(15 * (attempt + 1))
+            im = Image.open(io.BytesIO(data)).convert("RGB")
             im.thumbnail((2000, 2000))
             got.append((np.asarray(im), name))
         except Exception as ex:  # noqa: BLE001 - a missing test photo is reported, not fatal
@@ -226,6 +236,12 @@ def main() -> None:
     log("open_clip preprocessing:", preprocess, "mean", mean, "std", std, "size", isize, "logit scale", logit_scale)
     enc_pre = enc_man.get("preprocessing", {})
     log("zoo encoder preprocessing:", enc_pre)
+    # The zoo graph may carry CLIP normalisation inside it ("unit" input, 0..1); then Imai must not normalise again.
+    if str(enc_pre.get("normalization", "")).lower() == "unit":
+        onnx_mean, onnx_std = (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)
+    else:
+        onnx_mean, onnx_std = mean, std
+    log("Imai will feed the encoder with mean", onnx_mean, "std", onnx_std)
 
     photos = test_images()
     from PIL import Image
@@ -233,7 +249,7 @@ def main() -> None:
         ref = torch.stack([preprocess(Image.fromarray(p)) for p, _n in photos])
         ref_emb = model.encode_image(ref).float().numpy()
     enc_in = enc_sess.get_inputs()[0].name
-    ours = clip_input([p for p, _n in photos], isize, mean, std)       # Imai's own preprocessing
+    ours = clip_input([p for p, _n in photos], isize, onnx_mean, onnx_std)   # Imai's own preprocessing
     onnx_emb = enc_sess.run(None, {enc_in: ours})[0]
     c = cosine(ref_emb, onnx_emb)
     log("zoo ONNX (Imai preprocessing) vs open_clip:", np.round(c, 5))
@@ -266,7 +282,7 @@ def main() -> None:
 
     # 4. end-to-end check through Imai's own engine code
     taxonomy = Taxonomy(Species(**r) for r in rows)
-    clf = Classifier(OnnxRunner(int8_path, enc_in), text, isize, mean, std, logit_scale)
+    clf = Classifier(OnnxRunner(int8_path, enc_in), text, isize, onnx_mean, onnx_std, logit_scale)
     engine = Engine(taxonomy, clf, OnnxRunner(os.path.join(args.out, "detector.onnx"), det_sess.get_inputs()[0].name),
                     EngineConfig(), spec)
     right = 0
@@ -288,8 +304,8 @@ def main() -> None:
         files[name] = {"sha256": sha256(p), "bytes": os.path.getsize(p)}
     manifest = {
         "format": 1, "version": args.version, "built": time.strftime("%Y-%m-%d"),
-        "classifier": {"file": "image_encoder.onnx", "input": enc_in, "size": isize, "mean": list(mean),
-                       "std": list(std), "logit_scale": logit_scale, "precision": encoder_precision},
+        "classifier": {"file": "image_encoder.onnx", "input": enc_in, "size": isize, "mean": list(onnx_mean),
+                       "std": list(onnx_std), "logit_scale": logit_scale, "precision": encoder_precision},
         "text": {"species": "species.csv", "embeddings": "species_text.npy", "prompt": PROMPT,
                  "species_count": len(rows)},
         "detector": {"file": "detector.onnx", "input": det_sess.get_inputs()[0].name, "size": size, "layout": "e2e",
