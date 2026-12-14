@@ -88,8 +88,11 @@ def zoo_model(zip_name: str, work: str) -> tuple[str, dict]:
         raise SystemExit(f"{zip_name}: expected one manifest.toml, found {manifests}")
     with open(manifests[0], "rb") as f:
         man = tomllib.load(f)
-    log(zip_name, "manifest:", json.dumps(man, default=str)[:1500])
-    model = man.get("model", man)
+    log(zip_name, "manifest:", json.dumps(man, default=str))
+    model = dict(man.get("model", man))
+    for sec in ("preprocessing", "postprocessing", "labels", "normalization"):   # either [x] or [model.x]
+        if sec not in model and sec in man:
+            model[sec] = man[sec]
     onnx_path = os.path.join(os.path.dirname(manifests[0]), model["file"])
     if "sha256" in model and not set(model["sha256"]) <= {"0"} and sha256(onnx_path) != model["sha256"]:
         raise SystemExit(f"{zip_name}: ONNX sha256 does not match its manifest")
@@ -194,10 +197,12 @@ def main() -> None:
     pre = det_man.get("preprocessing", {})
     size = int((pre.get("resize") or det_sess.get_inputs()[0].shape[-2:])[0])
     channels = str(pre.get("channel_order") or pre.get("color_space") or "RGB").upper()
+    if not pre:
+        log("WARNING: detector manifest has no preprocessing section; assuming 640 letterbox, RGB, pad 114")
     pad = pre.get("pad_value", 114)
     pad = int(round(pad * 255)) if isinstance(pad, float) and pad <= 1 else int(pad)
     post = det_man.get("postprocessing", {})
-    if post.get("type") not in ("yolo_e2e", "yolo_nms"):
+    if post.get("type") not in ("yolo_e2e", "yolo_nms", None):
         raise SystemExit(f"detector postprocessing {post.get('type')} is not an in-graph-NMS layout")
     outs = det_sess.get_outputs()
     if len(outs) != 1 or outs[0].shape[-1] != 6:
