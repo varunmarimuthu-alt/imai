@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+from typing import Any, cast
 
 from PySide6.QtCore import QSettings, QStandardPaths
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
@@ -72,7 +73,9 @@ class SettingsDialog(QDialog):
         self.setWindowTitle("Settings")
         self.setMinimumWidth(620)
         self.s = s
-        v = lambda k, d, t=None: s.value(k, d, type=t) if t else s.value(k, d)    # noqa: E731
+
+        def v(k: str, d: Any, t: type | None = None) -> Any:     # QSettings.value is typed as object
+            return s.value(k, d, type=t) if t else s.value(k, d)
         tabs = QTabWidget()
 
         # --- General
@@ -209,7 +212,7 @@ class ImportDialog(QDialog):
         self.use_backup = _chk("Also copy to a backup folder (e.g. another drive)", s.value("import_use_backup", True, type=bool))
         f.addRow(self.use_backup)
         self.backup = self._path_row(f, "Backup folder", s.value("import_backup", ""))
-        self.template = QLineEdit(s.value("import_template", "{date}_{name}"))
+        self.template = QLineEdit(cast(str, s.value("import_template", "{date}_{name}")))
         f.addRow("Rename files to", self.template)
         hint = QLabel(TOKENS_HELP)
         hint.setWordWrap(True)

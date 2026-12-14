@@ -147,7 +147,8 @@ class InfoPanel(QWidget):
 
     def set_rows(self, rows):
         while self.grid.count():
-            w = self.grid.takeAt(0).widget()
+            item = self.grid.takeAt(0)
+            w = item.widget() if item is not None else None
             if w:
                 w.hide()                 # remove immediately; deleteLater alone left old rows painted
                 w.setParent(None)
