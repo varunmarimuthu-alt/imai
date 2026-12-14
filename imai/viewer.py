@@ -1,3 +1,5 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
 """Zoomable image view. Scene units are always the photo's logical pixels, so a
 low-res preview can be swapped for the full-res image without the view jumping."""
 from __future__ import annotations

@@ -1,3 +1,5 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
 """
 Fast, dependency-free RAW preview and metadata extraction.
 
@@ -20,6 +22,7 @@ import mmap
 import os
 import struct
 from dataclasses import dataclass, field
+from typing import Any
 
 RAW_EXTENSIONS = frozenset({
     ".3fr", ".ari", ".arw", ".bay", ".cap", ".cr2", ".cr3", ".crw", ".dcr",
@@ -107,8 +110,8 @@ class TiffReader:
             elif typ in (4, 9, 13):
                 vals = list(struct.unpack_from(e + ("I" if typ != 9 else "i") * cnt_l, self.buf, a))
             elif typ in (5, 10):
-                raw = struct.unpack_from(e + ("II" if typ == 5 else "ii") * cnt_l, self.buf, a)
-                vals = [(raw[i] / raw[i + 1]) if raw[i + 1] else None for i in range(0, len(raw), 2)]
+                nums = struct.unpack_from(e + ("II" if typ == 5 else "ii") * cnt_l, self.buf, a)
+                vals = [(nums[i] / nums[i + 1]) if nums[i + 1] else None for i in range(0, len(nums), 2)]
             elif typ == 11:
                 vals = list(struct.unpack_from(e + "f" * cnt_l, self.buf, a))
             elif typ == 12:
@@ -253,7 +256,7 @@ def _read_exif_subifds(meta, t, ifd0):
 
 def meta_from_jpeg(jpeg: bytes) -> dict:
     """Read EXIF from a JPEG's APP1 segment."""
-    meta = {}
+    meta: dict[str, Any] = {}
     pos, n = 2, len(jpeg)
     for _ in range(32):
         if pos + 4 > n or jpeg[pos] != 0xFF:
@@ -348,7 +351,7 @@ def _scan_jpegs(buf, limit: int = 48):
 def _parse_tiff_raw(buf, cands, meta, base=0):
     t = TiffReader(buf, base)
     queue = [(t.first_ifd(), True)]
-    seen = set()
+    seen: set[int] = set()
     first = True
     raw_w = raw_h = 0
     while queue and len(seen) < 48:
@@ -428,9 +431,8 @@ def _trak_first_sample(buf, start, end):
             elif typ == b"co64":
                 if struct.unpack_from(">I", buf, cs + 4)[0]:
                     found["off"] = struct.unpack_from(">Q", buf, cs + 8)[0]
-            elif typ == b"stco":
-                if struct.unpack_from(">I", buf, cs + 4)[0]:
-                    found["off"] = struct.unpack_from(">I", buf, cs + 8)[0]
+            elif typ == b"stco" and struct.unpack_from(">I", buf, cs + 4)[0]:
+                found["off"] = struct.unpack_from(">I", buf, cs + 8)[0]
 
     walk(start, end, 0)
     return found.get("off", 0), found.get("size", 0)
@@ -443,7 +445,7 @@ def _parse_bmff(buf, cands, meta):
             trak_i = 0
             for t2, c2, e2 in _boxes(buf, cs, ce):
                 if t2 == b"uuid" and bytes(buf[c2:c2 + 16]) == CANON_UUID:
-                    for t3, c3, e3 in _boxes(buf, c2 + 16, e2):
+                    for t3, c3, _e3 in _boxes(buf, c2 + 16, e2):
                         if t3 in (b"CMT1", b"CMT2", b"CMT4"):
                             try:
                                 tr = TiffReader(buf, c3)
@@ -513,7 +515,8 @@ def load_preview(path: str, min_good_edge: int = 1000, allow_rawpy: bool = True)
             raise ValueError("file too small to be a RAW image")
         mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
         try:
-            cands, meta = [], {}
+            cands: list[tuple] = []
+            meta: dict[str, Any] = {}
             head = mm[:16]
             try:
                 if head.startswith(b"FUJIFILMCCD-RAW"):
@@ -569,7 +572,7 @@ def load_preview(path: str, min_good_edge: int = 1000, allow_rawpy: bool = True)
 
 def read_meta(path: str) -> dict:
     """Metadata only (no preview copy, no file scan) - cheap enough for 1000s of files."""
-    meta = {}
+    meta: dict[str, Any] = {}
     with open(path, "rb") as f:
         size = os.fstat(f.fileno()).st_size
         if size < 64:
@@ -690,8 +693,8 @@ def describe(meta: dict, preview_size=(0, 0)) -> list[tuple[str, str]]:
     eb = meta.get("exposure_bias")
     if eb is not None:
         add("Exposure comp.", f"{eb:+.1f} EV" if eb else "0 EV")
-    add("Mode", _PROGRAMS.get(meta.get("exposure_program")))
-    add("Metering", _METERING.get(meta.get("metering_mode")))
+    add("Mode", _PROGRAMS.get(meta.get("exposure_program", -1)))
+    add("Metering", _METERING.get(meta.get("metering_mode", -1)))
     add("Focus mode", meta.get("focus_mode"))
     if meta.get("af_area"):
         add("Focus point", "recorded (A to show)")

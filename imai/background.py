@@ -1,3 +1,5 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
 """Background services: metadata scanner (for bursts and filters) and the
 local card cache (copies RAWs from a slow card to a fast disk ahead of you)."""
 from __future__ import annotations
@@ -43,7 +45,8 @@ class MetaScanner(QThread):
 
 def group_bursts(paths, metas, gap=1.0):
     """Consecutive frames from the same body, each within `gap` s of the previous."""
-    groups, cur = [], []
+    groups: list[list[str]] = []
+    cur: list[str] = []
     last_t = last_body = None
     for p in paths:
         m = metas.get(p) or {}

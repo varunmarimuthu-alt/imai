@@ -1,0 +1,64 @@
+# Imai (c) 2026 Varun Marimuthu - GPL-3.0-or-later. Tool configuration only (the app is built with PyInstaller).
+[project]
+name = "imai"
+dynamic = ["version"]
+description = "Fast RAW culling for wildlife and bird photographers"
+requires-python = ">=3.11"
+license = "GPL-3.0-or-later"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["tests/_real", "tests/_screens", "build", "dist"]
+
+[tool.ruff.lint]
+# pyflakes, pycodestyle, bugbear (likely bugs), pyupgrade, simplify
+select = ["E", "F", "W", "B", "UP", "SIM"]
+ignore = [
+  "SIM105",   # try/except/pass is clearer than contextlib.suppress for readers new to Python
+  "SIM108",   # ternaries are not always clearer
+  "B008",     # Qt default arguments
+]
+
+[tool.ruff.lint.pycodestyle]
+max-line-length = 160         # formatter target is 120; long user-facing strings may run longer
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402"]          # tests set sys.path / Qt platform before importing the app
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+check_untyped_defs = true
+no_implicit_optional = true
+# The main-window mixins (mainwindow.py, mw_*.py) share state through MainWindow, which mypy cannot follow
+# without a typed protocol; they are excluded as a documented baseline (docs/AUDIT-CHECKLIST.md) until then.
+[[tool.mypy.overrides]]
+module = ["imai.mainwindow", "imai.mw_actions", "imai.mw_assist", "imai.mw_cull", "imai.mw_display",
+          "imai.mw_folders", "imai.mw_viewaids"]
+ignore_errors = true
+
+# New engine code (imai/birdid, from 1.5.0) is checked strictly.
+[[tool.mypy.overrides]]
+module = ["imai.birdid.*"]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-ra --strict-markers"
+markers = ["gui: needs a real Qt (runs in CI)", "network: downloads sample files (real-raw workflow only)"]
+
+[tool.coverage.run]
+source = ["imai"]
+omit = ["imai/__main__.py"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[tool.setuptools.dynamic]
+version = { attr = "imai.__version__" }

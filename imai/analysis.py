@@ -1,3 +1,5 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
 """Image analysis: focus sharpness score and highlight/shadow clipping overlay.
 Uses NumPy (bundled with the installer through rawpy). Without NumPy these
 features switch themselves off."""
@@ -6,7 +8,7 @@ from __future__ import annotations
 try:
     import numpy as np
 except Exception:          # noqa: BLE001
-    np = None
+    np = None  # type: ignore[assignment]  # optional dependency
 
 from PySide6.QtGui import QImage
 

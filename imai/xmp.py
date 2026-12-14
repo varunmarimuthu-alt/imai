@@ -1,3 +1,5 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
 """Star ratings and colour labels as XMP sidecars (read by Lightroom, Bridge,
 Capture One, darktable...). Imai only writes sidecars inside the output folder."""
 from __future__ import annotations
@@ -50,7 +52,7 @@ def write(path, rating, label):
     text = None
     if os.path.exists(path):
         try:
-            with open(path, "r", encoding="utf-8", errors="replace") as f:
+            with open(path, encoding="utf-8", errors="replace") as f:
                 text = patch(f.read(), rating, label)
         except OSError:
             text = None

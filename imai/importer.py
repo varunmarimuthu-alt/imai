@@ -1,3 +1,5 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
 """Card import: copy a memory card to a working folder and (optionally) a backup
 folder at the same time, renaming on the way. The card is only ever read."""
 from __future__ import annotations
@@ -95,13 +97,13 @@ class ImportWorker(QThread):
         shutil.copy2(src, tmp)
         if os.path.getsize(tmp) != os.path.getsize(src) or (self.verify and _md5(tmp) != _md5(src)):
             os.remove(tmp)
-            raise IOError(f"verification failed for {os.path.basename(src)}")
+            raise OSError(f"verification failed for {os.path.basename(src)}")
         os.replace(tmp, dst)
         return "copied"
 
     def run(self):
         files = list_card(self.src, self.include_all)
-        side = {}
+        side: dict[tuple[str, str], list[str]] = {}
         for d, _dirs, fs in os.walk(self.src):
             for n in fs:
                 if os.path.splitext(n)[1].lower() in SIDECAR_EXTENSIONS:

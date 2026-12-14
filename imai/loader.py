@@ -1,3 +1,5 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
 """
 Background preview pipeline: extraction + JPEG decode on a thread pool,
 with multi-level caches so flipping between frames is instant.
@@ -118,7 +120,7 @@ class _Signals(QObject):
 
 
 class _Job(QRunnable):
-    def __init__(self, store: "PreviewStore", path: str, level: int, priority=0, sticky=False):
+    def __init__(self, store: PreviewStore, path: str, level: int, priority=0, sticky=False):
         super().__init__()
         self.setAutoDelete(False)
         self.store, self.path, self.level = store, path, level
@@ -163,9 +165,9 @@ class PreviewStore(QObject):
         self.sharp_loc: dict = {}
         self.rawstats: OrderedDict = OrderedDict()
         self.rawstats_err: dict = {}
-        self._images = {lvl: OrderedDict() for lvl in (THUMB, SCREEN, FULL, RAW)}
+        self._images: dict[int, OrderedDict] = {lvl: OrderedDict() for lvl in (THUMB, SCREEN, FULL, RAW)}
         self._jobs: dict = {}
-        self._graveyard = deque(maxlen=1024)       # keeps finished/cancelled runnables alive safely
+        self._graveyard: deque = deque(maxlen=1024)       # keeps finished/cancelled runnables alive safely
         self._pv_cache: OrderedDict = OrderedDict()
         self._pv_lock = threading.Lock()
         self._path_locks: dict = {}
@@ -220,9 +222,8 @@ class PreviewStore(QObject):
     def cancel_pending(self, thumbs: bool = False):
         pool = self.thumb_pool if thumbs else self.pool
         for key, job in list(self._jobs.items()):
-            if (key[1] == ANALYZE) == thumbs and not job.started and not job.sticky:
-                if pool.tryTake(job):
-                    self._graveyard.append(self._jobs.pop(key))
+            if (key[1] == ANALYZE) == thumbs and not job.started and not job.sticky and pool.tryTake(job):
+                self._graveyard.append(self._jobs.pop(key))
 
     def put(self, path, level, img, w, h):
         c = self._images[level]

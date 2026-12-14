@@ -1,3 +1,5 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
 """Generate the Imai logo (SVG) and every icon size: PNG set, Windows .ico,
 macOS .icns, Linux hicolor PNGs, installer bitmaps and a banner.
 Needs: Pillow, and rsvg-convert (librsvg) on PATH.   python tools/make_icons.py"""
@@ -98,15 +100,20 @@ def banner_svg():
 
 def wizard_svg(w, h):
     logo = logo_svg().split("\n", 1)[1].rsplit("</svg>", 1)[0]
-    s = w / 164
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 164 314" width="{w}" height="{h}">
-<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{NIGHT1}"/><stop offset="1" stop-color="{NIGHT2}"/></linearGradient></defs>
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{NIGHT1}"/>
+<stop offset="1" stop-color="{NIGHT2}"/></linearGradient></defs>
 <rect width="164" height="314" fill="url(#g)"/>
 <g transform="translate(22,40) scale(0.234)">{logo}</g>
 <text x="82" y="200" text-anchor="middle" font-family="Fira Sans" font-weight="800" font-size="40" fill="#f2f6f8">Imai</text>
 <text x="82" y="226" text-anchor="middle" font-family="Fira Sans" font-size="11.5" fill="#ffc463">Cull RAW in the blink</text>
 <text x="82" y="241" text-anchor="middle" font-family="Fira Sans" font-size="11.5" fill="#ffc463">of an eye</text>
 </svg>""".replace(f'width="{w}"', f'width="{w}"')
+
+
+def write_text(path, text):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
 
 
 def render(svg_text, size, path, height=None):
@@ -136,9 +143,9 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     os.makedirs(BR, exist_ok=True)
     full, simple = logo_svg(), logo_svg(simple=True)
-    open(os.path.join(OUT, "imai.svg"), "w").write(full)
-    open(os.path.join(OUT, "imai-small.svg"), "w").write(simple)
-    open(os.path.join(OUT, "imai-mark.svg"), "w").write(logo_svg(bg=False))
+    write_text(os.path.join(OUT, "imai.svg"), full)
+    write_text(os.path.join(OUT, "imai-small.svg"), simple)
+    write_text(os.path.join(OUT, "imai-mark.svg"), logo_svg(bg=False))
 
     sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256, 512, 1024]
     imgs = {}
@@ -159,7 +166,7 @@ def main():
         imgs[s].save(os.path.join(d, "imai.png"))
     d = os.path.join(hic, "scalable", "apps")
     os.makedirs(d, exist_ok=True)
-    open(os.path.join(d, "imai.svg"), "w").write(full)
+    write_text(os.path.join(d, "imai.svg"), full)
 
     # installer bitmaps (Inno Setup wants 24-bit BMP)
     for w, h, name in ((164, 314, "wizard-164.bmp"), (328, 628, "wizard-328.bmp")):
@@ -173,7 +180,7 @@ def main():
         im.save(os.path.join(BR, name))
 
     b = banner_svg()
-    open(os.path.join(BR, "banner.svg"), "w").write(b)
+    write_text(os.path.join(BR, "banner.svg"), b)
     render(b, 1280, os.path.join(BR, "banner.png"), 400)
     print("icons written to", OUT)
 

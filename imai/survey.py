@@ -1,3 +1,5 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
 """Survey: 2-4 frames side by side at the same zoom, panning together."""
 from __future__ import annotations
 
