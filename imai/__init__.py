@@ -10,6 +10,6 @@ of the License, or (at your option) any later version. It is distributed WITHOUT
 See LICENSE.txt.
 """
 __app_name__ = "Imai"
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 __author__ = "Varun Marimuthu"
 __tagline__ = "Cull RAW in the blink of an eye"

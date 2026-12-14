@@ -20,5 +20,17 @@ Third-party software used by Imai (each under its own licence):
   Inno Setup (installer build tool) — Inno Setup licence. https://jrsoftware.org/isinfo.php
   Fira Sans (logo artwork only) — SIL Open Font Licence 1.1.
 
+Bird identification (models are downloaded separately into Imai's model folder, never bundled):
+
+  MegaDetector V6, MIT YOLOv9-compact variant — Microsoft AI for Good Lab. MIT.
+    https://github.com/microsoft/MegaDetector  ·  weights DOI 10.5281/zenodo.15398270
+  BioCLIP 2 — Imageomics Institute and The Ohio State University. MIT.
+    Gu et al., "BioCLIP 2: Emergent Properties from Scaling Hierarchical Contrastive Learning", NeurIPS 2025.
+    https://huggingface.co/imageomics/bioclip-2
+  Both are taken in ONNX form from the SPARROW model zoo (Microsoft), Zenodo record 24790698.
+  Bird names: the eBird/Clements taxonomy, Cornell Lab of Ornithology. https://science.ebird.org/
+  ONNX Runtime — Microsoft. MIT. https://onnxruntime.ai/
+  Pillow — MIT-CMU licence. https://python-pillow.org/
+
 Sample RAW files used by the automated tests are downloaded at test time from
 raw.pixls.us (CC0) and are not part of this repository.

@@ -3,6 +3,20 @@
 
 All notable changes. Versions follow `major.minor.patch`.
 
+## Unreleased — 1.5.0 Engine
+
+Bird identification engine, not yet in the app's window.
+
+- New `imai/birdid` package. MegaDetector finds the bird, preferring the one under the camera's
+  focus point. The crop is compared by BioCLIP 2 against every bird species in the eBird list.
+  Results are sorted into *identified*, *check these* or *no bird*. Uses ONNX Runtime with the GPU
+  where available, and falls back to the CPU.
+- One frame per burst, the sharpest, is identified, and the answer is shared with the rest.
+- Model pack download, with SHA-256 checks and safe file names, into Imai's own model folder.
+- `tools/build_model_pack.py` (run in CI) builds the pack. It checks the ONNX encoder against the
+  original model before publishing.
+- `tools/accuracy_test.py` scores the engine on photos sorted into species folders.
+
 ## 1.4.0 — Groundwork (2026-12-14)
 
 No change to how Imai looks or works. This release prepares the code for bird identification

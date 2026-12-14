@@ -38,11 +38,20 @@ Safeguards:
 
 ## Network
 
-Imai 1.4.0 makes **no network connections**. The only link is the project's web address in
+The culling app makes **no network connections**. The only link is the project's web address in
 *About*, opened by your browser if you click it.
 
-Bird identification (from 1.5.0) will add optional network use. It will be listed here before
-it ships, will be off until you turn it on, and the offline engine will not need it.
+Bird identification (being built from 1.5.0) needs one download, once: the model pack.
+
+| What | From | Checked by |
+|---|---|---|
+| Model pack (about 0.3–1.3 GB) | this project's GitHub release `models-v1`, HTTPS only | SHA-256 of every file against the pack's manifest; a file that fails is deleted |
+
+The pack goes into Imai's own model folder (`%LOCALAPPDATA%\Imai\models`, `~/Library/Caches/Imai/models`
+or `~/.cache/imai/models`). File names in the manifest may not contain folders or `..`, so a pack can
+never write outside that folder. After the download, identification runs offline; photos never leave
+the computer. In 1.5.0 the download is used only by the accuracy-test tool; the app itself does not
+download anything yet. The optional online second opinion (1.8.0) will be listed here before it ships.
 
 ## Dependencies
 
