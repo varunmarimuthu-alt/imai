@@ -1,3 +1,5 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
 """Real-camera RAW test: downloads public samples from raw.pixls.us (CC0) and checks
 preview extraction, metadata, the Nikon focus point and the RAW histogram, then opens
 them in the real app window and saves screenshots to tests/_screens/.
@@ -78,7 +80,7 @@ def _dump_nikon_af(path):
     print(f"   AFInfo2 ({len(blob)} bytes, version {blob[:4]!r}, endian {mt.e}):")
     for i in range(0, min(len(blob), 128), 16):
         chunk = blob[i:i + 16]
-        words = struct.unpack_from(mt.e + "%dH" % (len(chunk) // 2), chunk)
+        words = struct.unpack_from(mt.e + f"{len(chunk) // 2}H", chunk)
         print(f"     {i:3d}: {chunk.hex(' ')}   u16: {words}")
 
 
@@ -92,7 +94,7 @@ def check_engine(files):
         pv = load_preview(f)
         t_prev = (time.perf_counter() - t) * 1000
         t = time.perf_counter()
-        m = read_meta(f)
+        read_meta(f)
         t_meta = (time.perf_counter() - t) * 1000
         t = time.perf_counter()
         try:

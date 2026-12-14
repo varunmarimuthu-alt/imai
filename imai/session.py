@@ -1,3 +1,5 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
 """
 Culling session: remembers decisions and mirrors them as COPIES in the output
 folder. The input folder is never written to — every file operation is
@@ -139,7 +141,7 @@ class Session(QObject):
 
     def _read_all(self):
         try:
-            with open(self.session_path, "r", encoding="utf-8") as f:
+            with open(self.session_path, encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict) and isinstance(data.get("sessions"), dict):
                 return data
@@ -179,7 +181,7 @@ class Session(QObject):
         return p, len(self.states) - p
 
     def _reserved(self):
-        r = set()
+        r: set[str] = set()
         for lst in self.dests.values():
             r.update(norm(d) for d in lst)
         return r

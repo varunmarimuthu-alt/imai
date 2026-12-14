@@ -1,3 +1,5 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
 """Automatic first pass (before you cull) and last pass (after you cull).
 Both only SUGGEST: nothing is copied or rejected until you confirm."""
 from __future__ import annotations
@@ -26,7 +28,7 @@ def first_pass(groups, sharp, blur_ratio=0.6, floor=0.25):
         known = {p: sharp[p] for p in g if sharp.get(p) is not None}
         if not known:
             continue
-        best = max(known, key=known.get)
+        best = max(known, key=lambda p: known[p])
         if len(g) > 1:
             for p, s in known.items():
                 if p != best and s < blur_ratio * known[best]:
@@ -43,7 +45,7 @@ def last_pass(groups, states, sharp, hist_clip=None, blur_ratio=0.6, floor=0.25,
     Returns {path: [issue, ...]} and a summary dict of counts."""
     hist_clip = hist_clip or {}
     med = _median([s for s in sharp.values() if s])
-    issues = {}
+    issues: dict[str, list[str]] = {}
 
     def add(p, msg):
         issues.setdefault(p, []).append(msg)
@@ -72,7 +74,7 @@ def last_pass(groups, states, sharp, hist_clip=None, blur_ratio=0.6, floor=0.25,
         for p in g:
             if states.get(p) is None:
                 add(p, "still undecided")
-    summary = {}
+    summary: dict[str, int] = {}
     for lst in issues.values():
         for m in lst:
             key = m.split(" (")[0] if m.startswith("another pick") else (

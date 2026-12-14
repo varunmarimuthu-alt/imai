@@ -1,3 +1,5 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
 """Synthetic-file tests for the RAW preview engine (run: python -m pytest tests  or  python tests/test_rawfile.py)."""
 import io
 import os

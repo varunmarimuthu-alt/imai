@@ -1,3 +1,5 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
 """Image analysis: focus sharpness score and highlight/shadow clipping overlay.
 Uses NumPy (bundled with the installer through rawpy). Without NumPy these
 features switch themselves off."""
@@ -6,7 +8,7 @@ from __future__ import annotations
 try:
     import numpy as np
 except Exception:          # noqa: BLE001
-    np = None
+    np = None  # type: ignore[assignment]  # optional dependency
 
 from PySide6.QtGui import QImage
 
@@ -98,8 +100,9 @@ def raw_stats(path, max_edge=2048, hi=0.98, lo_ev=-11):
         desc = r.color_desc.decode("ascii", "replace") if isinstance(r.color_desc, bytes) else str(r.color_desc)
         bl = np.array(r.black_level_per_channel, dtype=np.float32)
         wl = float(r.white_level)
-        if getattr(r, "camera_white_level_per_channel", None) is not None:
-            cw = [x for x in r.camera_white_level_per_channel if x]
+        cwl = getattr(r, "camera_white_level_per_channel", None)
+        if cwl is not None:
+            cw = [x for x in cwl if x]
             if cw:
                 wl = float(min(cw))
         H, W = raw.shape
