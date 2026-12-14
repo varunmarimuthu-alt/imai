@@ -1,4 +1,7 @@
-import os, sys
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
+import os
+import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from imai.assist import BLURRY, KEEPER, first_pass, last_pass
 

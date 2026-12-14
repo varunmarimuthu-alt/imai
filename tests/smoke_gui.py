@@ -1,3 +1,5 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
 """Headless end-to-end test of the real app window (run in CI before packaging).
    QT_QPA_PLATFORM=offscreen python tests/smoke_gui.py"""
 import hashlib
@@ -24,7 +26,7 @@ QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Y
 
 from imai import mainwindow  # noqa: E402
 from imai.mainwindow import MainWindow  # noqa: E402
-from imai.loader import FULL, SCREEN  # noqa: E402
+from imai.loader import FULL  # noqa: E402
 from imai.session import PICK, REJECT  # noqa: E402
 
 
@@ -48,14 +50,20 @@ def main():
     os.makedirs(inp)
     # burst A: 6 frames 0.1 s apart; single frame; burst B: 4 frames
     k = 0
+    def put(name, data):
+        with open(os.path.join(inp, name), "wb") as f:
+            f.write(data)
+
     for i in range(6):
         tex = "sharp" if i == 3 else "blur"
-        open(os.path.join(inp, f"DSC_{k:04d}.NEF"), "wb").write(
-            build_fake_nef("2026:12:08 07:00:01", f"{i}0", seed=k, af=False, texture=tex)); k += 1
-    open(os.path.join(inp, f"DSC_{k:04d}.NEF"), "wb").write(build_fake_nef("2026:12:08 07:05:00", "00", seed=k)); k += 1
+        put(f"DSC_{k:04d}.NEF", build_fake_nef("2026:12:08 07:00:01", f"{i}0", seed=k, af=False, texture=tex))
+        k += 1
+    put(f"DSC_{k:04d}.NEF", build_fake_nef("2026:12:08 07:05:00", "00", seed=k))
+    k += 1
     for i in range(4):
-        open(os.path.join(inp, f"DSC_{k:04d}.NEF"), "wb").write(build_fake_nef("2026:12:08 07:09:00", f"{i}5", seed=k, af=False)); k += 1
-    open(os.path.join(inp, "DSC_0000.JPG"), "wb").write(b"jpeg to ignore")
+        put(f"DSC_{k:04d}.NEF", build_fake_nef("2026:12:08 07:09:00", f"{i}5", seed=k, af=False))
+        k += 1
+    put("DSC_0000.JPG", b"jpeg to ignore")
     before = snapshot(inp)
 
     s = QSettings("Imai", "Imai")
@@ -90,6 +98,10 @@ def main():
     pump(timeout=0.3)
     assert not w.view.is_fit() and abs(w.view.zoom_percent() - 100) < 2, w.view.zoom_percent()
     assert pump(lambda: w.store.has(w.cur, FULL)), "full-res not loaded on zoom"
+    shots = os.environ.get("IMAI_SCREENSHOT_DIR")     # CI uploads these so reviewers can see the window
+    if shots:
+        os.makedirs(shots, exist_ok=True)
+        w.grab().save(os.path.join(shots, f"smoke-{sys.platform}.png"))
     w._fit()
 
     # clipping overlay (RAW data unavailable for fake files -> JPEG fallback)
@@ -257,7 +269,8 @@ def main():
     print("Picks:", picks, "Rejects:", rejects)
     assert picks == ["DSC_0000.NEF", "DSC_0000.xmp"], picks
     assert rejects == ["DSC_0010.NEF"], rejects
-    x = open(os.path.join(out, "Picks", "DSC_0000.xmp"), encoding="utf-8").read()
+    with open(os.path.join(out, "Picks", "DSC_0000.xmp"), encoding="utf-8") as f:
+        x = f.read()
     assert 'xmp:Rating="4"' in x and 'xmp:Label="Red"' in x
     after = snapshot(inp)
     if after != before:
@@ -265,7 +278,8 @@ def main():
               "CHANGED:", sorted(k for k in before if k in after and before[k] != after[k]))
         for k in sorted(set(after) - set(before)):
             fp = os.path.join(inp, k)
-            print(k, os.path.getsize(fp), open(fp, "rb").read(300))
+            with open(fp, "rb") as f:
+                print(k, os.path.getsize(fp), f.read(300))
     assert after == before, "INPUT FOLDER CHANGED"
     assert not os.path.exists(os.path.join(tmp, "cache")) or not any(os.scandir(os.path.join(tmp, "cache"))), \
         "card cache not cleaned"

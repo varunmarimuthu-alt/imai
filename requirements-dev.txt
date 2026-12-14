@@ -1,0 +1,6 @@
+# Tools used by CI on every pull request (see .github/workflows/ci.yml). Pinned so results are reproducible.
+-r requirements.txt
+ruff==0.16.9
+mypy==2.3.1
+pytest==9.1.1
+pytest-cov>=6
