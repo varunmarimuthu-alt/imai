@@ -20,6 +20,9 @@ use crate::bytes::{Bytes, Endian};
 
 const MAX_DEPTH: u8 = 4;
 const MAX_ENTRIES: usize = 512;
+/// Directory entries read across all heaps. Without a global budget, sub-heaps that point
+/// back at their parent make the walk exponential (512 entries at each of 5 levels).
+const MAX_TOTAL_ENTRIES: usize = 4096;
 
 /// What the CIFF heaps hold.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -57,11 +60,12 @@ pub fn parse(data: &[u8]) -> Option<Crw> {
         return None;
     }
     let mut out = Crw::default();
-    heap(&b, hlen, data.len(), 0, &mut out);
+    let mut budget = MAX_TOTAL_ENTRIES;
+    heap(&b, hlen, data.len(), 0, &mut budget, &mut out);
     Some(out)
 }
 
-fn heap(b: &Bytes<'_>, start: usize, end: usize, depth: u8, out: &mut Crw) {
+fn heap(b: &Bytes<'_>, start: usize, end: usize, depth: u8, budget: &mut usize, out: &mut Crw) {
     if depth > MAX_DEPTH || end < start + 4 || end > b.len() {
         return;
     }
@@ -75,6 +79,10 @@ fn heap(b: &Bytes<'_>, start: usize, end: usize, depth: u8, out: &mut Crw) {
         return;
     }
     for i in 0..n {
+        let Some(left) = budget.checked_sub(1) else {
+            return;
+        };
+        *budget = left;
         let e = dir + 2 + i * 10;
         let (Some(tag), Some(size), Some(off)) = (b.u16(e), b.u32(e + 2), b.u32(e + 6)) else {
             return;
@@ -97,7 +105,7 @@ fn heap(b: &Bytes<'_>, start: usize, end: usize, depth: u8, out: &mut Crw) {
         };
         let id = tag & 0x3FFF;
         if !in_entry && matches!(tag & 0x3800, 0x2800 | 0x3000) {
-            heap(b, value.start, value.end, depth + 1, out);
+            heap(b, value.start, value.end, depth + 1, budget, out);
             continue;
         }
         match id {
