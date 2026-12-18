@@ -1,9 +1,25 @@
-<!-- Imai (c) 2026 Varun Marimuthu. SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Varun Marimuthu -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Changelog
 
 All notable changes. Versions follow `major.minor.patch`.
 
-## Unreleased — 1.6.0 Places and lists
+## Unreleased — 2.0.0-alpha.1 Foundation
+
+Imai 2, a rewrite in Rust for Windows and Linux, begins. Imai 1.x stays the version to use.
+
+- A new Imai window with its own look: Inter type, graphite dark and light themes that follow
+  your system, one muted-blue accent, and the Imai 2 logo and icons. Animations stay off when
+  your system asks for reduced motion.
+- An empty start screen ("Open a folder or card", Ctrl+O) and a Shortcuts panel (F1). Opening
+  folders arrives in the next part.
+- The safety core: every file Imai will write goes through one guarded writer that refuses to
+  touch the folder or card you cull, never overwrites, and writes through a temporary file.
+  Tests check the input is byte-identical after every operation.
+- Logs are kept in `%LOCALAPPDATA%\Imai\logs` (Windows) or `~/.local/state/imai/logs` (Linux).
+- The 1.x Python app moved, unchanged, into `legacy/` and still builds.
+
+## Unreleased (1.x) — 1.6.0 Places and lists
 
 - Where a photo was taken: its GPS, or a typed place ("Valparai", "Kandy LK", "10.32, 76.95"),
   matched offline against about 150,000 towns (GeoNames).

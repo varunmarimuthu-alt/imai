@@ -1,0 +1,56 @@
+<!-- SPDX-FileCopyrightText: 2026 Varun Marimuthu -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Security and data safety
+
+This file covers Imai 2 (Rust, in progress). Imai 1.x is described in
+[legacy/SECURITY.md](legacy/SECURITY.md).
+
+## Reporting a problem
+
+Please open a private security advisory on GitHub (Security → Report a vulnerability) rather
+than a public issue. Include the Imai version, your operating system and the steps to reproduce.
+
+## What Imai reads
+
+- The folder or card you open, read-only (`imai_raw::MappedFile` maps files read-only; nothing
+  else opens them).
+
+## What Imai writes, and where
+
+Nothing is ever written into the folder or card you are culling.
+
+| What | Where | Code |
+| --- | --- | --- |
+| Copies and sidecars (from a later part) | the output folder you choose | `imai_cull::GuardedWriter` |
+| Logs (rolling daily, last 14 kept) | `%LOCALAPPDATA%\Imai\logs` (Windows), `$XDG_STATE_HOME/imai/logs` or `~/.local/state/imai/logs` (Linux) | `imai_app::logging` |
+
+`GuardedWriter` safeguards, all covered by `crates/imai-cull/tests/input_untouched.rs`:
+
+- the output folder may not be, contain, or sit inside the input folder (checked after
+  resolving symlinks);
+- destinations must be relative paths of plain names (no `..`, roots or drive prefixes), and
+  every folder on the way is re-checked after symlinks are resolved;
+- files are written to a temporary name, flushed with `fsync`, then renamed; an existing file
+  is never overwritten, and a failed write leaves nothing behind;
+- after every operation, successful or refused, the input tree is byte-identical.
+
+## Network
+
+Imai 2 makes **no network connections**. Each future network feature is opt-in and is listed
+here before it ships:
+
+| What | From | Sent | Checked by | Opt-in |
+| --- | --- | --- | --- | --- |
+| (none yet) | | | | |
+
+## Unsafe code
+
+The only `unsafe` code is in `crates/imai-raw/src/mmap.rs` (memory-mapping a file read-only).
+The residual risk is that a file changed by another program while mapped can crash Imai; it
+cannot be corrupted through the mapping. See docs/audits/part-1.md.
+
+## Dependencies
+
+Checked on every pull request by `cargo deny` (licences compatible with GPL-3.0-or-later,
+advisories, sources) and `cargo audit`, and weekly by a scheduled audit that opens an issue on
+findings. Dependabot proposes updates for Cargo and GitHub Actions.
