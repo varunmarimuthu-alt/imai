@@ -57,7 +57,25 @@ keypress P / X ─► Session.set_state ─► CopyWorker queue ─► output/Pi
 | `tests/smoke_gui.py` | Drives the whole window headless on Windows, macOS and Linux (CI). |
 | `tests/test_real_raw.py` | Real camera files from raw.pixls.us (manual workflow). |
 
-## Coming next
+## Bird identification (`imai/birdid`, from 1.5.0)
 
-Bird identification (1.5.0 onwards) will live in its own package, `imai/birdid/`, type-checked
-strictly, and will be offered only after culling, on the Picks.
+Offered after culling, on the Picks only. Type-checked strictly. Models run only through the
+`Runner` protocol, so every step is tested with tiny fake models.
+
+| Module | Role |
+|---|---|
+| `photo.py` | Reads a RAW's embedded preview upright, with its focus point and GPS (read-only). |
+| `detector.py` | Letterbox, run the detector, keep "animal" boxes, map them back to photo pixels. |
+| `classifier.py` | CLIP-style crop preparation, image embedding (with mirror image), softmax against the species' text embeddings. |
+| `engine.py` | One photo: choose the bird (under the focus point if possible), crop with context, name it, and decide *identified* / *check* / *no bird*. |
+| `burst.py` | One frame per burst (the sharpest pick) stands for the burst. |
+| `taxonomy.py` | Species list, spelling-tolerant name lookup and search (for manual ID). |
+| `places.py` | Offline gazetteer: typed place names, coordinates, nearest town for GPS. |
+| `lists.py` | Soft place lists (country, offline; within 100 km, GBIF online, cached) turned into prior weights. |
+| `pack.py` | Model pack: manifest validation, SHA-256 checked download, building the engine. |
+| `runtime.py` | ONNX Runtime sessions; DirectML / Core ML when available, else CPU. |
+
+```
+pick ─► photo.load ─► detector ─► crop around the bird ─► image encoder ─► compare with ~11,000 species
+                         └ none: crop at the focus point (always "check")          └► identified / check / no bird
+```

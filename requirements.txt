@@ -1,2 +1,4 @@
 PySide6>=6.6
+pillow>=10        # bird ID: decoding previews and preparing crops
+onnxruntime>=1.18 # bird ID: runs the detector and the image encoder
 rawpy>=0.21        # optional: LibRaw decoding for files without a usable embedded preview ("R" key)

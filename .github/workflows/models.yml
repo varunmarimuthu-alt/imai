@@ -1,0 +1,58 @@
+name: Build bird-ID model pack
+
+# Builds the pack, checks it against the original models, and publishes it as a pre-release
+# (never marked "latest", so the app's download page is unaffected). Runs by hand, or when the
+# builder itself changes on the current release branch (a new workflow cannot be run by hand before it is on main).
+on:
+  push:
+    branches: ["release/1.6.0-places"]
+    paths: ["tools/build_model_pack.py", ".github/workflows/models.yml", "imai/birdid/**"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag for the pack"
+        default: "models-v2"
+        required: true
+      publish:
+        description: "Publish the pack as a pre-release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision   # matching pair
+      - run: python -m pip install open_clip_torch onnxruntime onnx numpy pillow
+      - name: Build and check the pack
+        run: python tools/build_model_pack.py --out modelpack --version "${{ inputs.tag || 'models-v2' }}"
+      - run: ls -la modelpack && cat modelpack/manifest.json && cat modelpack/prompts-sample.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: modelpack-manifest, path: "modelpack/manifest.json" }
+      - if: github.event_name == 'push' || inputs.publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || 'models-v2' }}
+          name: "Bird-ID model pack (${{ inputs.tag || 'models-v2' }})"
+          prerelease: true
+          make_latest: false
+          files: |
+            modelpack/manifest.json
+            modelpack/detector.onnx
+            modelpack/image_encoder.onnx
+            modelpack/species.csv
+            modelpack/species_text.npy
+            modelpack/places.csv
+            modelpack/country_species.json
+            modelpack/gbif_keys.csv
+          body: |
+            Model files for Imai's bird identification. Imai downloads these itself; you do not need them.
+            MegaDetector V6 MIT YOLOv9-compact (MIT, Microsoft AI for Good Lab) and the BioCLIP 2 image encoder
+            (MIT, Imageomics Institute), both from the SPARROW model zoo; species names from the eBird taxonomy.
