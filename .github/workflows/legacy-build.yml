@@ -1,9 +1,13 @@
-name: Build Imai
+name: Build Imai 1.x (legacy)
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v1.*"]   # Imai 2 tags (v2.*) are built by rust.yml
   workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: legacy
 
 jobs:
   windows:
@@ -21,7 +25,7 @@ jobs:
       - run: choco install innosetup -y --no-progress
       - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\installer.iss'
       - uses: actions/upload-artifact@v4
-        with: { name: Imai-Windows, path: dist/installer/*.exe }
+        with: { name: Imai-Windows, path: legacy/dist/installer/*.exe }
 
   macos:
     runs-on: macos-latest
@@ -34,7 +38,7 @@ jobs:
       - run: pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/imai.spec
       - run: hdiutil create -volname Imai -srcfolder dist/Imai.app -ov -format UDZO dist/Imai-1.6.0-macOS.dmg
       - uses: actions/upload-artifact@v4
-        with: { name: Imai-macOS, path: dist/*.dmg }
+        with: { name: Imai-macOS, path: legacy/dist/*.dmg }
 
   linux:
     runs-on: ubuntu-22.04
@@ -45,7 +49,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libxcb-cursor0 libegl1
       - run: bash build_linux.sh
       - uses: actions/upload-artifact@v4
-        with: { name: Imai-Linux, path: dist/*.tar.gz }
+        with: { name: Imai-Linux, path: legacy/dist/*.tar.gz }
 
   release:
     if: always() && needs.windows.result == 'success'

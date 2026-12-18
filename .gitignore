@@ -5,3 +5,12 @@ build/
 dist/
 tests/_real/
 tests/_screens/
+legacy/.venv-build/
+legacy/build/
+legacy/dist/
+legacy/tests/_real/
+legacy/tests/_screens/
+
+# Rust
+/target/
+**/*.rs.bk

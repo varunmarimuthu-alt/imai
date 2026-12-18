@@ -1,17 +1,23 @@
-name: CI
+name: Legacy CI (Imai 1.x, Python)
 
-# Runs on every pull request and on pushes to main. A PR is merged only when this is green.
+# The 1.x Python app lives in legacy/. This keeps it working while Imai 2 is written in Rust.
 on:
   pull_request:
+    paths: ["legacy/**", "tools/**", ".github/workflows/legacy-ci.yml"]
   push:
-    branches: [main]
+    branches: [main, next]
+    paths: ["legacy/**", "tools/**", ".github/workflows/legacy-ci.yml"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+defaults:
+  run:
+    working-directory: legacy
+
 concurrency:
-  group: ci-${{ github.ref }}
+  group: legacy-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -32,7 +38,7 @@ jobs:
         run: python -m pytest --cov --cov-report=term-missing --cov-report=xml
         env: { QT_QPA_PLATFORM: offscreen }
       - uses: actions/upload-artifact@v4
-        with: { name: coverage, path: coverage.xml }
+        with: { name: coverage, path: legacy/coverage.xml }
 
   gui:
     name: GUI smoke (${{ matrix.os }})
@@ -57,5 +63,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: screenshot-${{ matrix.os }}
-          path: screens/
+          path: legacy/screens/
           if-no-files-found: ignore
