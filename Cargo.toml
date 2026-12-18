@@ -11,6 +11,8 @@ members = [
     "crates/imai-app",
     "crates/imai-cli",
 ]
+# Fuzz targets need nightly and have their own workspace.
+exclude = ["crates/imai-raw/fuzz"]
 
 [workspace.package]
 version = "2.0.0-alpha.0"

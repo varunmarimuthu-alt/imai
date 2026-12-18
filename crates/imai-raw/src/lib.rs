@@ -139,16 +139,21 @@ impl RawFile {
         decode::decode_jpeg(jpeg, self.inspection.metadata.orientation, fit)
     }
 
-    /// Decodes a thumbnail fitted inside `fit`: the small embedded JPEG when it is big
-    /// enough, otherwise the preview scaled down.
+    /// Decodes a thumbnail fitted inside `fit`, from the smallest embedded JPEG that is at
+    /// least that big (so a 320-pixel thumbnail of a NEF comes from its 640-pixel maker-note
+    /// preview, not its 45-megapixel one). Falls back to the preview.
     ///
     /// # Errors
     /// [`RawError::NoPreview`] or [`RawError::Decode`].
     pub fn decode_thumbnail(&self, fit: (u32, u32)) -> Result<RgbImage, RawError> {
         let o = self.inspection.metadata.orientation;
-        if let (Some(t), Some(bytes)) = (&self.inspection.thumbnail, self.thumbnail_jpeg()) {
-            let (w, h) = t.upright_size(o);
-            if (w >= fit.0 || h >= fit.1)
+        // `jpegs` is sorted largest first, so walk it backwards.
+        for j in self.inspection.jpegs.iter().rev() {
+            let (w, h) = j.upright_size(o);
+            if w < fit.0 && h < fit.1 {
+                continue;
+            }
+            if let Some(bytes) = self.map.bytes().get(j.range.clone())
                 && let Ok(img) = decode::decode_jpeg(bytes, o, Some(fit))
             {
                 return Ok(img);
