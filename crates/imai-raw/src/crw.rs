@@ -133,6 +133,6 @@ mod tests {
         let mut f = b"II\x1a\0\0\0HEAPCCDR".to_vec();
         f.resize(40, 0xFF);
         let c = parse(&f).unwrap();
-        assert!(c.jpegs.is_empty());
+        assert_eq!(c.jpegs, []);
     }
 }
