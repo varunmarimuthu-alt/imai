@@ -106,7 +106,7 @@ jobs:
       - name: Fuzz for 60 seconds
         working-directory: crates/imai-raw/fuzz
         # The prebuilt cargo-fuzz defaults to musl, which AddressSanitizer cannot use.
-        run: cargo +nightly fuzz run -O --target x86_64-unknown-linux-gnu ${{ matrix.target }} corpus/${{ matrix.target }} -- -max_total_time=60 -rss_limit_mb=2048
+        run: cargo +nightly fuzz run -O --target x86_64-unknown-linux-gnu ${{ matrix.target }} corpus/${{ matrix.target }} -- -max_total_time=60 -timeout=10 -rss_limit_mb=2048
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -131,7 +131,7 @@ jobs:
           {
             echo "## Preview benchmarks (synthetic Z8-sized NEF, $(nproc) cores)"
             echo "| Step | Mean |"; echo "| --- | ---: |"
-            printf '| Open + locate 8256×5504 preview | %.3f ms |\n' "$extract"
+            printf '| Open + locate + copy out the 8256×5504 preview | %.3f ms |\n' "$extract"
             printf '| Decode preview to 1920×1280 | %.1f ms |\n' "$decode"
             printf '| 320-px thumbnail | %.2f ms |\n' "$thumb"
           } | tee -a "$GITHUB_STEP_SUMMARY"
