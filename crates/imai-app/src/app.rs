@@ -581,9 +581,12 @@ impl ImaiApp {
                 });
             ui.add_space(UNIT);
             ui.label(
-                RichText::new("Every library and its licence is listed in NOTICE.txt.")
-                    .small()
-                    .color(p.text2),
+                RichText::new(
+                    "Imai also uses other open-source Rust libraries, each under its own \
+                     GPL-compatible licence, such as MIT or Apache-2.0.",
+                )
+                .small()
+                .color(p.text2),
             );
         });
     }

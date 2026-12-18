@@ -135,6 +135,12 @@ fn about_shows_version_and_licence() {
     h.run();
     h.get_by_label(concat!("Version ", env!("CARGO_PKG_VERSION")));
     h.get_by_label("Inter typeface");
+    h.get_by_label(
+        "Imai is free software under the GNU General Public License, version 3 or later. It \
+         comes with no warranty.",
+    );
+    // NOTICE.txt is Imai 1.x's and lists none of the Rust libraries, so it is not cited.
+    assert!(h.query_by_label_contains("NOTICE.txt").is_none());
 }
 
 #[test]
