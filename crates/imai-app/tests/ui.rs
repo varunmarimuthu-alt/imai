@@ -71,3 +71,22 @@ fn close_button_hides_the_shortcuts_panel() {
     h.run();
     assert!(h.query_by_label("Pick").is_none());
 }
+
+#[test]
+fn toolbar_icon_buttons_have_accessible_names() {
+    // Image-only buttons have no text, so a screen reader announces just "button" unless the
+    // name is set explicitly. Tooltips are not names.
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    for name in [
+        "Import card (Ctrl+I)",
+        "Compare (C)",
+        "Survey (V)",
+        "Identify species",
+        "Settings",
+        "Shortcuts (F1)",
+    ] {
+        let by = egui_kittest::kittest::by().role(Role::Button).label(name);
+        assert!(h.query(by).is_some(), "no button named {name:?}");
+    }
+}
