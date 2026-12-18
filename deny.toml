@@ -7,7 +7,13 @@ all-features = false
 
 [advisories]
 # Every RustSec advisory fails the check unless it is listed here with a reason and a date.
-ignore = []
+ignore = [
+    # Unmaintained (not vulnerable) D-Bus crates used only by accesskit_unix (Linux
+    # screen-reader support). Kept for accessibility; see .cargo/audit.toml. 2026-12-18.
+    { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained; via accesskit_unix" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained; via accesskit_unix" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained; via accesskit_unix" },
+]
 
 [licenses]
 # Licences compatible with distributing Imai under GPL-3.0-or-later.
