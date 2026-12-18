@@ -12,8 +12,8 @@ than a public issue. Include the Imai version, your operating system and the ste
 
 ## What Imai reads
 
-- The folder or card you open, read-only (`imai_raw::MappedFile` maps files read-only; nothing
-  else opens them).
+- The folder or card you open, read-only: `imai_raw::MappedFile` maps files read-only, and
+  `GuardedWriter::copy_file` opens the file it copies read-only. Nothing opens them for writing.
 
 ## What Imai writes, and where
 
@@ -27,11 +27,14 @@ Nothing is ever written into the folder or card you are culling.
 `GuardedWriter` safeguards, all covered by `crates/imai-cull/tests/input_untouched.rs`:
 
 - the output folder may not be, contain, or sit inside the input folder (checked after
-  resolving symlinks);
-- destinations must be relative paths of plain names (no `..`, roots or drive prefixes), and
-  every folder on the way is re-checked after symlinks are resolved;
-- files are written to a temporary name, flushed with `fsync`, then renamed; an existing file
-  is never overwritten, and a failed write leaves nothing behind;
+  resolving symlinks, and by folder identity, so a case variant of the path on a FAT/exFAT card
+  or a bind mount is caught);
+- destinations must be relative paths of plain, portable names (no `..`, roots, drive
+  prefixes, `:` streams, Windows device names or characters Windows and FAT refuse), and every
+  folder on the way is re-checked after symlinks are resolved;
+- files are written to a temporary name, flushed with `fsync`, then given their final name with
+  a hard link, which fails if the name exists (check-then-rename only on file systems without
+  hard links); an existing file is never overwritten, and a failed write leaves nothing behind;
 - after every operation, successful or refused, the input tree is byte-identical.
 
 ## Network
@@ -46,8 +49,9 @@ here before it ships:
 ## Unsafe code
 
 The only `unsafe` code is in `crates/imai-raw/src/mmap.rs` (memory-mapping a file read-only).
-The residual risk is that a file changed by another program while mapped can crash Imai; it
-cannot be corrupted through the mapping. See docs/audits/part-1.md.
+The residual risk: if another program changes a file in place while it is mapped, Imai sees the
+bytes change (undefined behaviour in Rust terms), and if the file is truncated or the card is
+removed, Imai crashes. The file cannot be corrupted through the mapping. See docs/audits/part-1.md.
 
 ## Dependencies
 
