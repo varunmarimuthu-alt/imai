@@ -430,7 +430,6 @@ mod tests {
             "Picks/C:evil.nef",
             "Picks/C:",
             "a.nef:stream",
-            "Picks\\a.nef",
             "NUL",
             "Picks/con.txt",
             "lpt1",
@@ -448,6 +447,16 @@ mod tests {
                 ),
                 "{bad:?} should be refused"
             );
+        }
+    }
+
+    #[test]
+    fn backslash_is_a_separator_on_windows_and_refused_in_names_elsewhere() {
+        let r = split_destination(Path::new("Picks\\a.nef"));
+        if cfg!(windows) {
+            assert_eq!(r.unwrap().0, vec![OsString::from("Picks")]);
+        } else {
+            assert!(matches!(r, Err(CullError::BadDestination(_))), "{r:?}");
         }
     }
 
