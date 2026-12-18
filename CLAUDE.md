@@ -3,7 +3,8 @@
 # CLAUDE.md: standing rules for every session
 
 Imai 2 is a Rust rewrite of Imai, a GPL-3.0-or-later RAW culling app for wildlife photographers,
-for Windows and Linux. These rules hold for every session and every part. If a task seems to
+for every desktop platform (Windows, macOS and Linux). Nothing may depend on one operating
+system except behind a `cfg` with an equivalent for the others. These rules hold for every session and every part. If a task seems to
 need breaking one, stop and ask the owner.
 
 ## Data safety (never negotiable)
@@ -32,7 +33,7 @@ need breaking one, stop and ask the owner.
 
 7. Green: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
    (pedantic is on as warnings; allow a pedantic lint only with a comment saying why), tests on
-   Windows and Linux, `cargo deny check`, `cargo audit`, `reuse lint`.
+   Windows, macOS and Linux, `cargo deny check`, `cargo audit`, `reuse lint`.
 8. CHANGELOG.md updated under *Unreleased*, in user terms.
 9. SPDX header on every file that can hold a comment, as its first two lines (copy them from
    any existing file, e.g. Cargo.toml). Files that cannot hold one (JSON, images, fonts) are

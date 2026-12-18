@@ -4,6 +4,7 @@
 //! Logging to the app log folder with `tracing`.
 //!
 //! - Windows: `%LOCALAPPDATA%\Imai\logs`
+//! - macOS: `~/Library/Logs/Imai`
 //! - Linux: `$XDG_STATE_HOME/imai/logs`, else `~/.local/state/imai/logs`
 //!
 //! Files roll daily and the last 14 are kept. Writing happens on a background thread
@@ -28,10 +29,19 @@ pub fn log_dir() -> Option<PathBuf> {
     {
         log_dir_windows(std::env::var_os("LOCALAPPDATA"))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        log_dir_macos(std::env::var_os("HOME"))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         log_dir_unix(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
     }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // tested on every system
+fn log_dir_macos(home: Option<OsString>) -> Option<PathBuf> {
+    absolute(home).map(|h| h.join("Library").join("Logs").join("Imai"))
 }
 
 #[cfg_attr(not(windows), allow(dead_code))] // tested on every system
@@ -39,7 +49,7 @@ fn log_dir_windows(local_app_data: Option<OsString>) -> Option<PathBuf> {
     absolute(local_app_data).map(|d| d.join("Imai").join("logs"))
 }
 
-#[cfg_attr(windows, allow(dead_code))] // tested on every system
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))] // tested on every system
 fn log_dir_unix(xdg_state_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let state = absolute(xdg_state_home)
         .or_else(|| absolute(home).map(|h| h.join(".local").join("state")))?;
@@ -104,6 +114,17 @@ mod tests {
         assert_eq!(log_dir_unix(None, None), None);
         assert_eq!(log_dir_windows(os("")), None);
         assert_eq!(log_dir_windows(os("AppData")), None);
+        assert_eq!(log_dir_macos(os("")), None);
+        assert_eq!(log_dir_macos(os("Users/x")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn macos_log_folder() {
+        assert_eq!(
+            log_dir_macos(os("/Users/v")),
+            Some(PathBuf::from("/Users/v/Library/Logs/Imai"))
+        );
     }
 
     #[cfg(unix)]
