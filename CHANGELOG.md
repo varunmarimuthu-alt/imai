@@ -15,7 +15,8 @@ All notable changes. Versions follow `major.minor.patch`.
 - It reads the camera, lens, exposure, capture time to a fraction of a second, GPS and burst
   details, and where the camera focused (Nikon, Canon, Sony), placed correctly on rotated
   photos. Nikon pre-release capture frames are flagged, in JPEGs too.
-- Files with no usable preview inside get one developed from the raw data.
+- Files with no usable preview inside get one developed from the raw data, and if the largest
+  preview inside a file is damaged, the next largest is shown instead.
 - Built and tested on Windows and Linux; the code is ready for macOS, which comes later.
 - `imai-cli inspect <file>` prints everything Imai reads from a file as JSON.
 
