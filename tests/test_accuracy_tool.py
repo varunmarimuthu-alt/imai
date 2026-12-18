@@ -35,7 +35,7 @@ def test_collect_scores_and_reports(tmp_path):
         name = os.path.basename(path)
         if name == "d1.NEF":
             raise ValueError("unreadable")
-        return photo(colour=colours.get(name, (128, 128, 128))), None
+        return photo(colour=colours.get(name, (128, 128, 128))), None, None
 
     def detector_for_bird_photos(x):
         # "no bird" frame is plain grey: return nothing for it
@@ -58,3 +58,26 @@ def test_collect_scores_and_reports(tmp_path):
 def test_out_inside_photos_is_refused(tmp_path):
     assert at._inside(str(tmp_path / "p" / "r"), str(tmp_path / "p"))
     assert not at._inside(str(tmp_path / "r"), str(tmp_path / "p"))
+
+
+def test_place_prior_is_used_and_world_kept(tmp_path):
+    from imai.birdid import lists
+    photos = str(tmp_path / "photos")
+    write(os.path.join(photos, "Green Bird", "g1.NEF"), b"x")
+    items, _ = at.collect(photos, Taxonomy(SPECIES))
+
+    def load(path):
+        return photo(colour=(150, 150, 20)), None, (10.0, 77.0)           # red-or-green bird, with GPS
+
+    seen = []
+
+    def prior_for(gps):
+        seen.append(gps)
+        return lists.place_prior(4, lists.SpeciesList("Greens", frozenset({1}), "nearby")), "Greens"
+
+    rows = at.evaluate(engine(fake_detector(letterboxed((150, 100, 250, 200), 400, 300))), items, load,
+                       prior_for=prior_for)
+    assert seen == [(10.0, 77.0)] and rows[0].place_list == "Greens"
+    assert rows[0].guesses[0][1] == "Green Bird" and rows[0].world
+    s = at.summarise(rows)
+    assert s["top1"] == "100% (1/1)" and "without_place" in s and s["place_lists"] == {"Greens": 1}

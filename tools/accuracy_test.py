@@ -51,6 +51,9 @@ class Row:
     found_by: str = ""
     ms: float = 0.0
     error: str = ""
+    place_list: str = ""                                                  # the list used for this photo, if any
+    world: list[tuple[int, str, float]] = field(default_factory=list)    # guesses with no place, for comparison
+    world_status: str = ""
 
 
 def collect(photos: str, taxonomy: Taxonomy) -> tuple[list[Item], dict[str, str]]:
@@ -77,18 +80,27 @@ def collect(photos: str, taxonomy: Taxonomy) -> tuple[list[Item], dict[str, str]
     return items, notes
 
 
-Loader = Callable[[str], tuple[object, tuple[float, float] | None]]
+Loader = Callable[[str], tuple[object, tuple[float, float] | None, tuple[float, float] | None]]
+PriorFor = Callable[[tuple[float, float] | None], tuple[object | None, str]]    # photo GPS -> (prior, list name)
+
+
+def _g(r: Result) -> list[tuple[int, str, float]]:
+    return [(g.index, g.species.common, g.probability) for g in r.guesses]
 
 
 def evaluate(engine: Engine, items: Iterable[Item], load: Loader,
-             progress: Callable[[int, Row], None] | None = None) -> list[Row]:
+             progress: Callable[[int, Row], None] | None = None, prior_for: PriorFor | None = None) -> list[Row]:
     rows = []
     for n, it in enumerate(items, 1):
         t = time.perf_counter()
         try:
-            pixels, focus = load(it.path)
-            r: Result = engine.identify(pixels, focus)  # type: ignore[arg-type]
-            row = Row(it, r.status, [(g.index, g.species.common, g.probability) for g in r.guesses], r.found_by)
+            pixels, focus, gps = load(it.path)
+            prior, list_name = prior_for(gps) if prior_for else (None, "")
+            r: Result = engine.identify(pixels, focus, prior=prior)  # type: ignore[arg-type]
+            row = Row(it, r.status, _g(r), r.found_by, place_list=list_name)
+            if prior is not None and r.embedding is not None:
+                w = engine.score(r.embedding)
+                row.world, row.world_status = _g(w), (r.status if r.found_by == "focus point" else w.status)
         except Exception as ex:  # noqa: BLE001 - one unreadable file must not stop the test
             row = Row(it, "error", error=f"{type(ex).__name__}: {ex}")
         row.ms = (time.perf_counter() - t) * 1000
@@ -103,6 +115,17 @@ def pct(a: int, b: int) -> str:
 
 
 def summarise(rows: list[Row]) -> dict[str, object]:
+    out = _summary(rows)
+    if any(r.world for r in rows):           # the same photos scored with no place at all
+        world = [Row(r.item, r.world_status or r.status, r.world or r.guesses, r.found_by, r.ms, r.error) for r in rows]
+        ws = _summary(world)
+        out["without_place"] = {k: ws[k] for k in ("top1", "top3", "sorted_automatically",
+                                                   "correct_when_sorted_automatically")}
+    out["place_lists"] = dict(Counter(r.place_list for r in rows if r.place_list))
+    return out
+
+
+def _summary(rows: list[Row]) -> dict[str, object]:
     sp = [r for r in rows if r.item.kind == "species" and r.status != "error"]
     top1 = sum(1 for r in sp if r.guesses and r.guesses[0][0] == r.item.truth)
     top3 = sum(1 for r in sp if any(g[0] == r.item.truth for g in r.guesses[:3]))
@@ -158,6 +181,11 @@ def write_report(out: str, rows: list[Row], summary: dict[str, object], notes: d
              f"| *No bird* frames recognised | {s['no_bird_recognised']} |",
              f"| Time per photo (median / mean) | {s['ms_median']} / {s['ms_mean']} ms |",
              f"| Unreadable files | {s['errors']} |", "",
+             *(["## Without the place list (whole world)", "", "| Measure | Result |", "|---|---|",
+                *(f"| {k.replace('_', ' ')} | {v} |" for k, v in s["without_place"].items()), ""]  # type: ignore[attr-defined]
+               if "without_place" in s else []),
+             *(["## Place lists used", "", *(f"- {k}: {v} photos" for k, v in s["place_lists"].items()), ""]  # type: ignore[attr-defined]
+               if s.get("place_lists") else []),
              "## Folders", "", *(f"- {k} → {v}" for k, v in notes.items()), "",
              "## Per species (first guess right)", "",
              *(f"- {k}: {v}" for k, v in s["per_species_top1"].items()), "",  # type: ignore[attr-defined]
@@ -168,6 +196,41 @@ def write_report(out: str, rows: list[Row], summary: dict[str, object], notes: d
                          + ", ".join(f"{n} {p:.0%}" for _i, n, p in r.guesses) + f" [{r.status}]")
     with open(os.path.join(out, "report.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
+
+
+def make_prior_for(p: object, engine: Engine, place_text: str | None, online: bool, cache: str) -> PriorFor:
+    """Typed place for every photo, or each photo's own GPS. Nearby GBIF records if online, else the country list."""
+    from imai.birdid import lists
+
+    pk = p  # Pack, typed loosely to keep this tool importable without onnxruntime
+    gaz = pk.gazetteer()  # type: ignore[attr-defined]
+    countries = pk.country_lists()  # type: ignore[attr-defined]
+    names = pk.country_names()  # type: ignore[attr-defined]
+    keys = pk.gbif_keys() if online else {}  # type: ignore[attr-defined]
+    fixed = None
+    if place_text:
+        hits = gaz.search(place_text)
+        if not hits:
+            raise SystemExit(f"place not found: {place_text}")
+        fixed = hits[0]
+        print("place:", fixed.label)
+    memo: dict[tuple[float, float], tuple[object | None, str]] = {}
+
+    def prior_for(gps: tuple[float, float] | None) -> tuple[object | None, str]:
+        if fixed is not None:
+            lat, lon, country = fixed.lat, fixed.lon, fixed.country
+        elif gps is not None:
+            near, _km = gaz.nearest(*gps)
+            lat, lon, country = gps[0], gps[1], near.country
+        else:
+            return None, ""
+        key = (round(lat, 1), round(lon, 1))
+        if key not in memo:
+            sl = lists.nearby_list(lat, lon, keys, cache) if online else None
+            sl = sl or lists.country_list(countries, country, names.get(country, ""))
+            memo[key] = (lists.place_prior(len(engine.taxonomy), sl), sl.name if sl else "")
+        return memo[key]
+    return prior_for
 
 
 def _inside(child: str, parent: str) -> bool:
@@ -185,6 +248,9 @@ def main() -> None:
     ap.add_argument("--pack", default=packmod.default_models_dir())
     ap.add_argument("--download", action="store_true", help="download the model pack if it is missing")
     ap.add_argument("--cpu", action="store_true", help="do not use the GPU")
+    ap.add_argument("--place", help="where the photos were taken, e.g. 'Valparai' or '10.32, 76.95' "
+                                    "(otherwise each photo's GPS is used, if it has any)")
+    ap.add_argument("--online", action="store_true", help="also ask GBIF for birds recorded within 100 km")
     args = ap.parse_args()
     if _inside(args.out, args.photos):
         raise SystemExit("--out must not be inside --photos (the photo folder is never written to)")
@@ -205,18 +271,24 @@ def main() -> None:
     for k, v in notes.items():
         print(f"  {k} -> {v}")
 
-    def load(path: str) -> tuple[object, tuple[float, float] | None]:
+    def load(path: str) -> tuple[object, tuple[float, float] | None, tuple[float, float] | None]:
         ph = photo.load(path)
-        return ph.pixels, ph.focus
+        return ph.pixels, ph.focus, ph.gps
+
+    prior_for = None
+    if p.has_places:
+        prior_for = make_prior_for(p, engine, args.place, args.online, os.path.join(args.pack, "lists-cache"))
 
     def show(n: int, r: Row) -> None:
         best = f"{r.guesses[0][1]} {r.guesses[0][2]:.0%}" if r.guesses else r.error
         print(f"[{n}/{len(items)}] {r.item.folder}/{os.path.basename(r.item.path)}: {r.status} {best} ({r.ms:.0f} ms)")
 
-    rows = evaluate(engine, items, load, show)
+    rows = evaluate(engine, items, load, show, prior_for)
     providers = getattr(engine.classifier.runner, "providers", ["?"])
     info = {"pack": p.version, "species in list": str(len(engine.taxonomy)), "hardware": ", ".join(providers),
-            "date": time.strftime("%Y-%m-%d %H:%M"), "place filter": "none (whole world) - places come in 1.6.0"}
+            "date": time.strftime("%Y-%m-%d %H:%M"),
+            "place": args.place or ("photo GPS" if prior_for else "none (this pack has no place lists)"),
+            "nearby records": "GBIF, online" if args.online else "off (country list only)"}
     summary = summarise(rows)
     write_report(args.out, rows, summary, notes, info)
     print(json.dumps(summary, indent=1))

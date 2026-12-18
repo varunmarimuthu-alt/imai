@@ -150,6 +150,149 @@ def text_embeddings(rows: list[dict[str, str]], model, tokenizer) -> tuple[np.nd
     return np.concatenate(out).astype(np.float32), prompts
 
 
+# ------------------------------------------------------------------ places
+GBIF = "https://api.gbif.org/v1"
+GBIF_BACKBONE = "d7dddbf4-2cf0-4f39-9b2a-bb099caae36c"
+GEONAMES = "https://download.geonames.org/export/dump/"
+
+
+def gbif_json(path: str) -> dict:
+    for attempt in range(5):
+        try:
+            return json.loads(fetch(GBIF + path, 120))
+        except Exception as ex:  # noqa: BLE001 - GBIF is busy now and then: retry, then give up loudly
+            if attempt == 4:
+                raise
+            log("GBIF retry", path[:80], ex)
+            time.sleep(10 * (attempt + 1))
+    raise AssertionError
+
+
+def gbif_bird_names() -> tuple[dict[str, int], dict[str, int]]:
+    """Backbone bird species: canonical name -> accepted key, and synonym name -> accepted key."""
+    accepted: dict[str, int] = {}
+    synonyms: dict[str, int] = {}
+    offset = 0
+    while True:
+        page = gbif_json(f"/species/search?datasetKey={GBIF_BACKBONE}&highertaxonKey=212&rank=SPECIES"
+                         f"&limit=1000&offset={offset}")
+        for r in page.get("results", []):
+            name = (r.get("canonicalName") or "").strip()
+            if not name:
+                continue
+            status = r.get("taxonomicStatus", "")
+            if status == "ACCEPTED":
+                accepted.setdefault(name, int(r.get("nubKey") or r["key"]))
+            elif r.get("acceptedKey"):
+                synonyms.setdefault(name, int(r["acceptedKey"]))
+        offset += 1000
+        if page.get("endOfRecords", True) or offset > 200000:
+            break
+    log(f"GBIF backbone birds: {len(accepted)} accepted names, {len(synonyms)} synonyms")
+    if len(accepted) < 9000:
+        raise SystemExit("too few GBIF bird names; the backbone query has changed")
+    return accepted, synonyms
+
+
+def build_places(rows: list[dict[str, str]], out: str) -> dict:
+    # 1. eBird species -> GBIF keys
+    accepted, synonyms = gbif_bird_names()
+    key_rows: list[tuple[int, int]] = []
+    unmatched = []
+    for i, r in enumerate(rows):
+        k = accepted.get(r["scientific"]) or synonyms.get(r["scientific"])
+        if k:
+            key_rows.append((k, i))
+        else:
+            unmatched.append(r["scientific"])
+    rate = len(key_rows) / len(rows)
+    log(f"eBird species matched to GBIF: {rate:.1%}; unmatched e.g. {unmatched[:15]}")
+    if rate < 0.85:
+        raise SystemExit("fewer than 85% of species matched GBIF names")
+    gbif_to_idx: dict[int, list[int]] = {}
+    for k, i in key_rows:
+        gbif_to_idx.setdefault(k, []).append(i)
+    with open(os.path.join(out, "gbif_keys.csv"), "w", encoding="utf-8") as f:
+        f.write("gbif_key,index\n" + "".join(f"{k},{i}\n" for k, i in sorted(key_rows)))
+
+    # 2. per-country lists
+    countries = gbif_json("/enumeration/country")
+    lists: dict[str, list[int]] = {}
+    for c in countries:
+        iso = c.get("iso2")
+        if not iso:
+            continue
+        res = gbif_json(f"/occurrence/search?country={iso}&classKey=212&facet=speciesKey&facetLimit=4000&limit=0"
+                        "&occurrenceStatus=PRESENT&hasGeospatialIssue=false")
+        idx: set[int] = set()
+        for facet in res.get("facets", []):
+            for cnt in facet.get("counts", []):
+                if int(cnt["count"]) >= 2 and int(cnt["name"]) in gbif_to_idx:
+                    idx.update(gbif_to_idx[int(cnt["name"])])
+        if idx:
+            lists[iso] = sorted(idx)
+        time.sleep(0.2)
+    sizes = {k: len(v) for k, v in lists.items()}
+    log(f"country lists: {len(lists)} countries; IN {sizes.get('IN')}, LK {sizes.get('LK')}, GB {sizes.get('GB')}, "
+        f"US {sizes.get('US')}, CO {sizes.get('CO')}")
+    if not (900 <= sizes.get("IN", 0) <= 2000 and 300 <= sizes.get("GB", 0) <= 900):
+        raise SystemExit("country lists look wrong (India or Britain out of range)")
+    with open(os.path.join(out, "country_species.json"), "w", encoding="utf-8") as f:
+        json.dump(lists, f, separators=(",", ":"))
+
+    # 3. does GBIF answer "birds within 100 km" (used online, optional)?
+    try:
+        near = gbif_json("/occurrence/search?classKey=212&geoDistance=10.327,76.955,100km&facet=speciesKey"
+                         "&facetLimit=3000&limit=0&occurrenceStatus=PRESENT")
+        n_near = sum(1 for f in near.get("facets", []) for c in f.get("counts", []) if int(c["count"]) >= 2)
+    except Exception as ex:  # noqa: BLE001
+        log("nearby query failed:", ex)
+        n_near = 0
+    log(f"GBIF species within 100 km of Valparai: {n_near}")
+
+    # 4. gazetteer: towns of 1,000+ people (GeoNames, CC BY 4.0)
+    admin1: dict[str, str] = {}
+    for line in fetch(GEONAMES + "admin1CodesASCII.txt").decode("utf-8").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3:
+            admin1[parts[0]] = parts[2]
+    names: dict[str, str] = {}
+    for line in fetch(GEONAMES + "countryInfo.txt").decode("utf-8").splitlines():
+        parts = line.split("\t")
+        if len(parts) > 4 and not line.startswith("#"):
+            names[parts[0]] = parts[4]
+    with zipfile.ZipFile(io.BytesIO(fetch(GEONAMES + "cities1000.zip", 600))) as z:
+        text = z.read("cities1000.txt").decode("utf-8")
+    n = 0
+    with open(os.path.join(out, "places.csv"), "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["name", "admin1", "country", "lat", "lon", "population", "alternates"])
+        for line in text.splitlines():
+            p = line.split("\t")
+            if len(p) < 15:
+                continue
+            alts = [p[2]] if p[2] != p[1] else []
+            for a in p[3].split(","):
+                if a and a not in alts and a != p[1] and a.isascii() and a.replace(" ", "").replace("-", "").isalpha() \
+                        and 3 <= len(a) <= 40:
+                    alts.append(a)
+                if len(alts) >= 6:
+                    break
+            w.writerow([p[1], admin1.get(f"{p[8]}.{p[10]}", ""), p[8], f"{float(p[4]):.4f}", f"{float(p[5]):.4f}",
+                        p[14] or 0, "|".join(alts)])
+            n += 1
+    from imai.birdid.places import Gazetteer
+    g = Gazetteer.from_csv(os.path.join(out, "places.csv"))
+    for q in ("Valparai", "Coimbatore", "Bangalore", "Kandy LK"):
+        log(f"gazetteer '{q}':", [p.label for p in g.search(q, 3)])
+    if not g.search("Coimbatore") or not g.search("Bangalore"):
+        raise SystemExit("gazetteer search failed for known towns")
+    log(f"gazetteer: {n} places")
+    return {"gazetteer": "places.csv", "country_lists": "country_species.json", "gbif_keys": "gbif_keys.csv",
+            "country_names": names, "nearby_test_species": n_near,
+            "sources": "GBIF.org occurrence data (species per country, GBIF backbone names); GeoNames (CC BY 4.0)"}
+
+
 # ------------------------------------------------------------------ checks
 def cosine(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     a = a / np.linalg.norm(a, axis=-1, keepdims=True)
@@ -271,6 +414,7 @@ def main() -> None:
 
     # 3. species and their text embeddings
     rows = species_rows(args.work)
+    places = build_places(rows, args.out)          # before the slow text step, so list problems show early
     text, prompts = text_embeddings(rows, model, tokenizer)
     with open(os.path.join(args.out, "species.csv"), "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=["code", "common", "scientific", "order", "family"])
@@ -297,9 +441,10 @@ def main() -> None:
     if right < (len(photos) + 1) // 2:
         raise SystemExit(f"only {right}/{len(photos)} test photos identified correctly")
 
-    # 5. manifest last
+    # 6. manifest last
     files = {}
-    for name in ("detector.onnx", "image_encoder.onnx", "species.csv", "species_text.npy"):
+    for name in ("detector.onnx", "image_encoder.onnx", "species.csv", "species_text.npy", "places.csv",
+                 "country_species.json", "gbif_keys.csv"):
         p = os.path.join(args.out, name)
         files[name] = {"sha256": sha256(p), "bytes": os.path.getsize(p)}
     manifest = {
@@ -310,6 +455,7 @@ def main() -> None:
                  "species_count": len(rows)},
         "detector": {"file": "detector.onnx", "input": det_sess.get_inputs()[0].name, "size": size, "layout": "e2e",
                      "channels": spec.channels, "pad": pad, "animal_class": animal},
+        "places": places,
         "sources": {"detector": f"MDV6-mit-yolov9-c (MIT), zenodo {ZENODO_RECORD}",
                     "image_encoder": f"bioclip-2 (MIT), zenodo {ZENODO_RECORD}, quantised {encoder_precision}",
                     "text": "imageomics/bioclip-2 text encoder via open_clip", "species": "eBird taxonomy (species)"},
