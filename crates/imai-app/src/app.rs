@@ -212,6 +212,10 @@ impl ImaiApp {
             .exact_size(4.0 * UNIT)
             .show_separator_line(false)
             .show(ui, |ui| {
+                // egui's menu bar is only one row tall; centre it in the 32-pt bar.
+                ui.add_space(
+                    ((ui.available_height() - ui.spacing().interact_size.y) / 2.0).max(0.0),
+                );
                 egui::MenuBar::new().ui(ui, |ui| {
                     let mark = if ui.visuals().dark_mode {
                         egui::include_image!("../../../assets/brand/logo/mark-dark-ui.svg")
