@@ -109,8 +109,8 @@ impl Orientation {
 }
 
 /// When the shutter fired, as the camera recorded it (local time, plus the UTC offset when
-/// the camera wrote one).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+/// the camera wrote one). Serialised with its fields plus `text`, the ISO 8601 form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CaptureTime {
     /// Year.
     pub year: u16,
@@ -128,6 +128,23 @@ pub struct CaptureTime {
     pub nanos: u32,
     /// UTC offset in minutes (from `OffsetTimeOriginal`), if recorded.
     pub utc_offset_minutes: Option<i16>,
+}
+
+impl Serialize for CaptureTime {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        let mut st = s.serialize_struct("CaptureTime", 9)?;
+        st.serialize_field("text", &self.to_string())?;
+        st.serialize_field("year", &self.year)?;
+        st.serialize_field("month", &self.month)?;
+        st.serialize_field("day", &self.day)?;
+        st.serialize_field("hour", &self.hour)?;
+        st.serialize_field("minute", &self.minute)?;
+        st.serialize_field("second", &self.second)?;
+        st.serialize_field("nanos", &self.nanos)?;
+        st.serialize_field("utc_offset_minutes", &self.utc_offset_minutes)?;
+        st.end()
+    }
 }
 
 impl fmt::Display for CaptureTime {
