@@ -29,6 +29,9 @@ Bird identification (models are downloaded separately into Imai's model folder, 
     https://huggingface.co/imageomics/bioclip-2
   Both are taken in ONNX form from the SPARROW model zoo (Microsoft), Zenodo record 24790698.
   Bird names: the eBird/Clements taxonomy, Cornell Lab of Ornithology. https://science.ebird.org/
+  Species per country and nearby records: GBIF.org occurrence data via the GBIF API (gbif.org); names matched
+    through the GBIF Backbone Taxonomy. Lists are summaries (which species), not the records themselves.
+  Place names: GeoNames (geonames.org), CC BY 4.0.
   ONNX Runtime — Microsoft. MIT. https://onnxruntime.ai/
   Pillow — MIT-CMU licence. https://python-pillow.org/
 

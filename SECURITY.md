@@ -45,13 +45,14 @@ Bird identification (being built from 1.5.0) needs one download, once: the model
 
 | What | From | Checked by |
 |---|---|---|
-| Model pack (about 0.3–1.3 GB) | this project's GitHub release `models-v1`, HTTPS only | SHA-256 of every file against the pack's manifest; a file that fails is deleted |
+| Model pack (about 0.4 GB) | this project's GitHub release `models-v2`, HTTPS only | SHA-256 of every file against the pack's manifest; a file that fails is deleted |
+| Birds recorded near a place (optional, off by default) | `api.gbif.org` only, HTTPS; sends a rounded position (0.1°, about 10 km) and nothing else | cached for 6 months in `lists-cache` inside the model folder; offline, the country list in the pack is used |
 
 The pack goes into Imai's own model folder (`%LOCALAPPDATA%\Imai\models`, `~/Library/Caches/Imai/models`
 or `~/.cache/imai/models`). File names in the manifest may not contain folders or `..`, so a pack can
 never write outside that folder. After the download, identification runs offline; photos never leave
-the computer. In 1.5.0 the download is used only by the accuracy-test tool; the app itself does not
-download anything yet. The optional online second opinion (1.8.0) will be listed here before it ships.
+the computer. So far only the accuracy-test tool uses these downloads; the app itself downloads nothing
+yet. The optional online second opinion (1.8.0) will be listed here before it ships.
 
 ## Dependencies
 

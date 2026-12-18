@@ -3,7 +3,18 @@
 
 All notable changes. Versions follow `major.minor.patch`.
 
-## Unreleased — 1.5.0 Engine
+## Unreleased — 1.6.0 Places and lists
+
+- Where a photo was taken: its GPS, or a typed place ("Valparai", "Kandy LK", "10.32, 76.95"),
+  matched offline against about 150,000 towns (GeoNames).
+- Soft place lists: species recorded in the country (offline, from GBIF) or, if you allow it,
+  within 100 km (GBIF, online, cached). A listed bird becomes likelier and an unlisted one 20 times less
+  likely, never impossible. A best guess that is unusual for the place always goes to *Check these*.
+- The accuracy test takes `--place` or uses each photo's GPS. It reports results with and without the
+  place list.
+- Model pack v2 adds the gazetteer, the country lists and the GBIF name links.
+
+## 1.5.0 — Engine
 
 Bird identification engine, not yet in the app's window.
 

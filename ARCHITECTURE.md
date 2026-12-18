@@ -70,6 +70,8 @@ Offered after culling, on the Picks only. Type-checked strictly. Models run only
 | `engine.py` | One photo: choose the bird (under the focus point if possible), crop with context, name it, and decide *identified* / *check* / *no bird*. |
 | `burst.py` | One frame per burst (the sharpest pick) stands for the burst. |
 | `taxonomy.py` | Species list, spelling-tolerant name lookup and search (for manual ID). |
+| `places.py` | Offline gazetteer: typed place names, coordinates, nearest town for GPS. |
+| `lists.py` | Soft place lists (country, offline; within 100 km, GBIF online, cached) turned into prior weights. |
 | `pack.py` | Model pack: manifest validation, SHA-256 checked download, building the engine. |
 | `runtime.py` | ONNX Runtime sessions; DirectML / Core ML when available, else CPU. |
 
