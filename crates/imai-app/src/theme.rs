@@ -127,10 +127,11 @@ pub fn on_accent(p: &Palette) -> Color32 {
     let lum = 0.2126 * f32::from(p.accent.r())
         + 0.7152 * f32::from(p.accent.g())
         + 0.0722 * f32::from(p.accent.b());
+    // The darkest and lightest token colours, so no colour is hard-coded here.
     if lum > 140.0 {
         tokens::DARK.bg
     } else {
-        Color32::WHITE
+        tokens::LIGHT.surface
     }
 }
 
@@ -297,7 +298,7 @@ mod tests {
 
     #[test]
     fn accent_text_is_readable() {
-        assert_eq!(on_accent(&tokens::LIGHT), Color32::WHITE);
+        assert_eq!(on_accent(&tokens::LIGHT), tokens::LIGHT.surface);
         assert_eq!(on_accent(&tokens::DARK), tokens::DARK.bg);
     }
 }
