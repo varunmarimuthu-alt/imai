@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Varun Marimuthu
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Sample files (relative to the raw.pixls.us masterset) that are known not to yield a preview
-# yet. The sample check reports them separately and does not fail on them. Each needs a reason
-# and should be removed once fixed. Format: <path><TAB><reason>
+# Sample files (relative to the raw.pixls.us masterset) that are known not to yield an embedded
+# preview (or any preview) yet. The sample check reports them separately and does not fail on
+# them. Each needs a reason and should be removed once fixed. Format: <path><TAB><reason>
 GoPro/HERO6 Black/GOPR9172.GPR	GoPro GPR carries no preview, only VC-5-compressed raw data, which neither Imai nor rawler decodes yet
+Kodak/DCS760C/86L57188.DCR	Kodak DCS760C DCR carries no embedded preview; with full-decode one is developed from the raw data by rawler
