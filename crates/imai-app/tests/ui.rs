@@ -220,3 +220,32 @@ fn shortcuts_read_cmd_on_macos_everywhere() {
     h.get_by_label("Cmd+,");
     assert!(h.query_by_label_contains("Ctrl").is_none());
 }
+
+#[test]
+fn escape_closes_the_front_window_but_only_the_menu_when_one_is_open() {
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "About").click();
+    h.run();
+    h.get_by_label("About Imai").click();
+    h.run();
+    assert!(h.query_by_label("Licence").is_some());
+    // With a menu open, Escape closes the menu and leaves the windows.
+    h.get_by_role_and_label(Role::Button, "Options").click();
+    h.run();
+    assert!(h.query_by_label("Status bar").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Status bar").is_none());
+    assert!(h.query_by_label("Licence").is_some());
+    // Then Escape closes About, and next Preferences.
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Licence").is_none());
+    assert!(h.query_by_label("Appearance").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Appearance").is_none());
+}

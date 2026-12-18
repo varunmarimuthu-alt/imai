@@ -166,6 +166,19 @@ impl ImaiApp {
         if full {
             self.toggle_fullscreen(ctx);
         }
+        // Escape closes the front window (About, then Preferences). An open menu takes
+        // Escape first, so it closes the menu only.
+        let dialog_open = self.show_about || self.show_preferences;
+        if dialog_open
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            if self.show_about {
+                self.show_about = false;
+            } else {
+                self.show_preferences = false;
+            }
+        }
     }
 
     fn quit(ctx: &egui::Context) {
