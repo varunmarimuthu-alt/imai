@@ -1,12 +1,5 @@
 <!-- SPDX-FileCopyrightText: 2026 Varun Marimuthu -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo/logo-dark-ui.png">
-    <img src="assets/brand/logo/logo-light-ui.png" alt="Imai" width="360">
-  </picture>
-</p>
-
 # Imai — cull RAW in the blink of an eye
 
 **Imai** (இமை, Tamil for *eyelid*) is a fast, free RAW culling app for wildlife and bird

@@ -133,4 +133,4 @@ audit follows in a fresh session.
 - `GuardedWriter` on exFAT/FAT cards, network shares, or under power loss.
 - The weekly audit issue creation, release-please and the v2 tag release job (they only run
   on schedule, on main, or on tags).
-- Ruleset, Project board and social preview (owner actions).
+- Ruleset and Project board (owner actions).
