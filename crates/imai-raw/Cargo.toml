@@ -29,6 +29,7 @@ image = { workspace = true, optional = true, features = ["jpeg"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+serde_json.workspace = true
 imai-raw = { path = ".", features = ["fixtures"] }
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 

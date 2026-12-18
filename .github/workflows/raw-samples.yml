@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: raw.pixls.us samples
+
+# Manual: checks that every file in the raw.pixls.us masterset (public-domain/CC0 samples
+# only) yields a decodable preview and sane metadata. Runs from the Actions tab
+# (workflow_dispatch) or when a PR gets the "raw-samples" label. No photo is committed;
+# samples are downloaded into the runner and cached by their checksum list.
+on:
+  workflow_dispatch:
+    inputs:
+      make:
+        description: "Only this maker's folder (e.g. Nikon); empty for all"
+        required: false
+        default: ""
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: raw-samples-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'raw-samples')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with: { key: raw-samples }
+      - name: Sample list (checksums)
+        run: |
+          rsync -L rsync://raw.pixls.us/data-unique/filelist.sha256 filelist.sha256
+          wc -l filelist.sha256
+      - uses: actions/cache@v4
+        with:
+          path: samples
+          key: rpu-data-unique-${{ hashFiles('filelist.sha256') }}
+          restore-keys: rpu-data-unique-
+      - name: Download the CC0 masterset
+        env:
+          MAKE_FILTER: ${{ inputs.make }}
+        run: |
+          mkdir -p samples
+          src="rsync://raw.pixls.us/data-unique/"
+          if [ -n "$MAKE_FILTER" ]; then src="${src}${MAKE_FILTER}/"; mkdir -p "samples/$MAKE_FILTER"; dst="samples/$MAKE_FILTER/"; else dst="samples/"; fi
+          for attempt in 1 2 3; do rsync -rtL --delete --timeout=300 "$src" "$dst" && break; sleep 30; done
+          du -sh samples
+      - name: Verify checksums
+        if: inputs.make == ''
+        run: cd samples && sha256sum -c --strict --quiet filelist.sha256
+      - name: Check every sample
+        run: cargo run --release --locked -p imai-raw --example check_samples -- samples report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: raw-samples-report
+          path: report.json
+          if-no-files-found: ignore

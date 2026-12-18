@@ -35,16 +35,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest]
+        os: [ubuntu-22.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Clippy (pedantic as warnings, warnings denied)
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Tests
-        run: cargo test --workspace --locked
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Tests (all features, including the rawler full decode)
+        run: cargo test --workspace --all-features --locked
       - name: Data-safety tests that need root (bind mounts, Linux)
         if: runner.os == 'Linux'
         run: |
@@ -57,7 +57,7 @@ jobs:
         run: cargo run --release --locked -p imai-cli -- --version
       - uses: actions/upload-artifact@v4
         with:
-          name: imai-${{ runner.os == 'Windows' && 'windows-x64' || 'linux-x64' }}
+          name: imai-${{ runner.os == 'Windows' && 'windows-x64' || runner.os == 'macOS' && 'macos-arm64' || 'linux-x64' }}
           path: |
             target/release/imai
             target/release/imai.exe
@@ -82,6 +82,55 @@ jobs:
           name: screenshots
           path: screenshots/*.png
           if-no-files-found: error
+
+  fuzz:
+    name: Fuzz (${{ matrix.target }}, 60 s)
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [tiff, bmff, raf, jpeg, makernote, inspect, decode]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --profile minimal
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-fuzz }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "crates/imai-raw/fuzz -> target", key: fuzz }
+      - name: Seeds from the synthetic fixtures
+        run: cargo run --locked -p imai-raw --example gen_fixtures --features fixtures -- crates/imai-raw/fuzz/corpus/${{ matrix.target }}
+      - name: Fuzz for 60 seconds
+        working-directory: crates/imai-raw/fuzz
+        run: cargo +nightly fuzz run -O ${{ matrix.target }} corpus/${{ matrix.target }} -- -max_total_time=60 -rss_limit_mb=2048
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: crates/imai-raw/fuzz/artifacts/
+
+  bench:
+    name: Benchmarks (Z8 preview < 15 ms)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with: { key: bench }
+      - name: criterion
+        run: cargo bench --locked -p imai-raw --bench preview -- --warm-up-time 1 --measurement-time 5
+      - name: Report and check the target
+        run: |
+          set -eu
+          ms() { python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['mean']['point_estimate']/1e6)" "target/criterion/z8_nef/$1/new/estimates.json"; }
+          extract=$(ms extract); decode=$(ms decode_1920); thumb=$(ms decode_thumb_320)
+          {
+            echo "## Preview benchmarks (synthetic Z8-sized NEF, $(nproc) cores)"
+            echo "| Step | Mean |"; echo "| --- | ---: |"
+            printf '| Open + locate 8256×5504 preview | %.3f ms |\n' "$extract"
+            printf '| Decode preview to 1920×1280 | %.1f ms |\n' "$decode"
+            printf '| 320-px thumbnail | %.2f ms |\n' "$thumb"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) < 15 else 1)" "$extract" || { echo "::error::preview extraction ${extract} ms exceeds 15 ms"; exit 1; }
 
   deny:
     name: cargo-deny
@@ -112,7 +161,7 @@ jobs:
   release-assets:
     name: Attach builds to the release
     if: startsWith(github.ref, 'refs/tags/v2.')
-    needs: [fmt, build, deny, audit, reuse]
+    needs: [fmt, build, deny, audit, reuse, fuzz, bench]
     runs-on: ubuntu-22.04
     permissions: { contents: write }
     steps:
@@ -121,6 +170,7 @@ jobs:
       - run: |
           cd out
           tar -C imai-linux-x64 -czf "imai-${GITHUB_REF_NAME}-linux-x64.tar.gz" imai
+          tar -C imai-macos-arm64 -czf "imai-${GITHUB_REF_NAME}-macos-arm64.tar.gz" imai
           (cd imai-windows-x64 && zip -q "../imai-${GITHUB_REF_NAME}-windows-x64.zip" imai.exe)
       - uses: softprops/action-gh-release@v2
         with:
