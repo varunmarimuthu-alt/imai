@@ -223,6 +223,37 @@ fn refuses_symlinks_that_point_into_the_input() {
 
 #[cfg(unix)]
 #[test]
+fn never_writes_through_a_symlink_at_the_destination_name() {
+    let f = fixture();
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    let picks = f.output.join("Picks");
+    fs::create_dir(&picks).unwrap();
+    // One link to an input file, one dangling link to a name inside the input.
+    std::os::unix::fs::symlink(
+        f.input.join("DCIM/100NZ8__/DSC_0002.NEF"),
+        picks.join("a.NEF"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(f.input.join("DCIM/new.NEF"), picks.join("b.NEF")).unwrap();
+    let before = snapshot(&f.input);
+    for dest in ["Picks/a.NEF", "Picks/b.NEF"] {
+        let err = w.write_bytes(Path::new(dest), b"evil").unwrap_err();
+        assert!(matches!(err, CullError::Exists(_)), "{dest}: {err}");
+        let err = w
+            .copy_file(&f.input.join("empty.bin"), Path::new(dest))
+            .unwrap_err();
+        assert!(matches!(err, CullError::Exists(_)), "{dest}: {err}");
+    }
+    assert!(
+        fs::symlink_metadata(picks.join("b.NEF"))
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(snapshot(&f.input), before);
+}
+
+#[cfg(unix)]
+#[test]
 fn refuses_output_that_is_a_symlink_to_the_input() {
     let f = fixture();
     let link = f.input.parent().unwrap().join("link-to-card");

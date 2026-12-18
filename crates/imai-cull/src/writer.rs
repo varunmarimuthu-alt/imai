@@ -12,14 +12,16 @@
 //! - every folder on the way to a destination is checked after symlinks are resolved, and may
 //!   not be the input folder under another path;
 //! - files are copied, never moved: written to a temporary name in the destination folder,
-//!   flushed with `fsync`, then renamed into place;
-//! - an existing destination is never overwritten.
+//!   flushed with `fsync`, then given their final name;
+//! - an existing destination is never overwritten: the final name is taken with a hard link,
+//!   which fails if the name exists (check-then-rename only where hard links are unsupported).
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Errors from the guarded writer.
 #[derive(Debug, thiserror::Error)]
@@ -146,39 +148,38 @@ impl GuardedWriter {
             return Err(CullError::Exists(target));
         }
 
-        let mut tmp_name = OsString::from(".");
-        tmp_name.push(&name);
-        tmp_name.push(format!(
-            ".imai-tmp-{}-{}",
+        // The temporary name does not repeat `name`, so a long file name cannot push it past
+        // the file system's limit. The time keeps it unique across processes that share a pid
+        // (separate PID namespaces, e.g. two sandboxed copies of Imai).
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let tmp = dir.join(format!(
+            ".imai-tmp-{}-{nanos:09}-{}",
             std::process::id(),
             TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-        let tmp = dir.join(tmp_name);
 
-        let result = (|| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)
-                .map_err(io_err("create", &tmp))?;
-            write_contents(&mut file).map_err(io_err("write", &tmp))?;
-            file.sync_all().map_err(io_err("fsync", &tmp))?;
-            drop(file);
-            // Narrow race: another process could create `target` between the check above and
-            // this rename. Imai has a single writer per output folder; recorded in the audit.
-            if fs::symlink_metadata(&target).is_ok() {
-                return Err(CullError::Exists(target.clone()));
-            }
-            fs::rename(&tmp, &target).map_err(io_err("rename", &tmp))?;
-            sync_dir(&dir);
-            Ok(())
-        })();
-
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(io_err("create", &tmp))?;
+        // From here on the temporary file is ours, and is removed on any error. (Before this
+        // point it is not: if `create_new` failed, the name belongs to someone else.)
+        let result = write_contents(&mut file)
+            .map_err(io_err("write", &tmp))
+            .and_then(|()| file.sync_all().map_err(io_err("fsync", &tmp)))
+            .and_then(|()| {
+                drop(file);
+                publish_no_replace(&tmp, &target)
+            });
         if let Err(e) = result {
             // Best effort: the temporary file is inside the output folder, never the input.
             let _ = fs::remove_file(&tmp);
             return Err(e);
         }
+        sync_dir(&dir);
         Ok(target)
     }
 
@@ -363,6 +364,33 @@ fn check_no_overlap(input: &Path, output: &Path) -> Result<(), CullError> {
     }
 }
 
+/// Gives the finished temporary file its final name without ever replacing an existing file.
+///
+/// A hard link is created under the final name, which fails if the name exists, even if another
+/// program creates it at the same moment; then the temporary name is removed. File systems
+/// without hard links (FAT and exFAT cards and drives, some network shares) fall back to
+/// check-then-rename, where a file created by another program in between could be replaced.
+fn publish_no_replace(tmp: &Path, target: &Path) -> Result<(), CullError> {
+    match fs::hard_link(tmp, target) {
+        Ok(()) => {
+            if let Err(e) = fs::remove_file(tmp) {
+                tracing::warn!(tmp = %tmp.display(), error = %e, "temporary file left behind");
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            Err(CullError::Exists(target.to_path_buf()))
+        }
+        Err(e) => {
+            tracing::debug!(error = %e, "no hard links here; renaming instead");
+            if fs::symlink_metadata(target).is_ok() {
+                return Err(CullError::Exists(target.to_path_buf()));
+            }
+            fs::rename(tmp, target).map_err(io_err("rename", tmp))
+        }
+    }
+}
+
 /// Flushes a folder's entries so a rename survives power loss. Unix only; on Windows the
 /// rename is already durable once the file data is flushed, and folders cannot be opened.
 fn sync_dir(dir: &Path) {
@@ -421,6 +449,24 @@ mod tests {
                 "{bad:?} should be refused"
             );
         }
+    }
+
+    #[test]
+    fn publishing_never_replaces_a_file_that_appeared_meanwhile() {
+        // The race the up-front check cannot close: the target appears after the check.
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join(".imai-tmp-test");
+        let target = dir.path().join("a.nef");
+        fs::write(&tmp, b"new").unwrap();
+        fs::write(&target, b"someone else's").unwrap();
+        let err = publish_no_replace(&tmp, &target).unwrap_err();
+        assert!(matches!(err, CullError::Exists(_)), "{err}");
+        assert_eq!(fs::read(&target).unwrap(), b"someone else's");
+
+        fs::remove_file(&target).unwrap();
+        publish_no_replace(&tmp, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert!(!tmp.exists(), "temporary name removed");
     }
 
     #[test]
