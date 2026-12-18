@@ -488,7 +488,16 @@ fn canon_note() -> Spec {
     cs[5] = 1; // continuous drive
     Spec::default()
         .with(0x0001, Val::SShort(cs))
-        .with(0x0026, Val::SShort(canon_afinfo2()))
+        // Cameras write AFInfo2 as unsigned SHORTs even though the positions are signed.
+        .with(
+            0x0026,
+            Val::Short(
+                canon_afinfo2()
+                    .into_iter()
+                    .map(i16::cast_unsigned)
+                    .collect(),
+            ),
+        )
         .with(0x0095, Val::Ascii("RF100-500mm F4.5-7.1 L IS USM".into()))
 }
 

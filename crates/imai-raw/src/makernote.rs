@@ -274,6 +274,15 @@ fn canon(t: &Tiff<'_>, ifd: &Ifd, m: &mut Metadata, info: &mut MakerInfo) {
 /// then the in-focus bitmask and the selected bitmask (16 points per word).
 fn canon_af2(t: &Tiff<'_>, e: &Entry, m: &mut Metadata, info: &mut MakerInfo) {
     let w = |i: u32| t.int(e, i);
+    // Cameras store the record as unsigned SHORTs (TIFF type 3), but the positions are
+    // signed 16-bit values (ExifTool reads them as int16s): reinterpret the bits.
+    let signed = |i: u32| match e.typ {
+        3 | 8 => t
+            .uint(e, i)
+            .and_then(|v| u16::try_from(v).ok())
+            .map(|v| i64::from(v.cast_signed())),
+        _ => t.int(e, i),
+    };
     let (Some(n), Some(fw), Some(fh)) = (w(2), w(6), w(7)) else {
         return;
     };
@@ -302,9 +311,12 @@ fn canon_af2(t: &Tiff<'_>, e: &Entry, m: &mut Metadata, info: &mut MakerInfo) {
     let (fw, fh) = (fw as f64, fh as f64);
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     for i in chosen {
-        let (Some(aw), Some(ah), Some(ax), Some(ay)) =
-            (w(8 + i), w(8 + n + i), w(8 + 2 * n + i), w(8 + 3 * n + i))
-        else {
+        let (Some(aw), Some(ah), Some(ax), Some(ay)) = (
+            w(8 + i),
+            w(8 + n + i),
+            signed(8 + 2 * n + i),
+            signed(8 + 3 * n + i),
+        ) else {
             return;
         };
         #[allow(clippy::cast_precision_loss)]
@@ -513,4 +525,34 @@ pub fn jpeg_range(t: &Tiff<'_>, ifd: &Ifd, off_tag: u16, len_tag: u16) -> Option
     let len = ifd.get(len_tag).and_then(|e| t.uint(e, 0))? as usize;
     let end = off.checked_add(len)?;
     (len > 0 && end <= t.data.len()).then_some(off..end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bytes::Bytes;
+    use crate::fixtures::{Spec, Val, tiff};
+
+    /// Canon writes `AFInfo2` as TIFF type 3 (unsigned); a point left of and below the
+    /// centre is stored as 0xFCxx and must still land in the left half, lower half.
+    #[test]
+    fn canon_af_positions_are_signed_in_unsigned_records() {
+        let (fw, fh) = (6000i16, 4000i16);
+        let mut v: Vec<i16> = vec![0, 1, 1, 1, fw, fh, fw, fh];
+        v.extend([200, 200, -1500, -1000, 1, 1]); // w, h, x, y, in focus, selected
+        let rec: Vec<u16> = v.into_iter().map(i16::cast_unsigned).collect();
+        for endian in [Endian::Little, Endian::Big] {
+            let f = tiff(
+                endian,
+                42,
+                &[Spec::default().with(0x0026, Val::Short(rec.clone()))],
+            );
+            let f = &f;
+            let t = Tiff::parse(Bytes::new(f, Endian::Little), 0).unwrap();
+            let ifd = t.ifd(t.first_ifd).unwrap();
+            let mut m = Metadata::default();
+            let focus = read_canon(&t, &ifd, &mut m).focus.unwrap();
+            assert_eq!((focus.cx, focus.cy), (1500.0, 3000.0), "{endian:?}");
+        }
+    }
 }
