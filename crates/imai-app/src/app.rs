@@ -135,6 +135,15 @@ impl ImaiApp {
         }
     }
 
+    /// Takes the full-screen state from the window, so the Options tick and F11 stay right
+    /// when the window system leaves full screen by itself (a window-manager key, Escape on
+    /// some desktops, or the window being restored).
+    fn sync_fullscreen(&mut self, ctx: &egui::Context) {
+        if let Some(full) = ctx.input(|i| i.viewport().fullscreen) {
+            self.fullscreen = full;
+        }
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let [open, import, quit, prefs, help, full] = ctx.input_mut(|i| {
             [OPEN, IMPORT, QUIT, PREFERENCES, HELP, FULLSCREEN].map(|s| i.consume_shortcut(&s))
@@ -720,6 +729,7 @@ fn grid(n: i8) -> i8 {
 impl eframe::App for ImaiApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.sync_fullscreen(&ctx);
         self.handle_shortcuts(&ctx);
         self.menu_bar(ui);
         if self.show_toolbar {

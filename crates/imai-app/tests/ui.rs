@@ -156,3 +156,47 @@ fn shortcuts_are_spelled_out() {
     h.get_by_label("Ctrl+,");
     assert!(h.query_by_label("Ctrl+Comma").is_none());
 }
+
+/// The full-screen commands the app sent in the last frame.
+fn fullscreen_commands(h: &Harness<'_, ImaiApp>) -> Vec<bool> {
+    h.output()
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map(|v| {
+            v.commands
+                .iter()
+                .filter_map(|c| match c {
+                    egui::ViewportCommand::Fullscreen(f) => Some(*f),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn f11_follows_the_window_when_it_leaves_full_screen_by_itself() {
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    press_f11(&mut h);
+    assert_eq!(fullscreen_commands(&h), [true]);
+    // The window system leaves full screen on its own (not through Imai).
+    let root = egui::ViewportId::ROOT;
+    h.input_mut().viewports.entry(root).or_default().fullscreen = Some(false);
+    h.run();
+    // One press must go full screen again, not send a no-op "leave full screen".
+    press_f11(&mut h);
+    assert_eq!(fullscreen_commands(&h), [true]);
+}
+
+/// Presses F11 in a single frame, so that frame's output holds the command it sent.
+fn press_f11(h: &mut Harness<'_, ImaiApp>) {
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::F11,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+}
