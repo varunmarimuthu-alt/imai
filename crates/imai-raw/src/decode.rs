@@ -15,7 +15,7 @@ use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::{DecoderOptions, JpegScale};
 
 use crate::RawError;
-use crate::model::Orientation;
+use crate::model::{EmbeddedImage, ImageKind, Orientation};
 
 /// Largest dimension accepted by the decoder (guards memory on hostile headers).
 const MAX_DIM: usize = 32_768;
@@ -34,6 +34,53 @@ pub struct RgbImage {
 impl std::fmt::Debug for RgbImage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "RgbImage({}x{})", self.width, self.height)
+    }
+}
+
+/// Decodes an embedded image of any kind (`bytes` are its range in the file), fits it inside
+/// `fit` (upright width, height) if given, and applies `orientation`.
+///
+/// # Errors
+/// [`RawError::Decode`] if it cannot be decoded.
+pub fn decode_image(
+    bytes: &[u8],
+    image: &EmbeddedImage,
+    orientation: Orientation,
+    fit: Option<(u32, u32)>,
+) -> Result<RgbImage, RawError> {
+    match image.kind {
+        ImageKind::Jpeg => decode_jpeg(bytes, orientation, fit),
+        ImageKind::JpegBadSoi => {
+            let mut fixed = bytes.to_vec();
+            if let Some(first) = fixed.first_mut() {
+                *first = 0xFF;
+            }
+            decode_jpeg(&fixed, orientation, fit)
+        }
+        ImageKind::Rgb8 => {
+            let len = (image.width as usize)
+                .checked_mul(image.height as usize)
+                .and_then(|p| p.checked_mul(3))
+                .filter(|&l| l <= bytes.len())
+                .ok_or_else(|| RawError::Decode("RGB preview shorter than its size".into()))?;
+            let stored = RgbImage {
+                width: image.width,
+                height: image.height,
+                pixels: bytes[..len].to_vec(),
+            };
+            let fit = fit.map(|(w, h)| {
+                if orientation.swaps_axes() {
+                    (h, w)
+                } else {
+                    (w, h)
+                }
+            });
+            let sized = match fit {
+                Some((tw, th)) => resize_to_fit(stored, tw, th)?,
+                None => stored,
+            };
+            Ok(orient(sized, orientation))
+        }
     }
 }
 

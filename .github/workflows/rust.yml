@@ -89,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [tiff, bmff, raf, jpeg, makernote, inspect, decode]
+        target: [tiff, bmff, raf, crw, mrw, x3f, jpeg, makernote, inspect, decode]
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install nightly --profile minimal

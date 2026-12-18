@@ -26,6 +26,7 @@
 
 pub mod bmff;
 pub mod bytes;
+pub mod crw;
 pub mod decode;
 pub mod exif;
 #[cfg(any(test, feature = "fixtures"))]
@@ -37,8 +38,10 @@ pub mod jpeg;
 pub mod makernote;
 pub mod mmap;
 pub mod model;
+pub mod mrw;
 pub mod raf;
 pub mod tiff;
+pub mod x3f;
 
 use std::path::{Path, PathBuf};
 
@@ -46,7 +49,8 @@ pub use decode::RgbImage;
 pub use inspect::{Inspection, inspect};
 pub use mmap::MappedFile;
 pub use model::{
-    BurstHints, CaptureTime, EmbeddedJpeg, FocusArea, Format, Gps, Metadata, Orientation,
+    BurstHints, CaptureTime, EmbeddedImage, FocusArea, Format, Gps, ImageKind, Metadata,
+    Orientation,
 };
 
 /// Errors from reading RAW files.
@@ -114,16 +118,16 @@ impl RawFile {
         self.inspection.format
     }
 
-    /// The largest embedded JPEG's bytes.
-    pub fn preview_jpeg(&self) -> Option<&[u8]> {
+    /// The preview's bytes as stored (a JPEG, or raw RGB: see [`EmbeddedImage::kind`]).
+    pub fn preview_bytes(&self) -> Option<&[u8]> {
         self.inspection
             .preview
             .as_ref()
             .and_then(|p| self.map.bytes().get(p.range.clone()))
     }
 
-    /// The small embedded JPEG's bytes, if the file has one.
-    pub fn thumbnail_jpeg(&self) -> Option<&[u8]> {
+    /// The thumbnail's bytes as stored, if the file has one.
+    pub fn thumbnail_bytes(&self) -> Option<&[u8]> {
         self.inspection
             .thumbnail
             .as_ref()
@@ -135,8 +139,17 @@ impl RawFile {
     /// # Errors
     /// [`RawError::NoPreview`] or [`RawError::Decode`].
     pub fn decode_preview(&self, fit: Option<(u32, u32)>) -> Result<RgbImage, RawError> {
-        let jpeg = self.preview_jpeg().ok_or(RawError::NoPreview)?;
-        decode::decode_jpeg(jpeg, self.inspection.metadata.orientation, fit)
+        let p = self
+            .inspection
+            .preview
+            .as_ref()
+            .ok_or(RawError::NoPreview)?;
+        let bytes = self
+            .map
+            .bytes()
+            .get(p.range.clone())
+            .ok_or(RawError::NoPreview)?;
+        decode::decode_image(bytes, p, self.inspection.metadata.orientation, fit)
     }
 
     /// Decodes a thumbnail fitted inside `fit`, from the smallest embedded JPEG that is at
@@ -148,13 +161,13 @@ impl RawFile {
     pub fn decode_thumbnail(&self, fit: (u32, u32)) -> Result<RgbImage, RawError> {
         let o = self.inspection.metadata.orientation;
         // `jpegs` is sorted largest first, so walk it backwards.
-        for j in self.inspection.jpegs.iter().rev() {
+        for j in self.inspection.images.iter().rev() {
             let (w, h) = j.upright_size(o);
             if w < fit.0 && h < fit.1 {
                 continue;
             }
             if let Some(bytes) = self.map.bytes().get(j.range.clone())
-                && let Ok(img) = decode::decode_jpeg(bytes, o, Some(fit))
+                && let Ok(img) = decode::decode_image(bytes, j, o, Some(fit))
             {
                 return Ok(img);
             }

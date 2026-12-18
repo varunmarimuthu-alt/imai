@@ -188,7 +188,7 @@ fn nikon_he_star_is_recognised() {
 #[test]
 fn dng_lossless_raw_strip_is_not_a_preview() {
     let i = inspect(&fixtures::dng(1)).unwrap();
-    assert_eq!(i.jpegs.len(), 1, "{:?}", i.jpegs);
+    assert_eq!(i.images.len(), 1, "{:?}", i.images);
 }
 
 #[test]
@@ -228,7 +228,7 @@ fn orientation_marker_lands_where_expected() {
 
 #[test]
 fn truncated_files_never_panic() {
-    for (_, name, bytes) in fixtures::all() {
+    for (_, name, bytes) in fixtures::all().into_iter().chain(fixtures::extra()) {
         let step = (bytes.len() / 300).max(1);
         for len in (0..bytes.len()).step_by(step) {
             let _ = inspect(&bytes[..len]);
@@ -247,7 +247,7 @@ fn corrupted_files_never_panic() {
         seed ^= seed << 17;
         seed
     };
-    for (_, _, bytes) in fixtures::all() {
+    for (_, _, bytes) in fixtures::all().into_iter().chain(fixtures::extra()) {
         for round in 0..300 {
             let mut b = bytes.clone();
             for _ in 0..8 {
@@ -256,7 +256,7 @@ fn corrupted_files_never_panic() {
             }
             if let Ok(i) = inspect(&b) {
                 // Whatever was found must lie inside the file.
-                for j in &i.jpegs {
+                for j in &i.images {
                     assert!(j.range.end <= b.len());
                 }
                 // Decoding is slow in debug builds; try every tenth corrupted file.
@@ -282,4 +282,65 @@ fn unknown_bytes_are_not_recognised() {
         inspect(b"PK\x03\x04 zip"),
         Err(imai_raw::RawError::NotRecognised)
     ));
+}
+
+#[test]
+fn every_further_format_yields_a_preview_and_its_camera() {
+    for (format, name, bytes) in fixtures::extra() {
+        let i = inspect(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(i.format, format, "{name}");
+        let p = i
+            .preview
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name}: no preview {:?}", i.metadata.notes));
+        let want = if format == Format::Kdc {
+            (320, 212)
+        } else {
+            expect::PREVIEW
+        };
+        assert_eq!((p.width, p.height), want, "{name}: {}", p.source);
+        assert!(
+            i.metadata.make.is_some() && i.metadata.model.is_some(),
+            "{name}: camera"
+        );
+        // Every one decodes.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        std::fs::write(&path, &bytes).unwrap();
+        let img = RawFile::open(&path)
+            .unwrap()
+            .decode_thumbnail((128, 128))
+            .unwrap();
+        assert!(
+            img.width <= 128 && img.height <= 128 && img.width.max(img.height) >= 120,
+            "{name}: {img:?}"
+        );
+    }
+}
+
+#[test]
+fn further_formats_carry_their_own_metadata() {
+    let c = inspect(&fixtures::crw(90)).unwrap();
+    assert_eq!(c.metadata.model.as_deref(), Some("Canon EOS 300D DIGITAL"));
+    assert_eq!(
+        c.metadata.captured.unwrap().to_string(),
+        "2026-03-14T06:41:07"
+    );
+    assert_eq!(c.metadata.orientation, Orientation::from_exif(6));
+    let x = inspect(&fixtures::x3f()).unwrap();
+    assert_eq!(x.metadata.model.as_deref(), Some("SIGMA DP2 Merrill"));
+    assert_eq!(x.metadata.iso, Some(800));
+    assert!(close(x.metadata.aperture, 5.6) && close(x.metadata.focal_length_mm, 30.0));
+    let m = inspect(&fixtures::mrw()).unwrap();
+    assert_eq!(m.metadata.iso, Some(expect::ISO));
+    assert_eq!(m.preview.unwrap().kind, imai_raw::ImageKind::JpegBadSoi);
+    let k = inspect(&fixtures::rgb_only(320, 212)).unwrap();
+    assert_eq!(k.preview.unwrap().kind, imai_raw::ImageKind::Rgb8);
+    assert_eq!(
+        inspect(&fixtures::tiff_family("NIKON", "COOLPIX P7800", 1))
+            .unwrap()
+            .metadata
+            .iso,
+        Some(expect::ISO)
+    );
 }

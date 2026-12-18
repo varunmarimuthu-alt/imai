@@ -10,7 +10,7 @@ use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(i) = imai_raw::inspect(data) {
-        for j in &i.jpegs {
+        for j in &i.images {
             assert!(j.range.end <= data.len());
         }
         if let Some(f) = &i.metadata.focus {

@@ -72,3 +72,24 @@ path = "fuzz_targets/decode.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "crw"
+path = "fuzz_targets/crw.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mrw"
+path = "fuzz_targets/mrw.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "x3f"
+path = "fuzz_targets/x3f.rs"
+test = false
+doc = false
+bench = false

@@ -32,15 +32,54 @@ pub enum Format {
     Pef,
     /// A standalone JPEG.
     Jpeg,
+    /// Nikon NRW (Coolpix).
+    Nrw,
+    /// Canon CRW (CIFF, before 2004).
+    Crw,
+    /// Samsung SRW.
+    Srw,
+    /// Leica RWL (Panasonic-style).
+    Rwl,
+    /// Phase One IIQ.
+    Iiq,
+    /// Leaf MOS.
+    Mos,
+    /// Mamiya MEF.
+    Mef,
+    /// Hasselblad 3FR / FFF.
+    Fff,
+    /// Epson ERF.
+    Erf,
+    /// Kodak DCR / KDC.
+    Kdc,
+    /// Minolta MRW.
+    Mrw,
+    /// Sigma X3F.
+    X3f,
     /// Another TIFF-based raw; previews and EXIF are still read.
     OtherTiff,
 }
 
-/// An embedded JPEG: where it is and how big.
+/// How an embedded preview image is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageKind {
+    /// A JPEG stream.
+    Jpeg,
+    /// A JPEG whose first byte the camera wrote wrongly (Minolta MRW thumbnails start
+    /// `00 D8 FF` instead of `FF D8 FF`); it is corrected in a copy before decoding.
+    JpegBadSoi,
+    /// Uncompressed 8-bit RGB, rows top to bottom (older raws' only preview).
+    Rgb8,
+}
+
+/// An embedded preview image: where it is, how it is stored and how big it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct EmbeddedJpeg {
+pub struct EmbeddedImage {
     /// Byte range in the file.
     pub range: Range<usize>,
+    /// Storage.
+    pub kind: ImageKind,
     /// Stored width (before orientation).
     pub width: u32,
     /// Stored height (before orientation).
@@ -49,7 +88,7 @@ pub struct EmbeddedJpeg {
     pub source: &'static str,
 }
 
-impl EmbeddedJpeg {
+impl EmbeddedImage {
     /// Width × height.
     pub fn pixels(&self) -> u64 {
         u64::from(self.width) * u64::from(self.height)
@@ -258,4 +297,61 @@ pub struct Metadata {
     pub raw_compression: Option<String>,
     /// Why some value could not be given (e.g. "focus: Nikon AF points without coordinates").
     pub notes: Vec<String>,
+}
+
+impl CaptureTime {
+    /// From seconds since 1970-01-01 as the camera's local time (CRW, X3F), with no UTC offset.
+    pub fn from_unix_local(secs: i64) -> Option<Self> {
+        if !(0..=4_102_444_800).contains(&secs) {
+            return None; // before 1970 or after 2100: not a real capture time
+        }
+        let days = secs.div_euclid(86_400);
+        let rem = secs.rem_euclid(86_400);
+        // Civil-from-days (Howard Hinnant's algorithm, public domain).
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        Some(Self {
+            year: u16::try_from(year).ok()?,
+            month: u8::try_from(month).ok()?,
+            day: u8::try_from(day).ok()?,
+            hour: u8::try_from(rem / 3600).ok()?,
+            minute: u8::try_from(rem % 3600 / 60).ok()?,
+            second: u8::try_from(rem % 60).ok()?,
+            nanos: 0,
+            utc_offset_minutes: None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unix_time_to_civil() {
+        assert_eq!(
+            CaptureTime::from_unix_local(0).unwrap().to_string(),
+            "1970-01-01T00:00:00"
+        );
+        assert_eq!(
+            CaptureTime::from_unix_local(951_782_400)
+                .unwrap()
+                .to_string(),
+            "2000-02-29T00:00:00"
+        );
+        assert_eq!(
+            CaptureTime::from_unix_local(1_773_470_467)
+                .unwrap()
+                .to_string(),
+            "2026-03-14T06:41:07"
+        );
+        assert!(CaptureTime::from_unix_local(-1).is_none());
+    }
 }

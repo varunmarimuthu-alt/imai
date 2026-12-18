@@ -766,3 +766,232 @@ pub fn big_nef() -> Vec<u8> {
     f.resize(f.len() + 40 * 1024 * 1024, 0);
     f
 }
+
+// ---------------------------------------------------------------------------------------
+// More formats: the TIFF family by maker, and the non-TIFF containers
+// ---------------------------------------------------------------------------------------
+
+/// A TIFF-family raw with the preview in IFD0, a thumbnail in IFD1 and full EXIF (the layout
+/// most makers use: NRW, SRW, IIQ, MOS, MEF, 3FR/FFF, ERF, KDC).
+pub fn tiff_family(make: &str, model: &str, orientation: u16) -> Vec<u8> {
+    let (pw, ph) = expect::PREVIEW;
+    let i0 = jpeg_pair(ifd0(make, model, orientation), jpeg(pw, ph))
+        .with(0x8769, Val::Ifd(Box::new(exif_ifd(None))));
+    let i1 = jpeg_pair(Spec::default(), jpeg(expect::THUMB.0, expect::THUMB.1));
+    tiff(Endian::Little, 42, &[i0, i1])
+}
+
+/// Leica RWL: Panasonic-style ("IIU"), full JPEG in IFD0 tag 0x002E.
+pub fn rwl(orientation: u16) -> Vec<u8> {
+    let (pw, ph) = expect::PREVIEW;
+    let i0e =
+        ifd0("LEICA", "D-LUX 7", orientation).with(0x8769, Val::Ifd(Box::new(exif_ifd(None))));
+    let embedded = with_exif(&jpeg(pw, ph), &tiff(Endian::Little, 42, &[i0e]));
+    tiff(
+        Endian::Little,
+        0x55,
+        &[ifd0("LEICA", "D-LUX 7", orientation).with(0x002E, Val::Undef(embedded))],
+    )
+}
+
+/// An older raw whose only preview is uncompressed 8-bit RGB in IFD0 (Kodak style).
+pub fn rgb_only(w: u32, h: u32) -> Vec<u8> {
+    let mut px = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            px.extend_from_slice(&[
+                u8::try_from(x % 256).unwrap_or(0),
+                u8::try_from(y % 256).unwrap_or(0),
+                90,
+            ]);
+        }
+    }
+    let len = u32::try_from(px.len()).unwrap_or(0);
+    let i0 = ifd0("EASTMAN KODAK COMPANY", "KODAK DCS Pro 14N", 1)
+        .with(0x0100, Val::Long(vec![w]))
+        .with(0x0101, Val::Long(vec![h]))
+        .with(0x0102, Val::Short(vec![8, 8, 8]))
+        .with(0x0103, Val::Short(vec![1]))
+        .with(0x0106, Val::Short(vec![2]))
+        .with(0x0111, Val::Blob(px))
+        .with(0x0115, Val::Short(vec![3]))
+        .with(0x0117, Val::Long(vec![len]))
+        .with(0x8769, Val::Ifd(Box::new(exif_ifd(None))));
+    tiff(Endian::Little, 42, &[i0])
+}
+
+/// Minolta MRW: PRD and TTW blocks; the maker note's thumbnail starts with the wrong byte.
+pub fn mrw() -> Vec<u8> {
+    let mut thumb = jpeg(expect::PREVIEW.0, expect::PREVIEW.1);
+    thumb[0] = 0x00;
+    let len = u32::try_from(thumb.len()).unwrap_or(0);
+    let note = Spec::default()
+        .with(0x0088, Val::Blob(thumb))
+        .with(0x0089, Val::Long(vec![len]));
+    let i0 = ifd0("KONICA MINOLTA", "DYNAX 7D", 1).with(
+        0x8769,
+        Val::Ifd(Box::new(exif_ifd(Some(Val::InlineIfd(
+            vec![],
+            Box::new(note),
+        ))))),
+    );
+    let ttw = tiff(Endian::Big, 42, &[i0]);
+    let block = |name: &[u8; 4], body: &[u8]| {
+        let mut v = name.to_vec();
+        v.extend_from_slice(&u32::try_from(body.len()).unwrap_or(0).to_be_bytes());
+        v.extend_from_slice(body);
+        v
+    };
+    let blocks = [block(b"\0PRD", &[0; 24]), block(b"\0TTW", &ttw)].concat();
+    let mut f = b"\0MRM".to_vec();
+    f.extend_from_slice(&u32::try_from(blocks.len()).unwrap_or(0).to_be_bytes());
+    f.extend_from_slice(&blocks);
+    f.extend_from_slice(&[0; 64]); // stands in for the raw data
+    f
+}
+
+/// One CIFF heap: `items` are (tag, data); in-entry values (tag bit 14 set) must be ≤ 8 bytes.
+fn ciff_heap(items: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let mut data = Vec::new();
+    let mut entries = Vec::new();
+    for (tag, value) in items {
+        let mut e = tag.to_le_bytes().to_vec();
+        if tag & 0xC000 == 0x4000 {
+            let mut v = value.clone();
+            v.resize(8, 0);
+            e.extend_from_slice(&v);
+        } else {
+            e.extend_from_slice(&u32::try_from(value.len()).unwrap_or(0).to_le_bytes());
+            e.extend_from_slice(&u32::try_from(data.len()).unwrap_or(0).to_le_bytes());
+            data.extend_from_slice(value);
+        }
+        entries.push(e);
+    }
+    let dir_at = u32::try_from(data.len()).unwrap_or(0);
+    data.extend_from_slice(&u16::try_from(entries.len()).unwrap_or(0).to_le_bytes());
+    for e in entries {
+        data.extend_from_slice(&e);
+    }
+    data.extend_from_slice(&dir_at.to_le_bytes());
+    data
+}
+
+/// Canon CRW (CIFF): `JpgFromRaw` in the root heap; make/model, time and rotation in a sub-heap.
+pub fn crw(rotation: i32) -> Vec<u8> {
+    let mut info = vec![0u8; 28];
+    info[12..16].copy_from_slice(&rotation.to_le_bytes());
+    let props = ciff_heap(&[
+        (0x080A, b"Canon\0Canon EOS 300D DIGITAL\0".to_vec()),
+        (0x580E, 1_773_470_467u32.to_le_bytes().to_vec()),
+        (0x1810, info),
+    ]);
+    let root = ciff_heap(&[
+        (0x2007, jpeg(expect::PREVIEW.0, expect::PREVIEW.1)),
+        (0x300A, props),
+    ]);
+    let mut f = b"II".to_vec();
+    f.extend_from_slice(&26u32.to_le_bytes());
+    f.extend_from_slice(b"HEAPCCDR");
+    f.extend_from_slice(&0x0001_0002u32.to_le_bytes());
+    f.extend_from_slice(&[0; 8]);
+    f.extend_from_slice(&root);
+    f
+}
+
+/// Sigma X3F: an IMA2 JPEG preview section and a PROP section.
+pub fn x3f() -> Vec<u8> {
+    let le = |v: u32| v.to_le_bytes();
+    let jpg = jpeg(expect::PREVIEW.0, expect::PREVIEW.1);
+    let mut ima = b"SECi".to_vec();
+    for v in [0x0002_0000, 2, 18, expect::PREVIEW.0, expect::PREVIEW.1, 0] {
+        ima.extend_from_slice(&le(v));
+    }
+    ima.extend_from_slice(&jpg);
+    let props = [
+        ("CAMMANUF", "SIGMA"),
+        ("CAMMODEL", "SIGMA DP2 Merrill"),
+        ("TIME", "1773470467"),
+        ("ISO", "800"),
+        ("APERTURE", "5.6"),
+        ("SHUTTER", "0.0005"),
+        ("FLENGTH", "30"),
+    ];
+    let mut chars: Vec<u16> = Vec::new();
+    let mut table = Vec::new();
+    for (n, v) in props {
+        table.push(u32::try_from(chars.len()).unwrap_or(0));
+        chars.extend(n.encode_utf16());
+        chars.push(0);
+        table.push(u32::try_from(chars.len()).unwrap_or(0));
+        chars.extend(v.encode_utf16());
+        chars.push(0);
+    }
+    let mut prop = b"SECp".to_vec();
+    for v in [
+        0x0002_0000,
+        u32::try_from(props.len()).unwrap_or(0),
+        0,
+        0,
+        u32::try_from(chars.len()).unwrap_or(0),
+    ] {
+        prop.extend_from_slice(&le(v));
+    }
+    for v in table {
+        prop.extend_from_slice(&le(v));
+    }
+    for c in chars {
+        prop.extend_from_slice(&c.to_le_bytes());
+    }
+    let mut f = b"FOVb".to_vec();
+    f.resize(256, 0);
+    let ima_at = u32::try_from(f.len()).unwrap_or(0);
+    f.extend_from_slice(&ima);
+    let prop_at = u32::try_from(f.len()).unwrap_or(0);
+    f.extend_from_slice(&prop);
+    let dir_at = u32::try_from(f.len()).unwrap_or(0);
+    f.extend_from_slice(b"SECd");
+    f.extend_from_slice(&le(0x0002_0000));
+    f.extend_from_slice(&le(2));
+    for (off, len, kind) in [(ima_at, ima.len(), b"IMA2"), (prop_at, prop.len(), b"PROP")] {
+        f.extend_from_slice(&le(off));
+        f.extend_from_slice(&le(u32::try_from(len).unwrap_or(0)));
+        f.extend_from_slice(kind);
+    }
+    f.extend_from_slice(&le(dir_at));
+    f
+}
+
+/// One fixture of every further format, as (format, file name, bytes). Unlike [`all`], their
+/// metadata varies with what each format records.
+pub fn extra() -> Vec<(Format, &'static str, Vec<u8>)> {
+    vec![
+        (
+            Format::Nrw,
+            "p7800.nrw",
+            tiff_family("NIKON", "COOLPIX P7800", 1),
+        ),
+        (Format::Srw, "nx1.srw", tiff_family("SAMSUNG", "NX1", 1)),
+        (
+            Format::Iiq,
+            "iq4.iiq",
+            tiff_family("Phase One", "IQ4 150MP", 1),
+        ),
+        (Format::Mos, "credo.mos", tiff_family("Leaf", "Credo 80", 1)),
+        (Format::Mef, "zd.mef", tiff_family("Mamiya", "ZD", 1)),
+        (
+            Format::Fff,
+            "x2d.3fr",
+            tiff_family("Hasselblad", "X2D 100C", 1),
+        ),
+        (
+            Format::Erf,
+            "rd1.erf",
+            tiff_family("SEIKO EPSON CORP.", "R-D1", 1),
+        ),
+        (Format::Kdc, "14n.dcr", rgb_only(320, 212)),
+        (Format::Rwl, "dlux7.rwl", rwl(1)),
+        (Format::Mrw, "7d.mrw", mrw()),
+        (Format::Crw, "300d.crw", crw(0)),
+        (Format::X3f, "dp2m.x3f", x3f()),
+    ]
+}

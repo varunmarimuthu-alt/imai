@@ -25,7 +25,7 @@ fn bench(c: &mut Criterion) {
     g.bench_function("extract", |b| {
         b.iter(|| {
             let f = RawFile::open(black_box(&path)).unwrap();
-            black_box(f.preview_jpeg().unwrap().len())
+            black_box(f.preview_bytes().unwrap().len())
         });
     });
     let f = RawFile::open(&path).unwrap();

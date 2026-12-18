@@ -13,7 +13,7 @@
 use std::ops::Range;
 
 use crate::bytes::Endian;
-use crate::model::Metadata;
+use crate::model::{ImageKind, Metadata};
 use crate::tiff::{Entry, Ifd, Tiff};
 
 /// A focus area in the stored (unrotated) image, in the camera's own frame of reference.
@@ -42,8 +42,8 @@ pub struct SensorFocus {
 pub struct MakerInfo {
     /// Focus in sensor coordinates.
     pub focus: Option<SensorFocus>,
-    /// Extra embedded JPEGs (absolute byte ranges) with where they came from.
-    pub previews: Vec<(Range<usize>, &'static str)>,
+    /// Extra embedded previews (absolute byte ranges) with where they came from.
+    pub previews: Vec<(Range<usize>, &'static str, ImageKind)>,
     /// Nikon `NEFCompression` value.
     pub nef_compression: Option<u16>,
 }
@@ -76,7 +76,10 @@ pub fn read(t: &Tiff<'_>, entry: &Entry, m: &mut Metadata) -> MakerInfo {
         olympus(t, at, raw, &mut info);
     } else if raw.starts_with(b"AOC\0") || raw.starts_with(b"PENTAX \0") {
         pentax(t, at, raw, &mut info);
-    }
+    } else if (make.starts_with("MINOLTA") || make.starts_with("KONICA MINOLTA"))
+        && let Some(ifd) = t.ifd_at(at) {
+            minolta(t, &ifd, &mut info);
+        }
     info
 }
 
@@ -152,7 +155,7 @@ fn nikon(outer: &Tiff<'_>, at: usize, m: &mut Metadata, info: &mut MakerInfo) {
         && let Some(p) = t.ifd(off)
         && let Some(r) = jpeg_range(&t, &p, 0x0201, 0x0202)
     {
-        info.previews.push((r, "Nikon PreviewIFD"));
+        info.previews.push((r, "Nikon PreviewIFD", ImageKind::Jpeg));
     }
     if let Some(e) = get(0x00B7) {
         match t.value_bytes(e) {
@@ -446,7 +449,8 @@ fn olympus(outer: &Tiff<'_>, at: usize, raw: &[u8], info: &mut MakerInfo) {
         return; // PreviewImageValid = No
     }
     if let Some(r) = jpeg_range(&t, &cs, 0x0101, 0x0102) {
-        info.previews.push((r, "Olympus CameraSettings preview"));
+        info.previews
+            .push((r, "Olympus CameraSettings preview", ImageKind::Jpeg));
     }
 }
 
@@ -477,8 +481,29 @@ fn pentax(outer: &Tiff<'_>, at: usize, raw: &[u8], info: &mut MakerInfo) {
         return;
     };
     if let Some(r) = jpeg_range(&t, &ifd, 0x0004, 0x0003) {
-        info.previews.push((r, "Pentax PreviewImage"));
+        info.previews
+            .push((r, "Pentax PreviewImage", ImageKind::Jpeg));
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Minolta: 0x0081 ThumbnailImage, or 0x0088 ThumbnailOffset + 0x0089 ThumbnailLength.
+// Cameras write the JPEG's first byte as 0x00 instead of 0xFF (ExifTool notes this).
+// ---------------------------------------------------------------------------------------
+
+fn minolta(t: &Tiff<'_>, ifd: &Ifd, info: &mut MakerInfo) {
+    let range = ifd
+        .get(0x0081)
+        .and_then(|e| Some(e.value_at..e.value_at.checked_add(e.count as usize)?))
+        .filter(|r| r.end <= t.data.len() && r.len() > 3)
+        .or_else(|| jpeg_range(t, ifd, 0x0088, 0x0089));
+    let Some(r) = range else { return };
+    let kind = match t.data.slice(r.start, 3) {
+        Some([0xFF, 0xD8, 0xFF]) => ImageKind::Jpeg,
+        Some([_, 0xD8, 0xFF]) => ImageKind::JpegBadSoi,
+        _ => return,
+    };
+    info.previews.push((r, "Minolta thumbnail", kind));
 }
 
 /// An absolute byte range from an (offset tag, length tag) pair, if it fits in the data.

@@ -91,6 +91,15 @@
           },
           {
             "context": "Fuzz (decode, 60 s)"
+          },
+          {
+            "context": "Fuzz (crw, 60 s)"
+          },
+          {
+            "context": "Fuzz (mrw, 60 s)"
+          },
+          {
+            "context": "Fuzz (x3f, 60 s)"
           }
         ]
       }
