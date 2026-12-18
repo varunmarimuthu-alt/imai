@@ -7,14 +7,15 @@
 //! - the input root is never written, renamed, moved or deleted, and is opened read-only;
 //! - the output root may not be, contain, or sit inside the input root, compared both by path
 //!   and by folder identity (so case variants on FAT/exFAT cards and bind mounts are caught);
-//! - destinations are relative paths of plain names (no `..`, no roots, no drive prefixes);
+//! - destinations are relative paths of plain, portable names (no `..`, roots, drive prefixes,
+//!   `:` streams, Windows device names or characters FAT and Windows refuse);
 //! - every folder on the way to a destination is checked after symlinks are resolved, and may
 //!   not be the input folder under another path;
 //! - files are copied, never moved: written to a temporary name in the destination folder,
 //!   flushed with `fsync`, then renamed into place;
 //! - an existing destination is never overwritten.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -231,7 +232,7 @@ fn split_destination(dest: &Path) -> Result<(Vec<OsString>, OsString), CullError
     let mut parts = Vec::new();
     for c in dest.components() {
         match c {
-            Component::Normal(p) => parts.push(p.to_os_string()),
+            Component::Normal(p) if is_portable_name(p) => parts.push(p.to_os_string()),
             Component::CurDir => {}
             _ => return Err(CullError::BadDestination(dest.to_path_buf())),
         }
@@ -240,6 +241,50 @@ fn split_destination(dest: &Path) -> Result<(Vec<OsString>, OsString), CullError
         .pop()
         .ok_or_else(|| CullError::BadDestination(dest.to_path_buf()))?;
     Ok((parts, name))
+}
+
+/// True if `name` is one plain file or folder name that means the same on Windows, Linux and
+/// FAT/exFAT cards.
+///
+/// On Windows a component such as `C:evil.nef` is not a plain name: `Path::join` treats it as a
+/// drive-relative path and replaces the whole output path with it, so the file would land in
+/// the current folder of drive C (which may be the card). `name:stream` writes an alternate data
+/// stream, device names such as `NUL` or `COM1.txt` open devices, and trailing dots and spaces
+/// are silently dropped. All of these are refused on every system, so behaviour is the same
+/// everywhere and output folders stay copyable to Windows and cards.
+fn is_portable_name(name: &OsStr) -> bool {
+    // Parsed on its own, the name must be exactly one plain component (no prefix, root or `..`).
+    let mut comps = Path::new(name).components();
+    if !matches!((comps.next(), comps.next()), (Some(Component::Normal(n)), None) if n == name) {
+        return false;
+    }
+    let Some(s) = name.to_str() else {
+        // Not Unicode: allowed on Linux file systems, but it cannot be checked or shown.
+        return false;
+    };
+    if s.chars().any(|c| {
+        c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+    }) {
+        return false;
+    }
+    if s.ends_with('.') || s.ends_with(' ') {
+        return false;
+    }
+    let stem = s
+        .split('.')
+        .next()
+        .unwrap_or(s)
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem.len() == 4
+        && stem[3..].chars().all(|c| c.is_ascii_digit()))
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(&stem[3..], "\u{b9}" | "\u{b2}" | "\u{b3}"));
+    !reserved
 }
 
 /// Resolves a path that may not exist yet: returns its nearest existing ancestor, canonicalized,
@@ -337,7 +382,37 @@ mod tests {
     fn destinations_must_be_plain_relative_names() {
         assert!(split_destination(Path::new("Picks/a.nef")).is_ok());
         assert!(split_destination(Path::new("./Picks/a.nef")).is_ok());
-        for bad in ["", "../a.nef", "Picks/../../a.nef", "/abs/a.nef", "."] {
+        for good in [
+            "Picks/DSC_0001.NEF",
+            "Kingfisher 2026-12-18/a b.nef",
+            "COM10.nef",
+            "console.log",
+        ] {
+            assert!(
+                split_destination(Path::new(good)).is_ok(),
+                "{good:?} should be accepted"
+            );
+        }
+        for bad in [
+            "",
+            "../a.nef",
+            "Picks/../../a.nef",
+            "/abs/a.nef",
+            ".",
+            "Picks/C:evil.nef",
+            "Picks/C:",
+            "a.nef:stream",
+            "Picks\\a.nef",
+            "NUL",
+            "Picks/con.txt",
+            "lpt1",
+            "COM\u{b9}.nef",
+            "a.nef.",
+            "a.nef ",
+            "Picks./a.nef",
+            "a?.nef",
+            "a\u{7}.nef",
+        ] {
             assert!(
                 matches!(
                     split_destination(Path::new(bad)),

@@ -163,13 +163,25 @@ fn refuses_escaping_destinations() {
     let f = fixture();
     let before = snapshot(&f.input);
     let w = GuardedWriter::new(&f.input, &f.output).unwrap();
-    for bad in ["../card/evil.NEF", "Picks/../../card/evil.NEF", "", "."] {
+    // `sub/C:evil.NEF`: on Windows, joining this component replaced the whole output path with
+    // a drive-relative one, so the write landed in drive C's current folder.
+    for bad in [
+        "../card/evil.NEF",
+        "Picks/../../card/evil.NEF",
+        "",
+        ".",
+        "Picks/C:evil.NEF",
+        "Picks/evil.NEF:stream",
+        "Picks/NUL",
+        "Picks/evil.NEF.",
+    ] {
         let err = w.write_bytes(Path::new(bad), b"x").unwrap_err();
         assert!(
             matches!(err, CullError::BadDestination(_)),
             "{bad:?}: {err}"
         );
     }
+    assert!(!f.output.join("Picks").exists(), "nothing was created");
     let abs = f.input.join("evil.NEF");
     assert!(matches!(
         w.write_bytes(&abs, b"x"),
