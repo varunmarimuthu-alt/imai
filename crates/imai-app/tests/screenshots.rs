@@ -69,11 +69,20 @@ fn screenshots_of_both_themes() {
         h.key_press(egui::Key::Escape);
         h.run();
 
-        // Preferences and About.
+        // Preferences, then About.
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
         for _ in 0..3 {
             h.run();
         }
         save(&mut h, format!("{name}-preferences.png"));
+        h.key_press(egui::Key::Escape);
+        h.run();
+        h.get_by_role_and_label(Role::Button, "About").click();
+        h.run();
+        h.get_by_label("About Imai").click();
+        for _ in 0..3 {
+            h.run();
+        }
+        save(&mut h, format!("{name}-about.png"));
     }
 }
