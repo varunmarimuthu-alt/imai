@@ -98,15 +98,55 @@ fn menu_bar_has_file_options_preferences_about() {
     for menu in ["File", "Options", "Preferences", "About"] {
         h.get_by_role_and_label(Role::Button, menu);
     }
+    let open_buttons = || {
+        egui_kittest::kittest::by()
+            .role(Role::Button)
+            .label_contains("Open folder")
+    };
+    assert_eq!(h.query_all(open_buttons()).count(), 1, "empty state only");
     h.get_by_role_and_label(Role::Button, "File").click();
     h.run();
-    // Its name includes the shortcut; the menu entry is drawn after the empty-state button.
-    let by = egui_kittest::kittest::by()
-        .role(Role::Button)
-        .label_contains("Open folder");
-    h.query_all(by).last().expect("menu entry").click();
+    // The menu adds a second "Open folder" button; pick it by where it is (the menu drops
+    // down under the menu bar, the empty-state button sits mid-window), so the test cannot
+    // pass by clicking the empty-state button instead.
+    let entry = h
+        .query_all(open_buttons())
+        .find(|n| n.rect().top() < 10.0 * imai_app::theme::UNIT)
+        .expect("an Open folder entry in the File menu");
+    entry.click();
     h.run();
     h.get_by_label("Opening folders arrives in Part 2.");
+    assert_eq!(
+        h.query_all(open_buttons()).count(),
+        1,
+        "the menu closes after a click"
+    );
+}
+
+#[test]
+fn motion_preference_turns_animation_on_and_off() {
+    // The harness starts with the OS asking for reduced motion.
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    assert!(h.ctx.global_style().animation_time.abs() < f32::EPSILON);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Full").click();
+    h.run();
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        assert!(h.ctx.style_of(theme).animation_time > 0.0, "{theme:?}");
+    }
+    h.get_by_role_and_label(Role::Button, "Reduce").click();
+    h.run();
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        assert!(h.ctx.style_of(theme).animation_time.abs() < f32::EPSILON);
+    }
+    // Changing motion keeps the chosen theme.
+    h.get_by_role_and_label(Role::Button, "Light").click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Full").click();
+    h.run();
+    assert_eq!(h.ctx.theme(), egui::Theme::Light);
 }
 
 #[test]
