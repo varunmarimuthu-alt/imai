@@ -313,8 +313,11 @@ impl ImaiApp {
             .exact_size(5.0 * UNIT)
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let import =
-                        Self::icon_button(ui, &self.icons.import, "Import card (Ctrl+I)", true);
+                    // Names carry the platform's shortcut text (Cmd on macOS), like the menus.
+                    let import_tip = format!("Import card ({})", shortcut_text(ui.ctx(), &IMPORT));
+                    let prefs_tip =
+                        format!("Preferences ({})", shortcut_text(ui.ctx(), &PREFERENCES));
+                    let import = Self::icon_button(ui, &self.icons.import, &import_tip, true);
                     if import.clicked() {
                         self.import_card();
                     }
@@ -326,9 +329,7 @@ impl ImaiApp {
                         Self::icon_button(ui, &src, tip, false);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if Self::icon_button(ui, &self.icons.settings, "Preferences (Ctrl+,)", true)
-                            .clicked()
-                        {
+                        if Self::icon_button(ui, &self.icons.settings, &prefs_tip, true).clicked() {
                             self.show_preferences = true;
                         }
                         if Self::icon_button(ui, &self.icons.info, "Shortcuts (F1)", true).clicked()

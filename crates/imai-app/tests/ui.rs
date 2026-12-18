@@ -206,3 +206,17 @@ fn press_f11(h: &mut Harness<'_, ImaiApp>) {
     });
     h.step();
 }
+
+#[test]
+fn shortcuts_read_cmd_on_macos_everywhere() {
+    let mut h = harness(egui::Theme::Dark);
+    h.ctx.set_os(egui::os::OperatingSystem::Mac);
+    h.run();
+    // Toolbar names, the Shortcuts panel and the empty state all follow the platform.
+    for name in ["Import card (Cmd+I)", "Preferences (Cmd+,)"] {
+        let by = egui_kittest::kittest::by().role(Role::Button).label(name);
+        assert!(h.query(by).is_some(), "no button named {name:?}");
+    }
+    h.get_by_label("Cmd+,");
+    assert!(h.query_by_label_contains("Ctrl").is_none());
+}
