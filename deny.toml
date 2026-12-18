@@ -13,6 +13,7 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained; via accesskit_unix" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained; via accesskit_unix" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained; via accesskit_unix" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; only via rawler (optional full-decode)" },
 ]
 
 [licenses]
@@ -34,6 +35,9 @@ allow = [
     "Unicode-3.0",
     "MPL-2.0",
     "OFL-1.1",
+    # rawler (optional full-decode feature). LGPL-2.1 section 3 lets the code be used under
+    # the GPL v2 or later, so it can be distributed as part of a GPL-3.0-or-later program.
+    "LGPL-2.1-only",
 ]
 confidence-threshold = 0.9
 # Allowed licences we do not use yet are fine; do not warn.
@@ -54,3 +58,9 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+# rawler declares the deprecated SPDX id "LGPL-2.1", which means LGPL-2.1-only.
+[[licenses.clarify]]
+crate = "rawler"
+expression = "LGPL-2.1-only"
+license-files = []

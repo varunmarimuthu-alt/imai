@@ -11,12 +11,34 @@ repository.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+# Full raw decode with rawler (LGPL-2.1), used only for the true RAW histogram.
+full-decode = ["dep:rawler"]
+# Synthetic test files (also used by the fuzz targets and benchmarks).
+fixtures = ["dep:image"]
+
 [dependencies]
 memmap2.workspace = true
 thiserror.workspace = true
+serde.workspace = true
+zune-jpeg = "0.5.17"
+fast_image_resize = "6.2.0"
+rawler = { version = "0.8.0", optional = true, default-features = false }
+image = { workspace = true, optional = true, features = ["jpeg"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+imai-raw = { path = ".", features = ["fixtures"] }
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "preview"
+harness = false
+
+[[example]]
+name = "gen_fixtures"
+required-features = ["fixtures"]
 
 [lints]
 workspace = true

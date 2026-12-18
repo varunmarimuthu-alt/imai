@@ -1,0 +1,768 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Synthetic RAW-like files for tests, fuzz seeds and benchmarks (feature `fixtures`).
+//!
+//! Each builder writes a tiny file with the container structure of one format: TIFF IFDs,
+//! EXIF, a maker note with the fields Imai reads, and real (small) JPEG previews. They carry no
+//! sensor data and are not photos; they exist to prove the parsers find what a camera writes.
+//! Layouts follow the public format descriptions cited in each parser module.
+//!
+//! `cargo run -p imai-raw --example gen_fixtures --features fixtures -- <dir>` writes them all.
+
+use std::io::Cursor;
+
+use crate::bytes::Endian;
+use crate::model::Format;
+
+// ---------------------------------------------------------------------------------------
+// JPEG
+// ---------------------------------------------------------------------------------------
+
+/// A baseline JPEG of `w` × `h` with a gradient and a bright square at (`mark_x`, `mark_y`).
+pub fn jpeg(w: u32, h: u32) -> Vec<u8> {
+    jpeg_marked(w, h, None)
+}
+
+/// A JPEG with a white 1/8-size square centred at the given pixel, for orientation tests.
+pub fn jpeg_marked(w: u32, h: u32, mark: Option<(u32, u32)>) -> Vec<u8> {
+    let mut img = image::RgbImage::new(w.max(1), h.max(1));
+    let s = (w.min(h) / 8).max(1);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let r = u8::try_from(x * 200 / w.max(1)).unwrap_or(0);
+        let g = u8::try_from(y * 200 / h.max(1)).unwrap_or(0);
+        *p = image::Rgb([r, g, 60]);
+        if let Some((mx, my)) = mark
+            && x.abs_diff(mx) < s
+            && y.abs_diff(my) < s
+        {
+            *p = image::Rgb([255, 255, 255]);
+        }
+    }
+    let mut out = Vec::new();
+    let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(Cursor::new(&mut out), 85);
+    if img.write_with_encoder(enc).is_err() {
+        out.clear();
+    }
+    out
+}
+
+/// Inserts an EXIF APP1 segment (`tiff` is a complete TIFF block) right after SOI.
+pub fn with_exif(jpeg: &[u8], tiff: &[u8]) -> Vec<u8> {
+    let len = u16::try_from(tiff.len() + 8).unwrap_or(u16::MAX);
+    let mut out = Vec::with_capacity(jpeg.len() + tiff.len() + 10);
+    out.extend_from_slice(jpeg.get(..2).unwrap_or(&[0xFF, 0xD8]));
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(b"Exif\0\0");
+    out.extend_from_slice(tiff);
+    out.extend_from_slice(jpeg.get(2..).unwrap_or(&[]));
+    out
+}
+
+// ---------------------------------------------------------------------------------------
+// TIFF writer
+// ---------------------------------------------------------------------------------------
+
+/// A value in a synthetic IFD.
+#[derive(Debug, Clone)]
+pub enum Val {
+    /// BYTE values.
+    Byte(Vec<u8>),
+    /// SHORT values.
+    Short(Vec<u16>),
+    /// SSHORT values.
+    SShort(Vec<i16>),
+    /// LONG values.
+    Long(Vec<u32>),
+    /// RATIONAL values.
+    Rational(Vec<(u32, u32)>),
+    /// SRATIONAL values.
+    SRational(Vec<(i32, i32)>),
+    /// ASCII text (NUL added).
+    Ascii(String),
+    /// UNDEFINED bytes.
+    Undef(Vec<u8>),
+    /// A LONG offset to a child IFD written after this one.
+    Ifd(Box<Spec>),
+    /// LONG offsets to several child IFDs (`SubIFDs`).
+    SubIfds(Vec<Spec>),
+    /// A LONG offset to a blob appended to the file.
+    Blob(Vec<u8>),
+    /// An UNDEFINED value holding `prefix` followed by an IFD whose offsets are relative to
+    /// the enclosing TIFF (Canon, Sony, Pentax maker notes).
+    InlineIfd(Vec<u8>, Box<Spec>),
+}
+
+/// A synthetic IFD: (tag, value) pairs, written sorted by tag.
+#[derive(Debug, Clone, Default)]
+pub struct Spec(pub Vec<(u16, Val)>);
+
+impl Spec {
+    /// Adds an entry.
+    #[must_use]
+    pub fn with(mut self, tag: u16, v: Val) -> Self {
+        self.0.push((tag, v));
+        self
+    }
+}
+
+struct W {
+    buf: Vec<u8>,
+    base: usize,
+    endian: Endian,
+}
+
+impl W {
+    fn u16(&self, v: u16) -> [u8; 2] {
+        if self.endian == Endian::Little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        }
+    }
+    fn u32(&self, v: u32) -> [u8; 4] {
+        if self.endian == Endian::Little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        }
+    }
+    fn rel(&self, abs: usize) -> u32 {
+        u32::try_from(abs - self.base).unwrap_or(u32::MAX)
+    }
+    fn align(&mut self) {
+        if self.buf.len() % 2 == 1 {
+            self.buf.push(0);
+        }
+    }
+    fn patch(&mut self, at: usize, bytes: &[u8]) {
+        self.buf[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+
+    /// Writes `spec` at the end of the buffer; returns its offset relative to `base`.
+    fn ifd(&mut self, spec: &Spec, next: u32) -> u32 {
+        self.align();
+        let mut entries = spec.0.clone();
+        entries.sort_by_key(|(t, _)| *t);
+        let at = self.buf.len();
+        let n = entries.len();
+        self.buf.resize(at + 2 + 12 * n + 4, 0);
+        let count = self.u16(u16::try_from(n).unwrap_or(0));
+        self.patch(at, &count);
+        let nx = self.u32(next);
+        self.patch(at + 2 + 12 * n, &nx);
+        for (i, (tag, v)) in entries.iter().enumerate() {
+            let e = at + 2 + 12 * i;
+            let (typ, cnt, data): (u16, usize, Vec<u8>) = match v {
+                Val::Byte(b) => (1, b.len(), b.clone()),
+                Val::Short(s) => (3, s.len(), s.iter().flat_map(|&x| self.u16(x)).collect()),
+                Val::SShort(s) => (
+                    8,
+                    s.len(),
+                    s.iter()
+                        .flat_map(|&x| self.u16(x.cast_unsigned()))
+                        .collect(),
+                ),
+                Val::Long(s) => (4, s.len(), s.iter().flat_map(|&x| self.u32(x)).collect()),
+                Val::Rational(s) => (
+                    5,
+                    s.len(),
+                    s.iter()
+                        .flat_map(|&(a, b)| [self.u32(a), self.u32(b)].concat())
+                        .collect(),
+                ),
+                Val::SRational(s) => (
+                    10,
+                    s.len(),
+                    s.iter()
+                        .flat_map(|&(a, b)| {
+                            [self.u32(a.cast_unsigned()), self.u32(b.cast_unsigned())].concat()
+                        })
+                        .collect(),
+                ),
+                Val::Ascii(s) => {
+                    let mut b = s.as_bytes().to_vec();
+                    b.push(0);
+                    (2, b.len(), b)
+                }
+                Val::Undef(b) => (7, b.len(), b.clone()),
+                Val::Ifd(child) => {
+                    let off = self.ifd(child, 0);
+                    (4, 1, self.u32(off).to_vec())
+                }
+                Val::SubIfds(children) => {
+                    let offs: Vec<u32> = children.iter().map(|c| self.ifd(c, 0)).collect();
+                    (
+                        4,
+                        offs.len(),
+                        offs.iter().flat_map(|&o| self.u32(o)).collect(),
+                    )
+                }
+                Val::Blob(b) => {
+                    self.align();
+                    let off = self.rel(self.buf.len());
+                    self.buf.extend_from_slice(b);
+                    (4, 1, self.u32(off).to_vec())
+                }
+                Val::InlineIfd(prefix, child) => {
+                    self.align();
+                    let start = self.buf.len();
+                    self.buf.extend_from_slice(prefix);
+                    self.ifd(child, 0);
+                    let len = self.buf.len() - start;
+                    let off = self.rel(start);
+                    let typ = self.u16(7);
+                    let tg = self.u16(*tag);
+                    let c = self.u32(u32::try_from(len).unwrap_or(0));
+                    let o = self.u32(off);
+                    self.patch(e, &tg);
+                    self.patch(e + 2, &typ);
+                    self.patch(e + 4, &c);
+                    self.patch(e + 8, &o);
+                    continue;
+                }
+            };
+            let tg = self.u16(*tag);
+            let ty = self.u16(typ);
+            let c = self.u32(u32::try_from(cnt).unwrap_or(0));
+            self.patch(e, &tg);
+            self.patch(e + 2, &ty);
+            self.patch(e + 4, &c);
+            if data.len() <= 4 {
+                let mut inline = data.clone();
+                inline.resize(4, 0);
+                self.patch(e + 8, &inline);
+            } else {
+                self.align();
+                let off = self.rel(self.buf.len());
+                self.buf.extend_from_slice(&data);
+                let o = self.u32(off);
+                self.patch(e + 8, &o);
+            }
+        }
+        self.rel(at)
+    }
+}
+
+/// A complete TIFF: header (with `magic`) plus an IFD chain.
+pub fn tiff(endian: Endian, magic: u16, ifds: &[Spec]) -> Vec<u8> {
+    tiff_with_header(endian, magic, &[], ifds)
+}
+
+/// A TIFF whose 8-byte header is followed by `extra` header bytes (CR2's "CR" marker).
+pub fn tiff_with_header(endian: Endian, magic: u16, extra: &[u8], ifds: &[Spec]) -> Vec<u8> {
+    let mut w = W {
+        buf: Vec::new(),
+        base: 0,
+        endian,
+    };
+    w.buf.extend_from_slice(if endian == Endian::Little {
+        b"II"
+    } else {
+        b"MM"
+    });
+    let m = w.u16(magic);
+    w.buf.extend_from_slice(&m);
+    w.buf.extend_from_slice(&[0; 4]);
+    w.buf.extend_from_slice(extra);
+    // Write the chain back to front so each IFD knows its successor.
+    let mut next = 0u32;
+    let mut offsets = Vec::new();
+    for spec in ifds.iter().rev() {
+        next = w.ifd(spec, next);
+        offsets.push(next);
+    }
+    let first = w.u32(next);
+    w.patch(4, &first);
+    w.buf
+}
+
+/// A maker note that carries its own TIFF header after `prefix` (Nikon type 3: base is the
+/// header; Fujifilm and Olympus: base is the start of the note).
+pub fn self_relative_note(
+    prefix: &[u8],
+    endian: Endian,
+    base_at_prefix: bool,
+    spec: &Spec,
+) -> Vec<u8> {
+    let mut w = W {
+        buf: prefix.to_vec(),
+        base: 0,
+        endian,
+    };
+    if !base_at_prefix {
+        // Nikon: a TIFF header right after the prefix; offsets relative to that header.
+        w.base = w.buf.len();
+        w.buf.extend_from_slice(if endian == Endian::Little {
+            b"II"
+        } else {
+            b"MM"
+        });
+        let m = w.u16(42);
+        w.buf.extend_from_slice(&m);
+        let eight = w.u32(8);
+        w.buf.extend_from_slice(&eight);
+    }
+    let first = w.ifd(spec, 0);
+    if base_at_prefix && prefix.starts_with(b"FUJIFILM") {
+        let f = first.to_le_bytes();
+        w.patch(8, &f);
+    }
+    w.buf
+}
+
+// ---------------------------------------------------------------------------------------
+// What the fixtures record
+// ---------------------------------------------------------------------------------------
+
+/// The values every fixture is built with, so tests can check them.
+pub mod expect {
+    /// ISO in every fixture.
+    pub const ISO: u32 = 800;
+    /// Exposure time: 1/2000 s.
+    pub const SHUTTER: (u32, u32) = (1, 2000);
+    /// f/5.6.
+    pub const APERTURE: (u32, u32) = (56, 10);
+    /// 600 mm.
+    pub const FOCAL: (u32, u32) = (600, 1);
+    /// −0.7 EV.
+    pub const EV: (i32, i32) = (-7, 10);
+    /// Capture time.
+    pub const DATE: &str = "2026:03:14 06:41:07";
+    /// Sub-seconds.
+    pub const SUBSEC: &str = "25";
+    /// UTC offset.
+    pub const OFFSET: &str = "+05:30";
+    /// Lens.
+    pub const LENS: &str = "NIKKOR Z 600mm f/6.3 VR S";
+    /// Preview size.
+    pub const PREVIEW: (u32, u32) = (640, 424);
+    /// Thumbnail size.
+    pub const THUMB: (u32, u32) = (160, 106);
+    /// Focus centre in the sensor frame, as fractions: right of centre, a bit high.
+    pub const FOCUS: (f64, f64) = (0.75, 0.25);
+}
+
+fn exif_ifd(maker: Option<Val>) -> Spec {
+    use expect::{APERTURE, DATE, EV, FOCAL, ISO, LENS, OFFSET, SHUTTER, SUBSEC};
+    let mut s = Spec::default()
+        .with(0x829A, Val::Rational(vec![SHUTTER]))
+        .with(0x829D, Val::Rational(vec![APERTURE]))
+        .with(0x8827, Val::Short(vec![u16::try_from(ISO).unwrap_or(0)]))
+        .with(0x9003, Val::Ascii(DATE.into()))
+        .with(0x9011, Val::Ascii(OFFSET.into()))
+        .with(0x9204, Val::SRational(vec![EV]))
+        .with(0x920A, Val::Rational(vec![FOCAL]))
+        .with(0x9291, Val::Ascii(SUBSEC.into()))
+        .with(0xA434, Val::Ascii(LENS.into()));
+    if let Some(m) = maker {
+        s = s.with(0x927C, m);
+    }
+    s
+}
+
+fn gps_ifd() -> Spec {
+    // 10°19'12" N, 76°57'0" E (Valparai), 1100 m.
+    Spec::default()
+        .with(1, Val::Ascii("N".into()))
+        .with(2, Val::Rational(vec![(10, 1), (19, 1), (12, 1)]))
+        .with(3, Val::Ascii("E".into()))
+        .with(4, Val::Rational(vec![(76, 1), (57, 1), (0, 1)]))
+        .with(5, Val::Byte(vec![0]))
+        .with(6, Val::Rational(vec![(1100, 1)]))
+}
+
+fn ifd0(make: &str, model: &str, orientation: u16) -> Spec {
+    Spec::default()
+        .with(0x010F, Val::Ascii(make.into()))
+        .with(0x0110, Val::Ascii(model.into()))
+        .with(0x0112, Val::Short(vec![orientation]))
+}
+
+fn jpeg_pair(spec: Spec, jpeg: Vec<u8>) -> Spec {
+    let len = u32::try_from(jpeg.len()).unwrap_or(0);
+    spec.with(0x0201, Val::Blob(jpeg))
+        .with(0x0202, Val::Long(vec![len]))
+}
+
+/// Nikon `AFInfo2` version 0400 (Z8/Z9) with the focus at [`expect::FOCUS`].
+pub fn nikon_afinfo2_0400(endian: Endian) -> Vec<u8> {
+    let mut b = vec![0u8; 80];
+    b[..4].copy_from_slice(b"0400");
+    b[4] = 2; // hybrid
+    b[5] = 193; // single-point
+    b[7] = 1; // AF coordinates available
+    let put = |b: &mut Vec<u8>, at: usize, v: u16| {
+        let x = if endian == Endian::Little {
+            v.to_le_bytes()
+        } else {
+            v.to_be_bytes()
+        };
+        b[at..at + 2].copy_from_slice(&x);
+    };
+    let (fw, fh) = (8256u16, 5504u16);
+    put(&mut b, 62, fw);
+    put(&mut b, 64, fh);
+    put(&mut b, 66, 6192); // 0.75 × 8256
+    put(&mut b, 68, 1376); // 0.25 × 5504
+    put(&mut b, 70, 400);
+    put(&mut b, 72, 400);
+    b[74] = 1; // in focus
+    b
+}
+
+/// A Nikon type-3 maker note.
+pub fn nikon_note(pre_release: bool, nef_compression: u16, preview: Option<Vec<u8>>) -> Vec<u8> {
+    let e = Endian::Big;
+    let shooting_mode = 1 | if pre_release { 1 << 11 } else { 0 };
+    let mut s = Spec::default()
+        .with(0x0002, Val::Short(vec![0, 800]))
+        .with(0x0089, Val::Short(vec![shooting_mode]))
+        .with(0x0093, Val::Short(vec![nef_compression]))
+        .with(0x00A7, Val::Long(vec![123_456]))
+        .with(0x00B7, Val::Undef(nikon_afinfo2_0400(e)));
+    if let Some(p) = preview {
+        s = s.with(0x0011, Val::Ifd(Box::new(jpeg_pair(Spec::default(), p))));
+    }
+    self_relative_note(b"Nikon\0\x02\x11\0\0", e, false, &s)
+}
+
+/// Nikon Z 8 NEF: thumbnail in IFD0, full-size JPEG in `SubIFD0`, `PreviewIFD` in the maker note.
+pub fn nef(orientation: u16, nef_compression: u16) -> Vec<u8> {
+    let (pw, ph) = expect::PREVIEW;
+    let sub0 = jpeg_pair(
+        Spec::default().with(0x00FE, Val::Long(vec![1])),
+        jpeg(pw, ph),
+    );
+    let raw = Spec::default()
+        .with(0x00FE, Val::Long(vec![0]))
+        .with(0x0103, Val::Short(vec![34713]))
+        .with(0x0111, Val::Long(vec![8]))
+        .with(0x0117, Val::Long(vec![16]));
+    let note = nikon_note(false, nef_compression, Some(jpeg(320, 212)));
+    let i0 = jpeg_pair(
+        ifd0("NIKON CORPORATION", "NIKON Z 8", orientation),
+        jpeg(expect::THUMB.0, expect::THUMB.1),
+    )
+    .with(0x014A, Val::SubIfds(vec![sub0, raw]))
+    .with(0x8769, Val::Ifd(Box::new(exif_ifd(Some(Val::Undef(note))))))
+    .with(0x8825, Val::Ifd(Box::new(gps_ifd())));
+    tiff(Endian::Little, 42, &[i0])
+}
+
+/// A standalone Nikon JPEG (e.g. a pre-release capture frame) with EXIF, maker note and an
+/// EXIF thumbnail.
+pub fn nikon_jpeg(pre_release: bool) -> Vec<u8> {
+    let (pw, ph) = expect::PREVIEW;
+    let note = nikon_note(pre_release, 0, None);
+    let i0 = ifd0("NIKON CORPORATION", "NIKON Z 8", 1)
+        .with(0x8769, Val::Ifd(Box::new(exif_ifd(Some(Val::Undef(note))))));
+    let i1 = jpeg_pair(
+        Spec::default().with(0x0103, Val::Short(vec![6])),
+        jpeg(expect::THUMB.0, expect::THUMB.1),
+    );
+    let exif = tiff(Endian::Big, 42, &[i0, i1]);
+    with_exif(&jpeg(pw, ph), &exif)
+}
+
+/// Canon `AFInfo2` with 3 points; point 1 is in focus at [`expect::FOCUS`].
+pub fn canon_afinfo2() -> Vec<i16> {
+    let (fw, fh) = (6000i16, 4000i16);
+    let n = 3i16;
+    // x relative to centre; y positive upward.
+    let x = 1500; // 0.75 × 6000 − 3000
+    let y = 1000; // 2000 − 0.25 × 4000
+    let mut v = vec![0, 1, n, n, fw, fh, fw, fh];
+    v.extend([100, 300, 100]); // widths
+    v.extend([100, 300, 100]); // heights
+    v.extend([-1000, x, 1000]); // x
+    v.extend([0, y, 0]); // y
+    v.push(0b010); // in focus: point 1
+    v.push(0b010); // selected
+    v
+}
+
+fn canon_note() -> Spec {
+    let mut cs = vec![0i16; 30];
+    cs[5] = 1; // continuous drive
+    Spec::default()
+        .with(0x0001, Val::SShort(cs))
+        .with(0x0026, Val::SShort(canon_afinfo2()))
+        .with(0x0095, Val::Ascii("RF100-500mm F4.5-7.1 L IS USM".into()))
+}
+
+/// Canon CR2: full-size JPEG as IFD0's strip, thumbnail in IFD1.
+pub fn cr2(orientation: u16) -> Vec<u8> {
+    let (pw, ph) = expect::PREVIEW;
+    let big = jpeg(pw, ph);
+    let len = u32::try_from(big.len()).unwrap_or(0);
+    let i0 = ifd0("Canon", "Canon EOS 5D Mark IV", orientation)
+        .with(0x0103, Val::Short(vec![6]))
+        .with(0x0111, Val::Blob(big))
+        .with(0x0117, Val::Long(vec![len]))
+        .with(
+            0x8769,
+            Val::Ifd(Box::new(exif_ifd(Some(Val::InlineIfd(
+                vec![],
+                Box::new(canon_note()),
+            ))))),
+        );
+    let i1 = jpeg_pair(Spec::default(), jpeg(expect::THUMB.0, expect::THUMB.1));
+    tiff_with_header(Endian::Little, 42, b"CR\x02\0\0\0\0\0", &[i0, i1])
+}
+
+fn bmff_box(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut v = u32::try_from(body.len() + 8)
+        .unwrap_or(0)
+        .to_be_bytes()
+        .to_vec();
+    v.extend_from_slice(&kind);
+    v.extend_from_slice(body);
+    v
+}
+
+fn bmff_uuid(uuid: &[u8; 16], body: &[u8]) -> Vec<u8> {
+    let mut b = uuid.to_vec();
+    b.extend_from_slice(body);
+    bmff_box(*b"uuid", &b)
+}
+
+/// Canon CR3: CMT1–4 TIFFs and THMB in the Canon uuid box, PRVW in the preview uuid box,
+/// full-size JPEG as track 1's sample in `mdat`.
+pub fn cr3(orientation: u16) -> Vec<u8> {
+    let canon_uuid = [
+        0x85, 0xC0, 0xB6, 0x87, 0x82, 0x0F, 0x11, 0xE0, 0x81, 0x11, 0xF4, 0xCE, 0x46, 0x2B, 0x6A,
+        0x48,
+    ];
+    let prev_uuid = [
+        0xEA, 0xF4, 0x2B, 0x5E, 0x1C, 0x98, 0x4B, 0x88, 0xB9, 0xFB, 0xB7, 0xDC, 0x40, 0x6E, 0x4D,
+        0x16,
+    ];
+    let (pw, ph) = expect::PREVIEW;
+    let full = jpeg(pw, ph);
+    let prvw_jpeg = jpeg(320, 212);
+    let thmb_jpeg = jpeg(expect::THUMB.0, expect::THUMB.1);
+
+    let cmt1 = tiff(
+        Endian::Little,
+        42,
+        &[ifd0("Canon", "Canon EOS R5", orientation)],
+    );
+    let cmt2 = tiff(Endian::Little, 42, &[exif_ifd(None)]);
+    let cmt3 = tiff(Endian::Little, 42, &[canon_note()]);
+    let cmt4 = tiff(Endian::Little, 42, &[gps_ifd()]);
+    let mut thmb = vec![0u8; 16];
+    thmb.extend_from_slice(&thmb_jpeg);
+    let canon_box = bmff_uuid(
+        &canon_uuid,
+        &[
+            bmff_box(*b"CMT1", &cmt1),
+            bmff_box(*b"CMT2", &cmt2),
+            bmff_box(*b"CMT3", &cmt3),
+            bmff_box(*b"CMT4", &cmt4),
+            bmff_box(*b"THMB", &thmb),
+        ]
+        .concat(),
+    );
+    let trak = |offset: u64| {
+        let mut stsz = vec![0u8; 4];
+        stsz.extend_from_slice(&u32::try_from(full.len()).unwrap_or(0).to_be_bytes());
+        stsz.extend_from_slice(&1u32.to_be_bytes());
+        let mut co64 = vec![0u8; 4];
+        co64.extend_from_slice(&1u32.to_be_bytes());
+        co64.extend_from_slice(&offset.to_be_bytes());
+        let stbl = bmff_box(
+            *b"stbl",
+            &[bmff_box(*b"stsz", &stsz), bmff_box(*b"co64", &co64)].concat(),
+        );
+        bmff_box(*b"trak", &bmff_box(*b"mdia", &bmff_box(*b"minf", &stbl)))
+    };
+    let ftyp = bmff_box(*b"ftyp", b"crx \0\0\0\x01crx isom");
+    let mut prvw = vec![0u8; 16];
+    prvw.extend_from_slice(&prvw_jpeg);
+    let mut prev_body = vec![0u8; 8];
+    prev_body.extend_from_slice(&bmff_box(*b"PRVW", &prvw));
+    let prev = bmff_uuid(&prev_uuid, &prev_body);
+    let moov_len = bmff_box(*b"moov", &[canon_box.clone(), trak(0)].concat()).len();
+    let jpeg_at = (ftyp.len() + moov_len + prev.len() + 8) as u64;
+    let moov = bmff_box(*b"moov", &[canon_box, trak(jpeg_at)].concat());
+    [ftyp, moov, prev, bmff_box(*b"mdat", &full)].concat()
+}
+
+fn sony_note() -> Spec {
+    Spec::default()
+        .with(0x2027, Val::Short(vec![8640, 5760, 6480, 1440])) // 0.75, 0.25
+        .with(0x2037, Val::Short(vec![300, 300]))
+        .with(0xB049, Val::Short(vec![2]))
+        .with(0xB04A, Val::Short(vec![3]))
+}
+
+/// Sony ARW: preview in IFD0, thumbnail in IFD1.
+pub fn arw(orientation: u16) -> Vec<u8> {
+    let (pw, ph) = expect::PREVIEW;
+    let i0 = jpeg_pair(ifd0("SONY", "ILCE-1", orientation), jpeg(pw, ph)).with(
+        0x8769,
+        Val::Ifd(Box::new(exif_ifd(Some(Val::InlineIfd(
+            b"SONY DSC \0\0\0".to_vec(),
+            Box::new(sony_note()),
+        ))))),
+    );
+    let i1 = jpeg_pair(Spec::default(), jpeg(expect::THUMB.0, expect::THUMB.1));
+    tiff(Endian::Little, 42, &[i0, i1])
+}
+
+/// Fujifilm RAF: header plus an embedded JPEG whose EXIF has the Fujifilm maker note.
+pub fn raf(orientation: u16) -> Vec<u8> {
+    let (pw, ph) = expect::PREVIEW;
+    let fuji = Spec::default()
+        .with(0x1101, Val::Short(vec![4]))
+        .with(0x1103, Val::Long(vec![2]));
+    let note = self_relative_note(b"FUJIFILM\0\0\0\0", Endian::Little, true, &fuji);
+    let i0 = ifd0("FUJIFILM", "X-H2S", orientation)
+        .with(0x8769, Val::Ifd(Box::new(exif_ifd(Some(Val::Undef(note))))));
+    let i1 = jpeg_pair(Spec::default(), jpeg(expect::THUMB.0, expect::THUMB.1));
+    let exif = tiff(Endian::Little, 42, &[i0, i1]);
+    let embedded = with_exif(&jpeg(pw, ph), &exif);
+    let mut f = b"FUJIFILMCCD-RAW 0201FF383501".to_vec();
+    let mut name = b"X-H2S".to_vec();
+    name.resize(32, 0);
+    f.extend_from_slice(&name);
+    f.resize(84, 0);
+    let off = 160u32;
+    f.extend_from_slice(&off.to_be_bytes());
+    f.extend_from_slice(&u32::try_from(embedded.len()).unwrap_or(0).to_be_bytes());
+    f.resize(160, 0);
+    f.extend_from_slice(&embedded);
+    f
+}
+
+/// A DNG: JPEG preview as a strip in IFD0 (`NewSubFileType` 1), raw in a `SubIFD` whose strip is
+/// lossless JPEG (must not be taken as a preview).
+pub fn dng(orientation: u16) -> Vec<u8> {
+    let (pw, ph) = expect::PREVIEW;
+    let big = jpeg(pw, ph);
+    let len = u32::try_from(big.len()).unwrap_or(0);
+    let lossless = vec![
+        0xFF, 0xD8, 0xFF, 0xC3, 0, 11, 16, 0x10, 0, 0x18, 0, 1, 1, 0x11, 0, 0xFF, 0xD9,
+    ];
+    let raw = Spec::default()
+        .with(0x00FE, Val::Long(vec![0]))
+        .with(0x0103, Val::Short(vec![7]))
+        .with(0x0111, Val::Blob(lossless.clone()))
+        .with(
+            0x0117,
+            Val::Long(vec![u32::try_from(lossless.len()).unwrap_or(0)]),
+        );
+    let i0 = ifd0("Google", "Pixel 9 Pro", orientation)
+        .with(0x00FE, Val::Long(vec![1]))
+        .with(0x0103, Val::Short(vec![7]))
+        .with(0x0111, Val::Blob(big))
+        .with(0x0117, Val::Long(vec![len]))
+        .with(0x014A, Val::SubIfds(vec![raw]))
+        .with(0xC612, Val::Byte(vec![1, 6, 0, 0]))
+        .with(0x8769, Val::Ifd(Box::new(exif_ifd(None))));
+    tiff(Endian::Little, 42, &[i0])
+}
+
+/// OM System ORF: "IIRO" header; preview in the Olympus maker note's `CameraSettings` IFD.
+pub fn orf(orientation: u16) -> Vec<u8> {
+    let (pw, ph) = expect::PREVIEW;
+    let cs = jpeg_pair(
+        Spec::default().with(0x0100, Val::Long(vec![1])),
+        jpeg(pw, ph),
+    );
+    // Renumber the preview tags to the Olympus ones (0x0101 start, 0x0102 length).
+    let cs = Spec(
+        cs.0.into_iter()
+            .map(|(t, v)| {
+                (
+                    match t {
+                        0x0201 => 0x0101,
+                        0x0202 => 0x0102,
+                        t => t,
+                    },
+                    v,
+                )
+            })
+            .collect(),
+    );
+    let note = self_relative_note(
+        b"OLYMPUS\0II\x03\0",
+        Endian::Little,
+        true,
+        &Spec::default().with(0x2020, Val::Ifd(Box::new(cs))),
+    );
+    let i0 = ifd0("OM Digital Solutions", "OM-1", orientation)
+        .with(0x8769, Val::Ifd(Box::new(exif_ifd(Some(Val::Undef(note))))));
+    let i1 = jpeg_pair(Spec::default(), jpeg(expect::THUMB.0, expect::THUMB.1));
+    tiff(Endian::Little, 0x4F52, &[i0, i1])
+}
+
+/// Panasonic RW2: "IIU" header; full JPEG (with its own EXIF) in IFD0 tag 0x002E.
+pub fn rw2(orientation: u16) -> Vec<u8> {
+    let (pw, ph) = expect::PREVIEW;
+    let i0e =
+        ifd0("Panasonic", "DC-G9M2", orientation).with(0x8769, Val::Ifd(Box::new(exif_ifd(None))));
+    let exif = tiff(Endian::Little, 42, &[i0e]);
+    let embedded = with_exif(&jpeg(pw, ph), &exif);
+    let i0 = ifd0("Panasonic", "DC-G9M2", orientation).with(0x002E, Val::Undef(embedded));
+    tiff(Endian::Little, 0x55, &[i0])
+}
+
+/// Pentax PEF: preview in the "AOC" maker note.
+pub fn pef(orientation: u16) -> Vec<u8> {
+    let (pw, ph) = expect::PREVIEW;
+    let big = jpeg(pw, ph);
+    let len = u32::try_from(big.len()).unwrap_or(0);
+    let note = Spec::default()
+        .with(0x0003, Val::Long(vec![len]))
+        .with(0x0004, Val::Blob(big));
+    let i0 = ifd0(
+        "RICOH IMAGING COMPANY, LTD.",
+        "PENTAX K-3 Mark III",
+        orientation,
+    )
+    .with(
+        0x8769,
+        Val::Ifd(Box::new(exif_ifd(Some(Val::InlineIfd(
+            b"AOC\0II".to_vec(),
+            Box::new(note),
+        ))))),
+    );
+    let i1 = jpeg_pair(Spec::default(), jpeg(expect::THUMB.0, expect::THUMB.1));
+    tiff(Endian::Little, 42, &[i0, i1])
+}
+
+/// One fixture of every container, upright, as (format, file name, bytes).
+pub fn all() -> Vec<(Format, &'static str, Vec<u8>)> {
+    vec![
+        (Format::Nef, "z8.nef", nef(1, 3)),
+        (Format::Nef, "z8-he-star.nef", nef(1, 14)),
+        (Format::Cr2, "5d4.cr2", cr2(1)),
+        (Format::Cr3, "r5.cr3", cr3(1)),
+        (Format::Arw, "a1.arw", arw(1)),
+        (Format::Raf, "xh2s.raf", raf(1)),
+        (Format::Dng, "pixel.dng", dng(1)),
+        (Format::Orf, "om1.orf", orf(1)),
+        (Format::Rw2, "g9m2.rw2", rw2(1)),
+        (Format::Pef, "k3iii.pef", pef(1)),
+        (Format::Jpeg, "z8-prerelease.jpg", nikon_jpeg(true)),
+    ]
+}
+
+/// A Z8-sized NEF for benchmarks: an 8256 × 5504 full-size JPEG in `SubIFD0`.
+pub fn big_nef() -> Vec<u8> {
+    let sub0 = jpeg_pair(
+        Spec::default().with(0x00FE, Val::Long(vec![0])),
+        jpeg(8256, 5504),
+    );
+    let note = nikon_note(false, 3, Some(jpeg(640, 424)));
+    let i0 = jpeg_pair(ifd0("NIKON CORPORATION", "NIKON Z 8", 1), jpeg(160, 106))
+        .with(0x014A, Val::SubIfds(vec![sub0]))
+        .with(0x8769, Val::Ifd(Box::new(exif_ifd(Some(Val::Undef(note))))));
+    let mut f = tiff(Endian::Little, 42, &[i0]);
+    // Pad to a realistic NEF size so the mapping is as large as a real file's.
+    f.resize(f.len() + 40 * 1024 * 1024, 0);
+    f
+}

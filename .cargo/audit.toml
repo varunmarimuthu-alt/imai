@@ -9,4 +9,7 @@ ignore = [
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
+    # chrono: marked unmaintained (no vulnerability). Pulled in only by rawler, behind
+    # imai-raw's optional full-decode feature (true RAW histogram). Reviewed 2026-12-18.
+    "RUSTSEC-2026-0543",
 ]

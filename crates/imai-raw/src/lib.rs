@@ -1,19 +1,53 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Read-only access to RAW files.
+//! The read-only RAW engine.
 //!
-//! This crate only ever opens files for reading. Part 1 provides the memory-mapped reader;
-//! later parts add the embedded JPEG, EXIF and maker-note parsing on top of it.
+//! Given a path, [`RawFile::open`] memory-maps the file read-only and reads, without decoding
+//! the raw data:
+//! - the largest embedded JPEG preview and a small thumbnail;
+//! - metadata: camera, lens, exposure, capture time with sub-seconds, orientation, GPS, burst
+//!   hints, and the focus point (Nikon, Canon, Sony) in the upright preview's coordinates.
 //!
-//! `unsafe` is denied in this crate except inside the [`mmap`] module, where every block
+//! Supported containers: NEF (including HE/HE*), CR2, CR3, ARW, RAF, DNG, ORF, RW2, PEF and
+//! standalone camera JPEGs. Every offset read from a file is bounds-checked; malformed files
+//! give errors, never panics.
+//!
+//! [`RawFile::decode_preview`] decodes the preview with zune-jpeg, applies the orientation and
+//! fits it to a requested size. With the `full-decode` feature, `full::raw_histogram`
+//! decodes the sensor data with rawler for a true RAW histogram.
+//!
+//! Unsafe code is denied in this crate except inside the [`mmap`] module, where every block
 //! carries a `SAFETY:` comment.
 
 #![deny(unsafe_code)]
+// Parsers name offsets, widths and heights with single letters, as the format specs do.
+#![allow(clippy::many_single_char_names)]
 
+pub mod bmff;
+pub mod bytes;
+pub mod decode;
+pub mod exif;
+#[cfg(any(test, feature = "fixtures"))]
+pub mod fixtures;
+#[cfg(feature = "full-decode")]
+pub mod full;
+pub mod inspect;
+pub mod jpeg;
+pub mod makernote;
 pub mod mmap;
+pub mod model;
+pub mod raf;
+pub mod tiff;
 
+use std::path::{Path, PathBuf};
+
+pub use decode::RgbImage;
+pub use inspect::{Inspection, inspect};
 pub use mmap::MappedFile;
+pub use model::{
+    BurstHints, CaptureTime, EmbeddedJpeg, FocusArea, Format, Gps, Metadata, Orientation,
+};
 
 /// Errors from reading RAW files.
 #[derive(Debug, thiserror::Error)]
@@ -22,9 +56,113 @@ pub enum RawError {
     #[error("cannot read {path}: {source}")]
     Io {
         /// The file that failed.
-        path: std::path::PathBuf,
+        path: PathBuf,
         /// The underlying error.
         #[source]
         source: std::io::Error,
     },
+    /// The bytes are not a format Imai reads.
+    #[error("not a supported RAW or JPEG file")]
+    NotRecognised,
+    /// The file has no displayable embedded JPEG.
+    #[error("no embedded preview found")]
+    NoPreview,
+    /// Decoding an image failed.
+    #[error("cannot decode image: {0}")]
+    Decode(String),
+    /// The operation is not supported for this file (e.g. full decode of Nikon HE*).
+    #[error("not supported: {0}")]
+    Unsupported(String),
+}
+
+/// An open, memory-mapped file and what was read from it.
+#[derive(Debug)]
+pub struct RawFile {
+    map: MappedFile,
+    inspection: Inspection,
+}
+
+impl RawFile {
+    /// Opens `path` read-only and inspects it.
+    ///
+    /// # Errors
+    /// [`RawError::Io`] if it cannot be read, [`RawError::NotRecognised`] if it is not a
+    /// supported format.
+    pub fn open(path: &Path) -> Result<Self, RawError> {
+        let map = MappedFile::open(path)?;
+        let inspection = inspect(map.bytes())?;
+        Ok(Self { map, inspection })
+    }
+
+    /// The path it was opened from.
+    pub fn path(&self) -> &Path {
+        self.map.path()
+    }
+
+    /// Everything read from the file.
+    pub fn inspection(&self) -> &Inspection {
+        &self.inspection
+    }
+
+    /// The metadata.
+    pub fn metadata(&self) -> &Metadata {
+        &self.inspection.metadata
+    }
+
+    /// The container format.
+    pub fn format(&self) -> Format {
+        self.inspection.format
+    }
+
+    /// The largest embedded JPEG's bytes.
+    pub fn preview_jpeg(&self) -> Option<&[u8]> {
+        self.inspection
+            .preview
+            .as_ref()
+            .and_then(|p| self.map.bytes().get(p.range.clone()))
+    }
+
+    /// The small embedded JPEG's bytes, if the file has one.
+    pub fn thumbnail_jpeg(&self) -> Option<&[u8]> {
+        self.inspection
+            .thumbnail
+            .as_ref()
+            .and_then(|p| self.map.bytes().get(p.range.clone()))
+    }
+
+    /// Decodes the preview, upright, fitted inside `fit` (width, height) if given.
+    ///
+    /// # Errors
+    /// [`RawError::NoPreview`] or [`RawError::Decode`].
+    pub fn decode_preview(&self, fit: Option<(u32, u32)>) -> Result<RgbImage, RawError> {
+        let jpeg = self.preview_jpeg().ok_or(RawError::NoPreview)?;
+        decode::decode_jpeg(jpeg, self.inspection.metadata.orientation, fit)
+    }
+
+    /// Decodes a thumbnail fitted inside `fit`: the small embedded JPEG when it is big
+    /// enough, otherwise the preview scaled down.
+    ///
+    /// # Errors
+    /// [`RawError::NoPreview`] or [`RawError::Decode`].
+    pub fn decode_thumbnail(&self, fit: (u32, u32)) -> Result<RgbImage, RawError> {
+        let o = self.inspection.metadata.orientation;
+        if let (Some(t), Some(bytes)) = (&self.inspection.thumbnail, self.thumbnail_jpeg()) {
+            let (w, h) = t.upright_size(o);
+            if (w >= fit.0 || h >= fit.1)
+                && let Ok(img) = decode::decode_jpeg(bytes, o, Some(fit))
+            {
+                return Ok(img);
+            }
+        }
+        self.decode_preview(Some(fit))
+    }
+
+    /// True RAW histogram (feature `full-decode`). Slow: run on a worker thread.
+    ///
+    /// # Errors
+    /// [`RawError::Unsupported`] or [`RawError::Decode`].
+    #[cfg(feature = "full-decode")]
+    pub fn raw_histogram(&self) -> Result<full::RawHistogram, RawError> {
+        full::raw_histogram(self.path(), &self.inspection)
+    }
 }
