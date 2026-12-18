@@ -3,7 +3,9 @@
 # cargo-deny configuration. Run: cargo deny check
 
 [graph]
-all-features = false
+# All features, so a plain `cargo deny check` (as CLAUDE.md runs it) also covers optional
+# dependencies such as rawler (full-decode), not only CI's --all-features run.
+all-features = true
 
 [advisories]
 # Every RustSec advisory fails the check unless it is listed here with a reason and a date.
