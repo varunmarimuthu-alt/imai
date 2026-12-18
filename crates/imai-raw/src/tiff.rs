@@ -142,8 +142,20 @@ impl<'a> Tiff<'a> {
             let count = d.u32(e + 4)?;
             let raw = d.u32(e + 8)?;
             let Some(size) = type_size(typ) else { continue };
-            let total = size.checked_mul(usize::try_from(count).ok()?)?;
-            let value_at = if total <= 4 { e + 8 } else { self.abs(raw)? };
+            // A single entry whose size or offset does not fit (possible on 32-bit targets)
+            // is skipped; it must not cost the rest of the IFD.
+            let Some(total) = usize::try_from(count)
+                .ok()
+                .and_then(|c| size.checked_mul(c))
+            else {
+                continue;
+            };
+            let value_at = if total <= 4 {
+                e + 8
+            } else {
+                let Some(at) = self.abs(raw) else { continue };
+                at
+            };
             entries.push(Entry {
                 tag,
                 typ,
