@@ -83,10 +83,76 @@ fn toolbar_icon_buttons_have_accessible_names() {
         "Compare (C)",
         "Survey (V)",
         "Identify species",
-        "Settings",
+        "Preferences (Ctrl+,)",
         "Shortcuts (F1)",
     ] {
         let by = egui_kittest::kittest::by().role(Role::Button).label(name);
         assert!(h.query(by).is_some(), "no button named {name:?}");
     }
+}
+
+#[test]
+fn menu_bar_has_file_options_preferences_about() {
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    for menu in ["File", "Options", "Preferences", "About"] {
+        h.get_by_role_and_label(Role::Button, menu);
+    }
+    h.get_by_role_and_label(Role::Button, "File").click();
+    h.run();
+    // Its name includes the shortcut; the menu entry is drawn after the empty-state button.
+    let by = egui_kittest::kittest::by()
+        .role(Role::Button)
+        .label_contains("Open folder");
+    h.query_all(by).last().expect("menu entry").click();
+    h.run();
+    h.get_by_label("Opening folders arrives in Part 2.");
+}
+
+#[test]
+fn preferences_open_from_the_keyboard_and_change_the_theme() {
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.run();
+    h.get_by_label("Appearance");
+    h.get_by_role_and_label(Role::Button, "Light").click();
+    h.run();
+    h.run();
+    assert_eq!(
+        h.ctx.options(|o| o.theme_preference),
+        egui::ThemePreference::Light
+    );
+}
+
+#[test]
+fn about_shows_version_and_licence() {
+    let mut h = harness(egui::Theme::Light);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "About").click();
+    h.run();
+    h.get_by_label("About Imai").click();
+    h.run();
+    h.get_by_label(concat!("Version ", env!("CARGO_PKG_VERSION")));
+    h.get_by_label("Inter typeface");
+}
+
+#[test]
+fn options_menu_hides_the_status_bar() {
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    assert!(h.query_by_label("No folder open").is_some());
+    h.get_by_role_and_label(Role::Button, "Options").click();
+    h.run();
+    h.get_by_label("Status bar").click();
+    h.run();
+    assert!(h.query_by_label("No folder open").is_none());
+}
+
+#[test]
+fn shortcuts_are_spelled_out() {
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    h.get_by_label("Ctrl+,");
+    assert!(h.query_by_label("Ctrl+Comma").is_none());
 }

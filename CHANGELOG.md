@@ -11,6 +11,10 @@ Imai 2, a rewrite in Rust for Windows and Linux, begins. Imai 1.x stays the vers
 - A new Imai window with its own look: Inter type, graphite dark and light themes that follow
   your system, one muted-blue accent, and the Imai 2 logo and icons. Animations stay off when
   your system asks for reduced motion.
+- A menu bar across the top: **File** (Open folder, Import card, Quit), **Options** (Shortcuts
+  panel, toolbar, status bar, full screen), **Preferences** (theme and motion, plus a Preferences
+  window with Ctrl+,) and **About** (version, licence and credits). Shortcuts are shown spelled
+  out, such as Ctrl+O, or Cmd+O on a Mac.
 - An empty start screen ("Open a folder or card", Ctrl+O) and a Shortcuts panel (F1). Opening
   folders arrives in the next part.
 - The safety core: every file Imai will write goes through one guarded writer that refuses to

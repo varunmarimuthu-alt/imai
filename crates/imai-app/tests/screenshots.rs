@@ -14,7 +14,9 @@
 
 use std::path::PathBuf;
 
+use egui::accesskit::Role;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
 use imai_app::{AppOptions, ImaiApp};
 
 fn out_dir() -> PathBuf {
@@ -50,9 +52,28 @@ fn screenshots_of_both_themes() {
         for _ in 0..4 {
             h.run();
         }
-        let image = h.render().expect("render with wgpu");
-        let path = dir.join(format!("{name}.png"));
-        image.save(&path).unwrap();
-        println!("saved {}", path.display());
+        let save = |h: &mut Harness<'_, ImaiApp>, file: String| {
+            let image = h.render().expect("render with wgpu");
+            let path = dir.join(file);
+            image.save(&path).unwrap();
+            println!("saved {}", path.display());
+        };
+        save(&mut h, format!("{name}.png"));
+
+        // The File menu open.
+        h.get_by_role_and_label(Role::Button, "File").click();
+        for _ in 0..3 {
+            h.run();
+        }
+        save(&mut h, format!("{name}-file-menu.png"));
+        h.key_press(egui::Key::Escape);
+        h.run();
+
+        // Preferences and About.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+        for _ in 0..3 {
+            h.run();
+        }
+        save(&mut h, format!("{name}-preferences.png"));
     }
 }
