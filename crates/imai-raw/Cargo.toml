@@ -1,0 +1,22 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "imai-raw"
+description = "Read-only access to RAW files: memory mapping, and later the embedded JPEG and metadata"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+memmap2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

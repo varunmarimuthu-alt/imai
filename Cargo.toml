@@ -1,0 +1,70 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[workspace]
+resolver = "3"
+members = [
+    "crates/imai-raw",
+    "crates/imai-cull",
+    "crates/imai-vision",
+    "crates/imai-id",
+    "crates/imai-app",
+    "crates/imai-cli",
+]
+
+[workspace.package]
+version = "2.0.0-alpha.0"
+edition = "2024"
+# MSRV: the oldest Rust that builds Imai 2. Set by egui/eframe 0.38. Development and CI use the
+# toolchain pinned in rust-toolchain.toml.
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/varunmarimuthu-alt/imai"
+authors = ["Varun Marimuthu"]
+publish = false
+
+[workspace.dependencies]
+imai-raw = { path = "crates/imai-raw" }
+imai-cull = { path = "crates/imai-cull" }
+imai-vision = { path = "crates/imai-vision" }
+imai-id = { path = "crates/imai-id" }
+
+anyhow = "1.0.100"
+thiserror = "2.0.17"
+tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.20", default-features = false, features = ["fmt", "env-filter", "ansi"] }
+tracing-appender = "0.2.3"
+memmap2 = "0.9.8"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+tempfile = "3.23.0"
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "wayland", "x11"] }
+egui = "0.38.1"
+egui_extras = { version = "0.38.1", default-features = false, features = ["svg"] }
+egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe"] }
+image = { version = "0.25.8", default-features = false, features = ["png"] }
+
+[workspace.lints.rust]
+# Library crates also carry #![forbid(unsafe_code)]; imai-raw allows it in its mmap module only.
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Pedantic lints we do not follow, with the reason.
+module_name_repetitions = "allow"  # imai_cull::CullError reads better than imai_cull::Error in logs
+must_use_candidate = "allow"       # noisy on small getters
+# Standing rules (CLAUDE.md): no unwrap/expect outside tests, every unsafe block documented.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+undocumented_unsafe_blocks = "deny"
+dbg_macro = "deny"
+print_stdout = "warn"
+todo = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
