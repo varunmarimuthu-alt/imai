@@ -4,6 +4,21 @@
 
 All notable changes. Versions follow `major.minor.patch`.
 
+## Unreleased — 2.0.0-alpha.2 RAW engine
+
+- Imai 2 reads every common RAW format without decoding it: NEF (including HE and HE*), NRW,
+  CR2, CR3, CRW, ARW/SR2/SRF, RAF, DNG (including GoPro GPR), ORF, RW2, RWL, PEF, SRW, IIQ,
+  MOS, MEF, 3FR/FFF, ERF, KDC/DCR, MRW and X3F, plus camera JPEGs. Anything else that the
+  built-in RAW decoder knows is recognised too.
+- It finds the largest embedded preview and a small thumbnail in a few microseconds, and
+  shows a 320-pixel thumbnail of a 45-megapixel Nikon file in under a millisecond.
+- It reads the camera, lens, exposure, capture time to a fraction of a second, GPS and burst
+  details, and where the camera focused (Nikon, Canon, Sony), placed correctly on rotated
+  photos. Nikon pre-release capture frames are flagged, in JPEGs too.
+- Files with no usable preview inside get one developed from the raw data.
+- Works on Windows, macOS and Linux.
+- `imai-cli inspect <file>` prints everything Imai reads from a file as JSON.
+
 ## Unreleased — 2.0.0-alpha.1 Foundation
 
 Imai 2, a rewrite in Rust for Windows and Linux, begins. Imai 1.x stays the version to use.

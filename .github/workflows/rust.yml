@@ -101,7 +101,8 @@ jobs:
         run: cargo run --locked -p imai-raw --example gen_fixtures --features fixtures -- crates/imai-raw/fuzz/corpus/${{ matrix.target }}
       - name: Fuzz for 60 seconds
         working-directory: crates/imai-raw/fuzz
-        run: cargo +nightly fuzz run -O ${{ matrix.target }} corpus/${{ matrix.target }} -- -max_total_time=60 -rss_limit_mb=2048
+        # The prebuilt cargo-fuzz defaults to musl, which AddressSanitizer cannot use.
+        run: cargo +nightly fuzz run -O --target x86_64-unknown-linux-gnu ${{ matrix.target }} corpus/${{ matrix.target }} -- -max_total_time=60 -rss_limit_mb=2048
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

@@ -44,7 +44,10 @@ here before it ships:
 
 | What | From | Sent | Checked by | Opt-in |
 | --- | --- | --- | --- | --- |
-| (none yet) | | | | |
+| (none in the app) | | | | |
+
+Continuous integration (not the app) downloads public-domain sample files from raw.pixls.us in
+the manual `raw-samples` workflow, each checked against its published SHA-256.
 
 ## Unsafe code
 

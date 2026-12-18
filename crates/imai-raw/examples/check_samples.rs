@@ -220,6 +220,19 @@ fn main() -> std::io::Result<()> {
     for (fmt, (n, bad, focus)) in &by_format {
         let _ = writeln!(md, "| {fmt} | {n} | {bad} | {focus} |");
     }
+    let mut cameras: Vec<String> = rows
+        .iter()
+        .filter(|r| r.problems.is_empty())
+        .map(|r| format!("{} ({})", r.camera, r.format))
+        .collect();
+    cameras.sort();
+    cameras.dedup();
+    let _ = writeln!(
+        md,
+        "\n**Cameras verified ({}):** {}",
+        cameras.len(),
+        cameras.join(", ")
+    );
     if !failed.is_empty() {
         let _ = writeln!(
             md,
