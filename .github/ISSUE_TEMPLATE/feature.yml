@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Feature
+description: Suggest something Imai could do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes: { label: What are you trying to do, description: "The culling situation, in your words." }
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes: { label: What would help }
+    validations: { required: true }
+  - type: textarea
+    id: alternatives
+    attributes: { label: What you do today instead }
+  - type: checkboxes
+    id: network
+    attributes:
+      label: Network
+      options:
+        - label: This would need an internet connection (Imai keeps every network use opt-in)

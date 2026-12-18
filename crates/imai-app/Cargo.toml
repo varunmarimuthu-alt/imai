@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "imai-app"
+description = "The Imai desktop app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lib]
+name = "imai_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "imai"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+
+[build-dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.23"
+
+[dev-dependencies]
+egui_kittest.workspace = true
+image.workspace = true
+
+[lints]
+workspace = true

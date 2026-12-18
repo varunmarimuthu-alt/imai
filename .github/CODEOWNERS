@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The owner reviews everything; data-safety code is listed separately so it stands out.
+*                                   @varunmarimuthu-alt
+/crates/imai-cull/                  @varunmarimuthu-alt
+/crates/imai-raw/src/mmap.rs        @varunmarimuthu-alt
+/CLAUDE.md                          @varunmarimuthu-alt
+/SECURITY.md                        @varunmarimuthu-alt
+/.github/                           @varunmarimuthu-alt

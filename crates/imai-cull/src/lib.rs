@@ -1,0 +1,15 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Culling decisions, and the guarded writer.
+//!
+//! Every file Imai writes goes through [`GuardedWriter`]. It is built from an input root (the
+//! folder or card being culled, only ever read) and an output root, and it refuses any write
+//! that would land in the input, outside the output, or on top of an existing file. Writes go
+//! to a temporary name, are flushed to disk, then renamed into place.
+
+#![forbid(unsafe_code)]
+
+pub mod writer;
+
+pub use writer::{CullError, GuardedWriter};

@@ -1,0 +1,350 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The standing data-safety test: after every writer operation, successful or refused, the
+//! input folder is byte-identical (same files, same bytes, same sizes and modification times).
+
+// Test helpers may unwrap; CLAUDE.md bans it outside tests only.
+#![allow(clippy::unwrap_used, clippy::cast_possible_truncation)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use imai_cull::{CullError, GuardedWriter};
+
+#[derive(Debug, PartialEq, Eq)]
+struct Entry {
+    bytes: Option<Vec<u8>>, // None for folders
+    modified: SystemTime,
+}
+
+/// Every file and folder under `root`, with contents and modification time.
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, Entry> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Entry>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let e = e.unwrap();
+            let p = e.path();
+            let meta = fs::symlink_metadata(&p).unwrap();
+            let rel = p.strip_prefix(root).unwrap().to_path_buf();
+            if meta.is_dir() {
+                out.insert(
+                    rel,
+                    Entry {
+                        bytes: None,
+                        modified: meta.modified().unwrap(),
+                    },
+                );
+                walk(root, &p, out);
+            } else {
+                out.insert(
+                    rel,
+                    Entry {
+                        bytes: Some(fs::read(&p).unwrap()),
+                        modified: meta.modified().unwrap(),
+                    },
+                );
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    let meta = fs::metadata(root).unwrap();
+    out.insert(
+        PathBuf::new(),
+        Entry {
+            bytes: None,
+            modified: meta.modified().unwrap(),
+        },
+    );
+    walk(root, root, &mut out);
+    out
+}
+
+/// A fake card: DCIM folder with RAW-like files of different sizes.
+fn make_card(root: &Path) {
+    let dcim = root.join("DCIM").join("100NZ8__");
+    fs::create_dir_all(&dcim).unwrap();
+    for i in 0..5u8 {
+        let body: Vec<u8> = (0..(1000 + usize::from(i) * 777))
+            .map(|n| (n % 251) as u8 ^ i)
+            .collect();
+        fs::write(dcim.join(format!("DSC_000{i}.NEF")), body).unwrap();
+    }
+    fs::write(dcim.join("DSC_0000.JPG"), b"\xFF\xD8\xFF fake jpeg").unwrap();
+    fs::write(root.join("empty.bin"), b"").unwrap();
+}
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    input: PathBuf,
+    output: PathBuf,
+}
+
+fn fixture() -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("card");
+    let output = tmp.path().join("culled");
+    make_card(&input);
+    Fixture {
+        _tmp: tmp,
+        input,
+        output,
+    }
+}
+
+#[test]
+fn copies_leave_the_input_byte_identical() {
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+
+    let src = f.input.join("DCIM/100NZ8__/DSC_0003.NEF");
+    let out = w.copy_file(&src, Path::new("Picks/DSC_0003.NEF")).unwrap();
+    assert_eq!(fs::read(&out).unwrap(), fs::read(&src).unwrap());
+    w.copy_file(&f.input.join("empty.bin"), Path::new("empty.bin"))
+        .unwrap();
+    w.write_bytes(Path::new("Picks/DSC_0003.xmp"), b"<x:xmpmeta/>")
+        .unwrap();
+
+    assert_eq!(snapshot(&f.input), before);
+}
+
+#[test]
+fn never_overwrites_and_leaves_no_temp_files() {
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    let src = f.input.join("DCIM/100NZ8__/DSC_0001.NEF");
+    w.copy_file(&src, Path::new("Picks/a.NEF")).unwrap();
+    let err = w
+        .write_bytes(Path::new("Picks/a.NEF"), b"other")
+        .unwrap_err();
+    assert!(matches!(err, CullError::Exists(_)), "{err}");
+    assert_eq!(
+        fs::read(f.output.join("Picks/a.NEF")).unwrap(),
+        fs::read(&src).unwrap()
+    );
+
+    let names: Vec<_> = fs::read_dir(f.output.join("Picks"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["a.NEF".to_string()], "no temporary files left");
+    assert_eq!(snapshot(&f.input), before);
+}
+
+#[test]
+fn refuses_output_inside_input_and_input_inside_output() {
+    let f = fixture();
+    let before = snapshot(&f.input);
+    for out in [
+        f.input.clone(),
+        f.input.join("Picks"),
+        f.input.join("DCIM/new/deeper"),
+    ] {
+        let err = GuardedWriter::new(&f.input, &out).unwrap_err();
+        assert!(matches!(err, CullError::Overlap { .. }), "{err}");
+    }
+    let parent = f.input.parent().unwrap();
+    assert!(matches!(
+        GuardedWriter::new(&f.input, parent),
+        Err(CullError::Overlap { .. })
+    ));
+    assert_eq!(
+        snapshot(&f.input),
+        before,
+        "refused writers created nothing in the input"
+    );
+}
+
+#[test]
+fn refuses_escaping_destinations() {
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    // `sub/C:evil.NEF`: on Windows, joining this component replaced the whole output path with
+    // a drive-relative one, so the write landed in drive C's current folder.
+    for bad in [
+        "../card/evil.NEF",
+        "Picks/../../card/evil.NEF",
+        "",
+        ".",
+        "Picks/C:evil.NEF",
+        "Picks/evil.NEF:stream",
+        "Picks/NUL",
+        "Picks/evil.NEF.",
+    ] {
+        let err = w.write_bytes(Path::new(bad), b"x").unwrap_err();
+        assert!(
+            matches!(err, CullError::BadDestination(_)),
+            "{bad:?}: {err}"
+        );
+    }
+    assert!(!f.output.join("Picks").exists(), "nothing was created");
+    let abs = f.input.join("evil.NEF");
+    assert!(matches!(
+        w.write_bytes(&abs, b"x"),
+        Err(CullError::BadDestination(_))
+    ));
+    assert_eq!(snapshot(&f.input), before);
+}
+
+#[test]
+fn failed_copy_of_missing_source_writes_nothing() {
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    let err = w
+        .copy_file(&f.input.join("missing.NEF"), Path::new("Picks/m.NEF"))
+        .unwrap_err();
+    assert!(matches!(err, CullError::Io { .. }), "{err}");
+    assert!(!f.output.join("Picks").exists());
+    assert_eq!(snapshot(&f.input), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_symlinks_that_point_into_the_input() {
+    let f = fixture();
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    std::os::unix::fs::symlink(&f.input, f.output.join("sneaky")).unwrap();
+    let before = snapshot(&f.input);
+    let err = w
+        .write_bytes(Path::new("sneaky/evil.NEF"), b"x")
+        .unwrap_err();
+    assert!(matches!(err, CullError::Escapes(_)), "{err}");
+    let err = w
+        .write_bytes(Path::new("sneaky/DCIM/new/evil.NEF"), b"x")
+        .unwrap_err();
+    assert!(matches!(err, CullError::Escapes(_)), "{err}");
+    assert_eq!(snapshot(&f.input), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn never_writes_through_a_symlink_at_the_destination_name() {
+    let f = fixture();
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    let picks = f.output.join("Picks");
+    fs::create_dir(&picks).unwrap();
+    // One link to an input file, one dangling link to a name inside the input.
+    std::os::unix::fs::symlink(
+        f.input.join("DCIM/100NZ8__/DSC_0002.NEF"),
+        picks.join("a.NEF"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(f.input.join("DCIM/new.NEF"), picks.join("b.NEF")).unwrap();
+    let before = snapshot(&f.input);
+    for dest in ["Picks/a.NEF", "Picks/b.NEF"] {
+        let err = w.write_bytes(Path::new(dest), b"evil").unwrap_err();
+        assert!(matches!(err, CullError::Exists(_)), "{dest}: {err}");
+        let err = w
+            .copy_file(&f.input.join("empty.bin"), Path::new(dest))
+            .unwrap_err();
+        assert!(matches!(err, CullError::Exists(_)), "{dest}: {err}");
+    }
+    assert!(
+        fs::symlink_metadata(picks.join("b.NEF"))
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(snapshot(&f.input), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_output_that_is_a_symlink_to_the_input() {
+    let f = fixture();
+    let link = f.input.parent().unwrap().join("link-to-card");
+    std::os::unix::fs::symlink(&f.input, &link).unwrap();
+    let before = snapshot(&f.input);
+    assert!(matches!(
+        GuardedWriter::new(&f.input, &link),
+        Err(CullError::Overlap { .. })
+    ));
+    assert!(matches!(
+        GuardedWriter::new(&f.input, &link.join("Picks")),
+        Err(CullError::Overlap { .. })
+    ));
+    assert_eq!(snapshot(&f.input), before);
+}
+
+/// On a case-insensitive file system (Windows, and FAT/exFAT cards anywhere) `CARD` is the
+/// input folder `card`, and must be refused. On a case-sensitive one it is a different folder.
+#[test]
+fn refuses_a_case_variant_of_the_input_where_names_ignore_case() {
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let variant = f.input.parent().unwrap().join("CARD");
+    let ignores_case = variant.exists();
+    for out in [
+        variant.clone(),
+        variant.join("Picks"),
+        variant.join("dcim").join("new"),
+    ] {
+        let result = GuardedWriter::new(&f.input, &out);
+        if ignores_case {
+            assert!(
+                matches!(result, Err(CullError::Overlap { .. })),
+                "{}: {result:?}",
+                out.display()
+            );
+        } else {
+            assert!(result.is_ok(), "{}: {result:?}", out.display());
+        }
+    }
+    assert_eq!(snapshot(&f.input), before);
+}
+
+/// The same folder reached through a second path (a bind mount here; a case-variant name on
+/// FAT/exFAT cards behaves the same) must count as the input. Needs root, so it is ignored by
+/// default; run with `sudo -E cargo test -p imai-cull --test input_untouched -- --ignored`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs root to bind-mount"]
+fn refuses_output_through_a_bind_mount_of_the_input() {
+    use std::process::Command;
+    struct Unmount(PathBuf);
+    impl Drop for Unmount {
+        fn drop(&mut self) {
+            let _ = Command::new("umount").arg(&self.0).status();
+        }
+    }
+    let f = fixture();
+    let view = f.input.parent().unwrap().join("view");
+    fs::create_dir(&view).unwrap();
+    let ok = Command::new("mount")
+        .arg("--bind")
+        .arg(&f.input)
+        .arg(&view)
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(ok, "bind mount failed (not root?)");
+    let _guard = Unmount(view.clone());
+
+    let before = snapshot(&f.input);
+    for out in [view.clone(), view.join("Picks"), view.join("DCIM/new")] {
+        let err = GuardedWriter::new(&f.input, &out).unwrap_err();
+        assert!(matches!(err, CullError::Overlap { .. }), "{err}");
+    }
+    // A bind mount of the input inside a good output folder.
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    let inner = f.output.join("mnt");
+    fs::create_dir(&inner).unwrap();
+    assert!(
+        Command::new("mount")
+            .arg("--bind")
+            .arg(&f.input)
+            .arg(&inner)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let _guard2 = Unmount(inner.clone());
+    for dest in ["mnt/evil.NEF", "mnt/DCIM/evil.NEF", "mnt/DCIM/new/evil.NEF"] {
+        let err = w.write_bytes(Path::new(dest), b"x").unwrap_err();
+        assert!(matches!(err, CullError::Escapes(_)), "{dest}: {err}");
+    }
+    assert_eq!(snapshot(&f.input), before);
+}

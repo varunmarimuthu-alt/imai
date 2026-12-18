@@ -6,7 +6,7 @@ name: Build bird-ID model pack
 on:
   push:
     branches: ["release/1.6.0-places"]
-    paths: ["tools/build_model_pack.py", ".github/workflows/models.yml", "imai/birdid/**"]
+    paths: ["tools/build_model_pack.py", ".github/workflows/models.yml", "legacy/imai/birdid/**"]
   workflow_dispatch:
     inputs:
       tag:

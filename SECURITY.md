@@ -1,5 +1,9 @@
-<!-- Imai (c) 2026 Varun Marimuthu. SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Varun Marimuthu -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Security and data safety
+
+This file covers Imai 2 (Rust, in progress). Imai 1.x is described in
+[legacy/SECURITY.md](legacy/SECURITY.md).
 
 ## Reporting a problem
 
@@ -8,53 +12,49 @@ than a public issue. Include the Imai version, your operating system and the ste
 
 ## What Imai reads
 
-- The folder or card you open (RAW files and their `.xmp` sidecars). JPEGs are ignored.
-- Its own session file and settings.
+- The folder or card you open, read-only: `imai_raw::MappedFile` maps files read-only, and
+  `GuardedWriter::copy_file` opens the file it copies read-only. Nothing opens them for writing.
 
 ## What Imai writes, and where
 
-Imai writes **only** to the places below. Nothing is ever written into the folder you are culling.
+Nothing is ever written into the folder or card you are culling.
 
 | What | Where | Code |
-|---|---|---|
-| Copies of picked / rejected RAWs and sidecars | `<output>/Picks`, `<output>/Rejects` | `session.CopyWorker` |
-| Ratings and labels | `.xmp` next to those copies | `xmp.write` via `CopyWorker` |
-| Progress | `<output>/.imai-session.json` | `Session.save` |
-| Settings | Qt `QSettings` (registry on Windows, `~/Library/Preferences` on macOS, `~/.config` on Linux) | `MainWindow` |
-| Card cache (by default only for removable cards; can be set to Always or Off) | the cache folder in Settings; deleted when the folder is closed | `background.CardCache` |
-| Card import | the working and backup folders you choose in Import | `importer.ImportWorker` |
+| --- | --- | --- |
+| Copies and sidecars (from a later part) | the output folder you choose | `imai_cull::GuardedWriter` |
+| Logs (rolling daily, last 14 kept) | `%LOCALAPPDATA%\Imai\logs` (Windows), `$XDG_STATE_HOME/imai/logs` or `~/.local/state/imai/logs` (Linux) | `imai_app::logging` |
 
-Safeguards:
+`GuardedWriter` safeguards, all covered by `crates/imai-cull/tests/input_untouched.rs`:
 
-- `CopyWorker._guard` refuses any write outside the output folder or inside the input folder,
-  and `Session` refuses an output folder inside the input folder. Both are covered by tests.
-- Files are written to a temporary name and renamed into place, so a crash never leaves a
-  half-written copy with the real name.
-- The only deletion of photos Imai does is of **its own copy** in the output folder, when you
-  change or undo a decision. The card cache is deleted only if it lies inside the configured
-  cache folder.
-- CI checks, after a full simulated culling session, that every file in the input folder still
-  has the same size, time stamp and hash.
+- the output folder may not be, contain, or sit inside the input folder (checked after
+  resolving symlinks, and by folder identity, so a case variant of the path on a FAT/exFAT card
+  or a bind mount is caught);
+- destinations must be relative paths of plain, portable names (no `..`, roots, drive
+  prefixes, `:` streams, Windows device names or characters Windows and FAT refuse), and every
+  folder on the way is re-checked after symlinks are resolved;
+- files are written to a temporary name, flushed with `fsync`, then given their final name with
+  a hard link, which fails if the name exists (check-then-rename only on file systems without
+  hard links); an existing file is never overwritten, and a failed write leaves nothing behind;
+- after every operation, successful or refused, the input tree is byte-identical.
 
 ## Network
 
-The culling app makes **no network connections**. The only link is the project's web address in
-*About*, opened by your browser if you click it.
+Imai 2 makes **no network connections**. Each future network feature is opt-in and is listed
+here before it ships:
 
-Bird identification (being built from 1.5.0) needs one download, once: the model pack.
+| What | From | Sent | Checked by | Opt-in |
+| --- | --- | --- | --- | --- |
+| (none yet) | | | | |
 
-| What | From | Checked by |
-|---|---|---|
-| Model pack (about 0.4 GB) | this project's GitHub release `models-v2`, HTTPS only | SHA-256 of every file against the pack's manifest; a file that fails is deleted |
-| Birds recorded near a place (optional, off by default) | `api.gbif.org` only, HTTPS; sends a rounded position (0.1°, about 10 km) and nothing else | cached for 6 months in `lists-cache` inside the model folder; offline, the country list in the pack is used |
+## Unsafe code
 
-The pack goes into Imai's own model folder (`%LOCALAPPDATA%\Imai\models`, `~/Library/Caches/Imai/models`
-or `~/.cache/imai/models`). File names in the manifest may not contain folders or `..`, so a pack can
-never write outside that folder. After the download, identification runs offline; photos never leave
-the computer. So far only the accuracy-test tool uses these downloads; the app itself downloads nothing
-yet. The optional online second opinion (1.8.0) will be listed here before it ships.
+The only `unsafe` code is in `crates/imai-raw/src/mmap.rs` (memory-mapping a file read-only).
+The residual risk: if another program changes a file in place while it is mapped, Imai sees the
+bytes change (undefined behaviour in Rust terms), and if the file is truncated or the card is
+removed, Imai crashes. The file cannot be corrupted through the mapping. See docs/audits/part-1.md.
 
 ## Dependencies
 
-PySide6 (LGPL), rawpy/LibRaw (MIT / LGPL), numpy (BSD). Builds are made by GitHub Actions from
-the tagged source; the installers are not code-signed yet.
+Checked on every pull request by `cargo deny` (licences compatible with GPL-3.0-or-later,
+advisories, sources) and `cargo audit`, and weekly by a scheduled audit that opens an issue on
+findings. Dependabot proposes updates for Cargo and GitHub Actions.

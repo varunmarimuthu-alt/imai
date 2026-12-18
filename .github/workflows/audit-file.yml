@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Audit file
+
+# A part-N pull request must carry its self-audit, docs/audits/part-N.md.
+# The part comes from the branch name (rs/part-N-topic) or a part-N label.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  audit-file:
+    name: audit
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check docs/audits/part-N.md
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+        run: |
+          set -eu
+          parts=""
+          if [[ "$HEAD_REF" =~ ^rs/part-([0-9]+)- ]]; then parts="${BASH_REMATCH[1]}"; fi
+          for l in $LABELS; do
+            if [[ "$l" =~ ^part-([0-9]+)$ ]]; then parts="$parts ${BASH_REMATCH[1]}"; fi
+          done
+          parts=$(echo $parts | tr ' ' '\n' | sort -u | tr '\n' ' ')
+          if [ -z "${parts// }" ]; then
+            echo "Not a part PR (branch $HEAD_REF, labels: $LABELS); nothing to check."
+            exit 0
+          fi
+          fail=0
+          for n in $parts; do
+            f="docs/audits/part-$n.md"
+            if [ -s "$f" ]; then echo "found $f"; else echo "::error::missing $f (self-audit for part $n)"; fail=1; fi
+          done
+          exit $fail

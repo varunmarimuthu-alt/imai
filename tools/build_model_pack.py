@@ -29,7 +29,7 @@ import zipfile
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, os.path.join(HERE, "..", "legacy"))  # the 1.x app (imai.birdid) lives in legacy/
 
 ZENODO_RECORD = "24790698"          # SPARROW model zoo v0.34.0 (microsoft/SPARROW-Engine scripts/catalog.toml)
 DETECTOR_ZIP = "camera_trap__detector__MDV6-mit-yolov9-c.zip"
