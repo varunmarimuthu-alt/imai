@@ -140,24 +140,35 @@ impl RawFile {
             .and_then(|p| self.map.bytes().get(p.range.clone()))
     }
 
-    /// Decodes the preview, upright, fitted inside `fit` (width, height) if given.
+    /// Decodes the preview, upright, fitted inside `fit` (width, height) if given. If the
+    /// preview's data is damaged (its headers read but its body does not decode), the next
+    /// largest embedded image is used instead.
     ///
     /// # Errors
-    /// [`RawError::NoPreview`] or [`RawError::Decode`].
+    /// [`RawError::NoPreview`] or [`RawError::Decode`] (the preview's own error).
     pub fn decode_preview(&self, fit: Option<(u32, u32)>) -> Result<RgbImage, RawError> {
-        let Some(p) = self.inspection.preview.as_ref() else {
+        if self.inspection.preview.is_none() {
             // No embedded image: with full-decode, develop one from the raw data.
             #[cfg(feature = "full-decode")]
             return full::developed_preview(self.path(), &self.inspection, fit);
             #[cfg(not(feature = "full-decode"))]
             return Err(RawError::NoPreview);
-        };
-        let bytes = self
-            .map
-            .bytes()
-            .get(p.range.clone())
-            .ok_or(RawError::NoPreview)?;
-        decode::decode_image(bytes, p, self.inspection.metadata.orientation, fit)
+        }
+        let o = self.inspection.metadata.orientation;
+        let mut first_err = None;
+        // `images` is sorted largest first and starts with the preview.
+        for j in &self.inspection.images {
+            let Some(bytes) = self.map.bytes().get(j.range.clone()) else {
+                continue;
+            };
+            match decode::decode_image(bytes, j, o, fit) {
+                Ok(img) => return Ok(img),
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        Err(first_err.unwrap_or(RawError::NoPreview))
     }
 
     /// Decodes a thumbnail fitted inside `fit`, from the smallest embedded JPEG that is at

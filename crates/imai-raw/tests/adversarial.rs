@@ -71,3 +71,23 @@ fn huge_jpeg_headers_are_refused_before_allocating() {
     let err = imai_raw::decode::decode_jpeg(&j, Orientation::NORMAL, Some((256, 256)));
     assert!(err.is_err());
 }
+
+#[test]
+fn a_damaged_preview_falls_back_to_the_next_image() {
+    let mut f = imai_raw::fixtures::nef(1, 3);
+    let i = inspect(&f).unwrap();
+    let p = i.preview.clone().unwrap();
+    // Damage its first Huffman table (counts summing past 256): the frame header still
+    // reads, so it is chosen as the preview, but it cannot be decoded.
+    let jpeg = &f[p.range.clone()];
+    let dht = p.range.start + jpeg.windows(2).position(|m| m == [0xFF, 0xC4]).unwrap();
+    f[dht + 5..dht + 21].fill(0xFF);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("damaged.nef");
+    std::fs::write(&path, &f).unwrap();
+    let raw = imai_raw::RawFile::open(&path).unwrap();
+    let bytes = raw.preview_bytes().unwrap();
+    assert!(imai_raw::decode::decode_jpeg(bytes, Orientation::NORMAL, None).is_err());
+    let img = raw.decode_preview(None).unwrap();
+    assert!(img.width < p.width, "fell back to a smaller embedded image");
+}
