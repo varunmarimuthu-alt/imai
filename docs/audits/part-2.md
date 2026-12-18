@@ -6,7 +6,8 @@ PR #13 into `next`, closes #5. Written by the session that did the work; the own
 audit follows in a fresh session.
 
 Scope grew during the part, at the owner's request: every RAW format (not only the ten in the
-brief) and macOS alongside Windows and Linux. The menu bar the owner asked for at the same time
+brief), and portable code for macOS (whose CI is set aside for now, at the owner's request, as
+its runners never started). The toolchain pin moved to Rust 1.100.1, the latest stable. The menu bar the owner asked for at the same time
 is a separate PR (#14).
 
 ## 1. Automatic
@@ -15,7 +16,7 @@ is a separate PR (#14).
 | --- | --- |
 | fmt | Pass |
 | clippy, all features, `-D warnings` | Pass. New pedantic allows, each with a reason: `many_single_char_names` (imai-raw, parsers use spec-style names); casts in `decode.rs`, `full.rs`, `inspect.rs` with range comments; `struct_field_names` already in build.rs |
-| Tests, all features, Windows/macOS/Linux | imai-raw: 24 unit, 16 format, 5 full-decode; imai-cli 3; all pass locally on Linux. CI runs all three systems (macOS newly added) |
+| Tests, all features, Windows/Linux | imai-raw: 24 unit, 16 format, 5 full-decode; imai-cli 3; all pass locally on Linux (1.97) and in CI on Windows and Linux (1.100.1) |
 | Fuzz smoke | 10 targets (tiff, bmff, raf, crw, mrw, x3f, jpeg, makernote, inspect, decode), 60 s each on nightly in CI. Locally, the first seven ran 20 s each clean under AddressSanitizer (0.3–3.5 M runs) |
 | Benchmarks | CI, 4 cores, synthetic Z8-sized NEF (8256 × 5504 preview, 45 MB file): open + locate preview **0.031 ms** (target < 15 ms; the job fails above it), decode to 1920 px 124 ms, 320-px thumbnail 0.69 ms |
 | raw.pixls.us | Masterset (public-domain samples only): 40 files, 13 formats. Before the rawler fallback, 38/40 passed (GoPro GPR and Kodak DCS760C DCR had no usable embedded preview). See the PR for the final run |

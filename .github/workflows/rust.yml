@@ -35,7 +35,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        # macOS is set aside for now (its runners never started); the code stays portable.
+        os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -60,7 +61,7 @@ jobs:
         run: cargo run --release --locked -p imai-cli -- --version
       - uses: actions/upload-artifact@v4
         with:
-          name: imai-${{ runner.os == 'Windows' && 'windows-x64' || runner.os == 'macOS' && 'macos-arm64' || 'linux-x64' }}
+          name: imai-${{ runner.os == 'Windows' && 'windows-x64' || 'linux-x64' }}
           path: |
             target/release/imai
             target/release/imai.exe
@@ -174,7 +175,6 @@ jobs:
       - run: |
           cd out
           tar -C imai-linux-x64 -czf "imai-${GITHUB_REF_NAME}-linux-x64.tar.gz" imai
-          tar -C imai-macos-arm64 -czf "imai-${GITHUB_REF_NAME}-macos-arm64.tar.gz" imai
           (cd imai-windows-x64 && zip -q "../imai-${GITHUB_REF_NAME}-windows-x64.zip" imai.exe)
       - uses: softprops/action-gh-release@v2
         with:

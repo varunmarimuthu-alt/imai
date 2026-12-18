@@ -66,9 +66,6 @@
             "context": "audit"
           },
           {
-            "context": "Clippy, test, build (macos-latest)"
-          },
-          {
             "context": "Benchmarks (Z8 preview < 15 ms)"
           },
           {

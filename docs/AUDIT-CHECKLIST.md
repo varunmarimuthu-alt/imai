@@ -10,7 +10,7 @@ failed (say what follows). Adapted from the 1.x checklist (legacy/docs/AUDIT-CHE
 
 - [ ] `cargo fmt --all --check`
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` (pedantic allows have a reason)
-- [ ] Tests pass on windows-latest, macos-latest and ubuntu-22.04 (all features)
+- [ ] Tests pass on windows-latest and ubuntu-22.04 (all features; macOS set aside for now)
 - [ ] Fuzz smoke (60 s per target) and benchmarks pass
 - [ ] `cargo deny check` (licences GPL-3-compatible, advisories, sources, duplicates reviewed)
 - [ ] `cargo audit`

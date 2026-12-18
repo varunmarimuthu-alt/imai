@@ -16,7 +16,7 @@ All notable changes. Versions follow `major.minor.patch`.
   details, and where the camera focused (Nikon, Canon, Sony), placed correctly on rotated
   photos. Nikon pre-release capture frames are flagged, in JPEGs too.
 - Files with no usable preview inside get one developed from the raw data.
-- Works on Windows, macOS and Linux.
+- Built and tested on Windows and Linux; the code is ready for macOS, which comes later.
 - `imai-cli inspect <file>` prints everything Imai reads from a file as JSON.
 
 ## Unreleased — 2.0.0-alpha.1 Foundation
