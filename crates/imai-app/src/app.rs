@@ -1,4 +1,4 @@
-// Imai (c) 2026 Varun Marimuthu
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The Imai window: top bar, empty state, status bar and the shortcuts panel.

@@ -1,4 +1,4 @@
-// Imai (c) 2026 Varun Marimuthu
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `imai-cli`: command-line tools for Imai. Part 1 only reports its version.

@@ -1,4 +1,4 @@
-// Imai (c) 2026 Varun Marimuthu
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The Imai design system.
@@ -76,7 +76,9 @@ pub fn install(ctx: &egui::Context, reduced_motion: bool) {
 }
 
 fn fonts() -> FontDefinitions {
-    let mut fonts = FontDefinitions::default();
+    // egui's own fonts are not bundled (one is under the Ubuntu Font Licence, which is not
+    // GPL-compatible), so Inter covers every family. Characters Inter lacks draw as a box.
+    let mut fonts = FontDefinitions::empty();
     fonts.font_data.insert(
         "Inter".into(),
         Arc::new(FontData::from_static(INTER_REGULAR)),
@@ -85,22 +87,16 @@ fn fonts() -> FontDefinitions {
         SEMIBOLD.into(),
         Arc::new(FontData::from_static(INTER_SEMIBOLD)),
     );
-    // egui's default fonts stay behind Inter as fallbacks for symbols and emoji.
-    let fallbacks = fonts
-        .families
-        .get(&FontFamily::Proportional)
-        .cloned()
-        .unwrap_or_default();
     fonts
         .families
-        .entry(FontFamily::Proportional)
-        .or_default()
-        .insert(0, "Inter".into());
-    let mut semibold = vec![SEMIBOLD.to_owned()];
-    semibold.extend(fallbacks);
+        .insert(FontFamily::Proportional, vec!["Inter".to_owned()]);
     fonts
         .families
-        .insert(FontFamily::Name(SEMIBOLD.into()), semibold);
+        .insert(FontFamily::Monospace, vec!["Inter".to_owned()]);
+    fonts.families.insert(
+        FontFamily::Name(SEMIBOLD.into()),
+        vec![SEMIBOLD.to_owned(), "Inter".to_owned()],
+    );
     fonts
 }
 

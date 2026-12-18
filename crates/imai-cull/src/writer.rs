@@ -1,4 +1,4 @@
-// Imai (c) 2026 Varun Marimuthu
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The guarded writer: the only place in Imai that creates files or folders.

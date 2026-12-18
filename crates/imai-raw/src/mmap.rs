@@ -1,4 +1,4 @@
-// Imai (c) 2026 Varun Marimuthu
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Read-only memory mapping of RAW files.
