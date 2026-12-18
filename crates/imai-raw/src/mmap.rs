@@ -45,14 +45,22 @@ impl MappedFile {
                 map: None,
             });
         }
-        // SAFETY: `Mmap::map` is unsafe because the mapped bytes can change if another process
-        // writes to or truncates the file while it is mapped. The mapping itself is read-only
-        // (Imai never writes through it), so Imai cannot corrupt the file. If the file shrinks
-        // underneath us, reading past the new end raises SIGBUS (Unix) or an access violation
-        // (Windows); Imai reads RAW files from folders and cards that it never modifies, and a
-        // photographer replacing a file mid-cull is the accepted residual risk, recorded in
-        // docs/audits/part-1.md. Later parts that parse untrusted bytes copy small headers out
-        // first and bounds-check every offset against `len()`.
+        // SAFETY: `Mmap::map` is unsafe because the returned `&[u8]` promises that the bytes
+        // do not change while borrowed, and Imai cannot enforce that for a file other programs
+        // can open. What holds and what does not:
+        // - The mapping is read-only (PROT_READ / PAGE_READONLY) from a read-only handle, so
+        //   nothing in Imai can change the file through it.
+        // - If another program writes the file in place while it is mapped, the bytes change
+        //   under a live `&[u8]`. That is undefined behaviour in Rust's model, not merely
+        //   "different bytes": code that checks a length and reads it again may see two values.
+        // - If the file is truncated (Unix; Windows refuses to truncate a mapped file) or the
+        //   card or share is removed (both systems), touching a lost page kills Imai with
+        //   SIGBUS or EXCEPTION_IN_PAGE_ERROR.
+        // Imai accepts this because cameras and Imai never rewrite a RAW in place, and tools
+        // that replace files write a new file and rename it, which leaves this mapping intact.
+        // Callers must keep the damage bounded: copy a region out once before parsing it,
+        // bounds-check every offset against `len()`, and never rely on two reads agreeing.
+        // Removable media should use plain reads instead (see docs/audits/part-1.md).
         let map = unsafe { MmapOptions::new().map(&file) }.map_err(io)?;
         Ok(Self {
             path: path.to_path_buf(),
@@ -61,6 +69,10 @@ impl MappedFile {
     }
 
     /// The mapped bytes.
+    ///
+    /// They come straight from the file: if another program changes or truncates it, or the
+    /// card is removed, these bytes change or reading them crashes Imai (see the `SAFETY`
+    /// note in [`MappedFile::open`]). Copy out what you parse.
     pub fn bytes(&self) -> &[u8] {
         self.map.as_deref().unwrap_or(&[])
     }
