@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Weekly dependency audit
+
+# Runs cargo audit on next every week and opens (or updates) an issue when it finds anything.
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  audit:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: next }
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-audit }
+      - name: cargo audit
+        id: audit
+        run: |
+          set +e
+          cargo audit --deny warnings > audit.txt 2>&1
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+          cat audit.txt
+      - name: Open or update an issue
+        if: steps.audit.outputs.status != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="cargo audit: findings on next"
+          { echo "The weekly \`cargo audit\` run found problems (run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})."; echo; echo '```'; tail -c 60000 audit.txt; echo '```'; } > body.md
+          existing=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file body.md
+          else
+            gh issue create --title "$title" --label ci --body-file body.md
+          fi

@@ -1,0 +1,123 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Rust
+
+# Imai 2. Every check here is required before a PR into next or main can merge.
+on:
+  pull_request:
+  push:
+    branches: [next, main]
+    tags: ["v2.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  fmt:
+    name: rustfmt
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install   # installs rust-toolchain.toml
+      - run: cargo fmt --all --check
+
+  build:
+    name: Clippy, test, build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (pedantic as warnings, warnings denied)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --locked
+      - name: Release build of imai
+        run: cargo build --release --locked -p imai-app --bin imai
+      - name: Smoke-check imai-cli
+        run: cargo run --release --locked -p imai-cli -- --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: imai-${{ runner.os == 'Windows' && 'windows-x64' || 'linux-x64' }}
+          path: |
+            target/release/imai
+            target/release/imai.exe
+          if-no-files-found: error
+
+  screenshots:
+    name: Screenshots (both themes)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with: { key: screenshots }
+      - name: Software Vulkan (Mesa lavapipe)
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+      - name: Render the window headless
+        run: cargo test --locked -p imai-app --test screenshots -- --ignored --nocapture
+        env:
+          IMAI_SCREENSHOT_DIR: ${{ github.workspace }}/screenshots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screenshots/*.png
+          if-no-files-found: error
+
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          arguments: --all-features
+
+  audit:
+    name: cargo-audit
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-audit }
+      - run: cargo audit --deny warnings
+
+  reuse:
+    name: REUSE (SPDX headers)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: fsfe/reuse-action@v5
+
+  release-assets:
+    name: Attach builds to the release
+    if: startsWith(github.ref, 'refs/tags/v2.')
+    needs: [fmt, build, deny, audit, reuse]
+    runs-on: ubuntu-22.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: "imai-*", path: out }
+      - run: |
+          cd out
+          tar -C imai-linux-x64 -czf "imai-${GITHUB_REF_NAME}-linux-x64.tar.gz" imai
+          (cd imai-windows-x64 && zip -q "../imai-${GITHUB_REF_NAME}-windows-x64.zip" imai.exe)
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/*.tar.gz
+            out/*.zip

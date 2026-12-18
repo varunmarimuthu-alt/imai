@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: next
+    schedule: { interval: weekly, day: monday }
+    labels: [ci]
+    groups:
+      egui:
+        patterns: ["egui*", "eframe", "epaint", "emath", "ecolor", "kittest"]
+      minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: next
+    schedule: { interval: weekly, day: monday }
+    labels: [ci]

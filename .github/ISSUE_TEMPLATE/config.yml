@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/varunmarimuthu-alt/imai/security/advisories/new
+    about: Report privately, please (see SECURITY.md).

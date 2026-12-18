@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Bug
+description: Something in Imai does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you. If Imai ever changed a file in the folder or card you were culling, say so first; that is the most serious kind of bug.
+  - type: dropdown
+    id: version
+    attributes:
+      label: Imai version
+      options: ["Imai 2 (in progress, from next)", "Imai 1.x"]
+    validations: { required: true }
+  - type: input
+    id: exact-version
+    attributes: { label: Exact version, description: "Shown in the status bar or About, e.g. 2.0.0-alpha.1" }
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Windows 11, Windows 10, "Linux (X11)", "Linux (Wayland)", Other]
+    validations: { required: true }
+  - type: input
+    id: camera
+    attributes: { label: Camera model, placeholder: "Nikon Z8, Canon R5, Sony A1 …" }
+    validations: { required: true }
+  - type: dropdown
+    id: raw
+    attributes:
+      label: RAW type
+      options: [".NEF (Nikon)", ".CR3 (Canon)", ".CR2 (Canon)", ".ARW (Sony)", ".ORF (OM System)", ".RW2 (Panasonic)", ".RAF (Fujifilm)", ".DNG", Other or not file-related]
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes: { label: What happened, description: "What you did, what you expected, what you saw." }
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes: { label: Steps to reproduce }
+  - type: checkboxes
+    id: input
+    attributes:
+      label: Data safety
+      options:
+        - label: Imai changed, moved or deleted something in the folder or card I opened
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: "Attach the latest file from %LOCALAPPDATA%\\Imai\\logs (Windows) or ~/.local/state/imai/logs (Linux)."
+      render: text

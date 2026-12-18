@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Species mis-identification
+description: Imai suggested the wrong species (or missed one)
+labels: [id]
+body:
+  - type: markdown
+    attributes:
+      value: "Suggestions are only suggestions, but every wrong one helps us improve. Please don't upload photos you don't want public."
+  - type: input
+    id: correct
+    attributes: { label: The actual species, placeholder: "e.g. Malabar Whistling Thrush (Myophonus horsfieldii)" }
+    validations: { required: true }
+  - type: textarea
+    id: guesses
+    attributes:
+      label: Imai's guesses
+      description: "Copy the suggestions shown for the photo, with their percentages, in order."
+      placeholder: |
+        1. Blue Whistling Thrush 62%
+        2. Malabar Whistling Thrush 21%
+        3. …
+    validations: { required: true }
+  - type: dropdown
+    id: bucket
+    attributes:
+      label: Where Imai put it
+      options: [Identified, Check these, No bird found, Other]
+    validations: { required: true }
+  - type: input
+    id: place
+    attributes: { label: Where it was taken, description: "Place or rounded coordinates; leave out if you prefer.", placeholder: "Valparai, IN" }
+  - type: input
+    id: camera
+    attributes: { label: Camera and lens, placeholder: "Nikon Z8, 600mm PF" }
+  - type: textarea
+    id: photo
+    attributes: { label: Photo (optional), description: "A downsized JPEG is enough. Drag it here." }
+  - type: input
+    id: version
+    attributes: { label: Imai version and model pack, placeholder: "2.0.0-alpha.x, models-v2" }
