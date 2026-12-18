@@ -86,7 +86,7 @@ def _fetch(url: str) -> bytes:
 
 def nearby_url(lat: float, lon: float, radius_km: int) -> str:
     q = {"classKey": AVES_CLASS_KEY, "geoDistance": f"{lat:.3f},{lon:.3f},{radius_km}km", "facet": "speciesKey",
-         "facetLimit": 3000, "limit": 0, "occurrenceStatus": "PRESENT", "hasGeospatialIssue": "false"}
+         "facetLimit": 1000, "limit": 0, "occurrenceStatus": "PRESENT", "hasGeospatialIssue": "false"}
     return GBIF_SEARCH + "?" + urllib.parse.urlencode(q)
 
 

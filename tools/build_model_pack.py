@@ -222,28 +222,34 @@ def build_places(rows: list[dict[str, str]], out: str) -> dict:
         iso = c.get("iso2")
         if not iso:
             continue
-        res = gbif_json(f"/occurrence/search?country={iso}&classKey=212&facet=speciesKey&facetLimit=4000&limit=0"
-                        "&occurrenceStatus=PRESENT&hasGeospatialIssue=false")
         idx: set[int] = set()
-        for facet in res.get("facets", []):
-            for cnt in facet.get("counts", []):
+        offset = 0
+        while True:                       # GBIF caps one facet page (about 1,000), so page through
+            res = gbif_json(f"/occurrence/search?country={iso}&classKey=212&facet=speciesKey&facetLimit=1000"
+                            f"&facetOffset={offset}&limit=0&occurrenceStatus=PRESENT&hasGeospatialIssue=false")
+            counts = [c for f in res.get("facets", []) for c in f.get("counts", [])]
+            for cnt in counts:
                 if int(cnt["count"]) >= 2 and int(cnt["name"]) in gbif_to_idx:
                     idx.update(gbif_to_idx[int(cnt["name"])])
+            if len(counts) < 1000 or offset >= 10000:
+                break
+            offset += 1000
         if idx:
             lists[iso] = sorted(idx)
         time.sleep(0.2)
     sizes = {k: len(v) for k, v in lists.items()}
     log(f"country lists: {len(lists)} countries; IN {sizes.get('IN')}, LK {sizes.get('LK')}, GB {sizes.get('GB')}, "
         f"US {sizes.get('US')}, CO {sizes.get('CO')}")
-    if not (900 <= sizes.get("IN", 0) <= 2000 and 300 <= sizes.get("GB", 0) <= 900):
-        raise SystemExit("country lists look wrong (India or Britain out of range)")
+    # sanity: India has about 1,350 bird species, Colombia about 1,950; a cap near 1,000 means paging failed
+    if not (1100 <= sizes.get("IN", 0) <= 2000 and sizes.get("CO", 0) >= 1500 and 300 <= sizes.get("GB", 0) <= 1300):
+        raise SystemExit("country lists look wrong (India, Colombia or Britain out of range)")
     with open(os.path.join(out, "country_species.json"), "w", encoding="utf-8") as f:
         json.dump(lists, f, separators=(",", ":"))
 
     # 3. does GBIF answer "birds within 100 km" (used online, optional)?
     try:
         near = gbif_json("/occurrence/search?classKey=212&geoDistance=10.327,76.955,100km&facet=speciesKey"
-                         "&facetLimit=3000&limit=0&occurrenceStatus=PRESENT")
+                         "&facetLimit=1000&limit=0&occurrenceStatus=PRESENT")
         n_near = sum(1 for f in near.get("facets", []) for c in f.get("counts", []) if int(c["count"]) >= 2)
     except Exception as ex:  # noqa: BLE001
         log("nearby query failed:", ex)
