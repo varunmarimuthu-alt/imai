@@ -7,7 +7,8 @@
 //! `cargo run --release -p imai-raw --example check_samples -- <folder> [report.json] [known-gaps.txt]`
 //!
 //! Files listed in the known-gaps file (path, tab, reason) are reported separately and do not
-//! fail the run; every other problem does.
+//! fail the run; every other problem does, including a file with no embedded preview whose
+//! preview had to be developed from the raw data.
 //!
 //! Writes a Markdown summary to `$GITHUB_STEP_SUMMARY` when set, a JSON report if asked,
 //! and exits with status 1 if any file fails.
@@ -145,6 +146,13 @@ fn check(path: &Path, root: &Path) -> Row {
     row.pre_release = m.burst.pre_release_capture;
     row.notes.clone_from(&m.notes);
 
+    // The fast path must find an embedded preview. rawler's developed preview (full-decode)
+    // still has to work, but a file that needs it is listed, so a parser regression cannot
+    // hide behind the fallback.
+    if i.preview.is_none() {
+        row.problems
+            .push("no embedded preview (needs the rawler fallback)".into());
+    }
     match f.decode_thumbnail((256, 256)) {
         Ok(img) if img.width > 0 && img.height > 0 => {}
         Ok(_) => row
@@ -248,7 +256,12 @@ fn summary(rows: &[Row]) -> String {
     let mut md = String::new();
     let developed = rows
         .iter()
-        .filter(|r| r.preview.is_none() && r.problems.is_empty())
+        .filter(|r| {
+            r.preview.is_none()
+                && r.problems
+                    .iter()
+                    .all(|p| p.starts_with("no embedded preview"))
+        })
         .count();
     let _ = writeln!(
         md,
