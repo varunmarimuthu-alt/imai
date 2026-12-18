@@ -58,6 +58,8 @@ pub enum Format {
     X3f,
     /// Another TIFF-based raw; previews and EXIF are still read.
     OtherTiff,
+    /// A raw format only the optional rawler decoder recognises (feature `full-decode`).
+    OtherRaw,
 }
 
 /// How an embedded preview image is stored.

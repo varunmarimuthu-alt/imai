@@ -53,6 +53,50 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// A one-line-per-IFD dump of a TIFF's structure, for diagnosing files without a preview.
+fn tiff_dump(path: &Path) -> Vec<String> {
+    use imai_raw::bytes::{Bytes, Endian};
+    use imai_raw::tiff::Tiff;
+    let Ok(map) = imai_raw::MappedFile::open(path) else {
+        return vec![];
+    };
+    let Some(t) = Tiff::parse(Bytes::new(map.bytes(), Endian::Little), 0) else {
+        return vec![format!(
+            "not TIFF; first bytes {:02X?}",
+            &map.bytes()[..map.bytes().len().min(16)]
+        )];
+    };
+    let mut out = Vec::new();
+    let mut queue: Vec<(String, u32)> = vec![("IFD0".into(), t.first_ifd)];
+    let mut seen = Vec::new();
+    while let Some((name, off)) = queue.pop() {
+        if seen.contains(&off) || seen.len() > 32 {
+            continue;
+        }
+        seen.push(off);
+        let Some(ifd) = t.ifd(off) else { continue };
+        let get = |tag| ifd.get(tag).and_then(|e| t.uint(e, 0));
+        let count = |tag| ifd.get(tag).map_or(0, |e| e.count);
+        out.push(format!(
+            "{name}: {}x{} compression={:?} photometric={:?} spp={:?} bps={:?} strips={} tiles={} jpeg_ifo={:?} subfile={:?} tags={:04X?}",
+            get(0x0100).unwrap_or(0), get(0x0101).unwrap_or(0), get(0x0103), get(0x0106), get(0x0115), get(0x0102),
+            count(0x0111), count(0x0144), get(0x0201), get(0x00FE),
+            ifd.entries.iter().map(|e| e.tag).collect::<Vec<_>>()
+        ));
+        if let Some(n) = ifd.next {
+            queue.push((format!("{name}+next"), n));
+        }
+        if let Some(e) = ifd.get(0x014A) {
+            for i in 0..e.count.min(8) {
+                if let Some(o) = t.uint(e, i) {
+                    queue.push((format!("{name}/sub{i}"), o));
+                }
+            }
+        }
+    }
+    out
+}
+
 fn check(path: &Path, root: &Path) -> Row {
     let rel = path
         .strip_prefix(root)
@@ -126,6 +170,9 @@ fn check(path: &Path, root: &Path) -> Row {
         row.problems.push("focus outside the image".into());
     }
     row.ms = start.elapsed().as_secs_f64() * 1000.0;
+    if !row.problems.is_empty() {
+        row.notes.extend(tiff_dump(path));
+    }
     row
 }
 
@@ -156,6 +203,10 @@ fn main() -> std::io::Result<()> {
         e.2 += usize::from(r.focus.is_some());
     }
     let mut md = String::new();
+    let developed = rows
+        .iter()
+        .filter(|r| r.preview.is_none() && r.problems.is_empty())
+        .count();
     let _ = writeln!(
         md,
         "## raw.pixls.us check: {} files, {} failed\n",
@@ -191,6 +242,10 @@ fn main() -> std::io::Result<()> {
         let _ = writeln!(
             md,
             "\nOpen + inspect + 256-px thumbnail: median {p50:.1} ms, 95th percentile {p95:.1} ms."
+        );
+        let _ = writeln!(
+            md,
+            "{developed} file(s) had no embedded preview and were developed from raw data."
         );
     }
     let mut out = std::io::stdout().lock();

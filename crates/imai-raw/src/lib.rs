@@ -94,7 +94,13 @@ impl RawFile {
     /// supported format.
     pub fn open(path: &Path) -> Result<Self, RawError> {
         let map = MappedFile::open(path)?;
-        let inspection = inspect(map.bytes())?;
+        let inspection = match inspect(map.bytes()) {
+            Ok(i) => i,
+            // With full-decode, formats the fast parsers do not know go to rawler.
+            #[cfg(feature = "full-decode")]
+            Err(RawError::NotRecognised) => full::probe(path)?,
+            Err(e) => return Err(e),
+        };
         Ok(Self { map, inspection })
     }
 
@@ -139,11 +145,13 @@ impl RawFile {
     /// # Errors
     /// [`RawError::NoPreview`] or [`RawError::Decode`].
     pub fn decode_preview(&self, fit: Option<(u32, u32)>) -> Result<RgbImage, RawError> {
-        let p = self
-            .inspection
-            .preview
-            .as_ref()
-            .ok_or(RawError::NoPreview)?;
+        let Some(p) = self.inspection.preview.as_ref() else {
+            // No embedded image: with full-decode, develop one from the raw data.
+            #[cfg(feature = "full-decode")]
+            return full::developed_preview(self.path(), &self.inspection, fit);
+            #[cfg(not(feature = "full-decode"))]
+            return Err(RawError::NoPreview);
+        };
         let bytes = self
             .map
             .bytes()

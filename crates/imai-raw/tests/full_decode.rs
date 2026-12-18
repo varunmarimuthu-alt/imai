@@ -39,3 +39,33 @@ fn synthetic_files_without_sensor_data_fail_without_panicking() {
         let _ = f.raw_histogram();
     }
 }
+
+#[test]
+fn files_without_an_embedded_preview_fall_back_to_rawler() {
+    // A DNG whose only image is the raw strip: the fast path finds no preview, so
+    // decode_preview asks rawler. The fixture has no real sensor data, so rawler fails, but
+    // the failure must come from rawler (not "no preview"), and must not panic.
+    let mut bytes = fixtures::dng(1);
+    // Turn the IFD0 preview strip into garbage so it is not displayable.
+    let i = imai_raw::inspect(&bytes).unwrap();
+    let p = i.preview.unwrap();
+    bytes[p.range.start] = 0;
+    let (_d, f) = open(&bytes, "nopreview.dng");
+    assert!(f.inspection().preview.is_none());
+    let r = f.decode_preview(Some((64, 64)));
+    assert!(
+        !matches!(r, Err(RawError::NoPreview)),
+        "fallback not used: {r:?}"
+    );
+}
+
+#[test]
+fn unknown_containers_are_offered_to_rawler_then_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("x.raw");
+    std::fs::write(&p, b"not a raw file at all").unwrap();
+    assert!(matches!(
+        RawFile::open(&p),
+        Err(RawError::NotRecognised | RawError::Decode(_))
+    ));
+}

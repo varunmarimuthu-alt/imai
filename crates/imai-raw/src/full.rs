@@ -150,3 +150,132 @@ pub fn raw_histogram(path: &Path, inspection: &Inspection) -> Result<RawHistogra
         clipped: [frac(0), frac(1), frac(2)],
     })
 }
+
+// ---------------------------------------------------------------------------------------
+// Fallback for formats or files the fast parsers cannot serve
+// ---------------------------------------------------------------------------------------
+
+use crate::decode::RgbImage;
+use crate::model::{Metadata, Orientation};
+
+fn rat(r: rawler::formats::tiff::Rational) -> Option<f64> {
+    (r.d != 0)
+        .then(|| f64::from(r.n) / f64::from(r.d))
+        .filter(|v| v.is_finite() && *v > 0.0)
+}
+
+fn srat(r: rawler::formats::tiff::SRational) -> Option<f64> {
+    (r.d != 0)
+        .then(|| f64::from(r.n) / f64::from(r.d))
+        .filter(|v| v.is_finite())
+}
+
+fn guarded<T>(f: impl FnOnce() -> Result<T, RawError>) -> Result<T, RawError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err(RawError::Decode("raw decoder panicked".into())))
+}
+
+/// Identifies a file the fast parsers do not recognise with rawler, and reads its metadata.
+/// The result has no embedded preview; [`developed_preview`] makes one.
+///
+/// # Errors
+/// [`RawError::NotRecognised`] if rawler does not know it either.
+pub fn probe(path: &Path) -> Result<Inspection, RawError> {
+    guarded(|| {
+        let src = rawler::rawsource::RawSource::new(path).map_err(|source| RawError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let dec = rawler::get_decoder(&src).map_err(|_| RawError::NotRecognised)?;
+        let md = dec
+            .raw_metadata(&src, &rawler::decoders::RawDecodeParams::default())
+            .map_err(|e| RawError::Decode(e.to_string()))?;
+        let e = &md.exif;
+        let captured = e.date_time_original.as_deref().and_then(|dt| {
+            crate::exif::parse_time(
+                dt,
+                e.sub_sec_time_original.as_deref(),
+                e.offset_time_original.as_deref(),
+            )
+        });
+        let metadata = Metadata {
+            make: Some(md.make.clone()).filter(|s| !s.is_empty()),
+            model: Some(md.model.clone()).filter(|s| !s.is_empty()),
+            lens: md
+                .lens
+                .as_ref()
+                .map(|l| l.lens_model.clone())
+                .filter(|s| !s.is_empty()),
+            focal_length_mm: e.focal_length.and_then(rat),
+            aperture: e.fnumber.and_then(rat),
+            shutter_s: e.exposure_time.and_then(rat),
+            iso: e
+                .iso_speed_ratings
+                .map(u32::from)
+                .or(e.iso_speed)
+                .filter(|&v| v > 0),
+            exposure_compensation_ev: e.exposure_bias.and_then(srat),
+            captured,
+            orientation: e.orientation.map_or(Orientation::NORMAL, |o| {
+                Orientation::from_exif(u32::from(o))
+            }),
+            notes: vec!["identified by rawler; the preview is developed from the raw data".into()],
+            ..Metadata::default()
+        };
+        Ok(Inspection {
+            format: Format::OtherRaw,
+            metadata,
+            preview: None,
+            thumbnail: None,
+            images: Vec::new(),
+            focus_in_preview_px: None,
+            nef_compression: None,
+        })
+    })
+}
+
+/// A preview for a file with no usable embedded image: rawler's own preview or full image if
+/// it has one, otherwise the raw data developed (demosaiced, colour-converted). Slow: run on a
+/// worker thread.
+///
+/// # Errors
+/// [`RawError::Unsupported`] or [`RawError::Decode`].
+pub fn developed_preview(
+    path: &Path,
+    inspection: &Inspection,
+    fit: Option<(u32, u32)>,
+) -> Result<RgbImage, RawError> {
+    check_supported(inspection)?;
+    let dynamic = guarded(|| {
+        let src = rawler::rawsource::RawSource::new(path).map_err(|source| RawError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let dec = rawler::get_decoder(&src).map_err(|e| RawError::Unsupported(e.to_string()))?;
+        let params = rawler::decoders::RawDecodeParams::default();
+        if let Ok(Some(img)) = dec
+            .preview_image(&src, &params)
+            .or_else(|_| dec.full_image(&src, &params))
+        {
+            return Ok(img);
+        }
+        let raw = dec.raw_image(&src, &params, false).map_err(|e| match e {
+            rawler::RawlerError::Unsupported { what, model, .. } => {
+                RawError::Unsupported(format!("{model}: {what}"))
+            }
+            rawler::RawlerError::DecoderFailed(m) => RawError::Decode(m),
+        })?;
+        rawler::imgop::develop::RawDevelop::default()
+            .develop_intermediate(&raw)
+            .map_err(|e| RawError::Decode(e.to_string()))?
+            .to_dynamic_image()
+            .ok_or_else(|| RawError::Decode("developed image could not be converted".into()))
+    })?;
+    let rgb = dynamic.to_rgb8();
+    let img = RgbImage {
+        width: rgb.width(),
+        height: rgb.height(),
+        pixels: rgb.into_raw(),
+    };
+    crate::decode::fit_and_orient(img, inspection.metadata.orientation, fit)
+}

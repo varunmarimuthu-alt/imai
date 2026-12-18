@@ -119,6 +119,29 @@ pub fn decode_jpeg(
     Ok(orient(sized, orientation))
 }
 
+/// Fits a stored-orientation image inside `fit` (upright width, height) and turns it upright.
+///
+/// # Errors
+/// [`RawError::Decode`] if resizing fails.
+pub fn fit_and_orient(
+    stored: RgbImage,
+    orientation: Orientation,
+    fit: Option<(u32, u32)>,
+) -> Result<RgbImage, RawError> {
+    let fit = fit.map(|(w, h)| {
+        if orientation.swaps_axes() {
+            (h, w)
+        } else {
+            (w, h)
+        }
+    });
+    let sized = match fit {
+        Some((tw, th)) => resize_to_fit(stored, tw, th)?,
+        None => stored,
+    };
+    Ok(orient(sized, orientation))
+}
+
 /// The strongest DCT reduction that still leaves the image at least as big as the target.
 fn dct_scale(w: u32, h: u32, tw: u32, th: u32) -> Option<JpegScale> {
     let factor = |f: u32| w / f >= tw && h / f >= th;
