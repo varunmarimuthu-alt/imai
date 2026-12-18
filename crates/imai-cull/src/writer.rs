@@ -5,9 +5,11 @@
 //!
 //! Rules it enforces (CLAUDE.md, "Data safety"):
 //! - the input root is never written, renamed, moved or deleted, and is opened read-only;
-//! - the output root may not be, contain, or sit inside the input root;
+//! - the output root may not be, contain, or sit inside the input root, compared both by path
+//!   and by folder identity (so case variants on FAT/exFAT cards and bind mounts are caught);
 //! - destinations are relative paths of plain names (no `..`, no roots, no drive prefixes);
-//! - every folder on the way to a destination is checked after symlinks are resolved;
+//! - every folder on the way to a destination is checked after symlinks are resolved, and may
+//!   not be the input folder under another path;
 //! - files are copied, never moved: written to a temporary name in the destination folder,
 //!   flushed with `fsync`, then renamed into place;
 //! - an existing destination is never overwritten.
@@ -79,12 +81,26 @@ impl GuardedWriter {
     /// cannot be resolved or created.
     pub fn new(input_root: &Path, output_root: &Path) -> Result<Self, CullError> {
         let input = fs::canonicalize(input_root).map_err(io_err("resolve", input_root))?;
-        let planned = resolve_planned(output_root)?;
+        let (existing, tail) = resolve_planned(output_root)?;
+        let planned = tail.iter().fold(existing.clone(), |p, name| p.join(name));
+        // Before anything is created. Paths alone are not enough: on a FAT/exFAT card mounted on
+        // Linux, `/media/card/dcim` is the same folder as `/media/card/DCIM`, and a bind mount
+        // gives a folder a second path. So folders are also compared by identity.
+        let overlap = || CullError::Overlap {
+            input: input.clone(),
+            output: planned.clone(),
+        };
         check_no_overlap(&input, &planned)?;
+        if is_within(&existing, &input)? || (tail.is_empty() && is_within(&input, &existing)?) {
+            return Err(overlap());
+        }
         fs::create_dir_all(&planned).map_err(io_err("create folder", &planned))?;
         // Re-resolve after creation: a symlink could have appeared in between.
         let output = fs::canonicalize(&planned).map_err(io_err("resolve", &planned))?;
         check_no_overlap(&input, &output)?;
+        if is_within(&output, &input)? || is_within(&input, &output)? {
+            return Err(overlap());
+        }
         tracing::debug!(input = %input.display(), output = %output.display(), "guarded writer ready");
         Ok(Self { input, output })
     }
@@ -168,6 +184,13 @@ impl GuardedWriter {
     /// Creates (if needed) and returns the resolved folder `output/parts...`, checking every
     /// step after symlinks are resolved.
     fn ensure_dir(&self, parts: &[OsString]) -> Result<PathBuf, CullError> {
+        // Looked up on every call: a card that is ejected and put back gets a new identity. If
+        // the input is gone, no folder can be it.
+        let input_id = match file_id(&self.input) {
+            Ok(id) => Some(id),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(io_err("inspect", &self.input)(e)),
+        };
         let mut cur = self.output.clone();
         for part in parts {
             let next = cur.join(part);
@@ -180,6 +203,12 @@ impl GuardedWriter {
             }
             let resolved = fs::canonicalize(&next).map_err(io_err("resolve", &next))?;
             self.check_inside(&resolved)?;
+            // Same folder as the input under another path (a bind mount inside the output).
+            if let Some(input_id) = &input_id
+                && file_id(&resolved).map_err(io_err("inspect", &resolved))? == *input_id
+            {
+                return Err(CullError::Escapes(resolved));
+            }
             if !resolved.is_dir() {
                 return Err(CullError::Escapes(resolved));
             }
@@ -213,9 +242,9 @@ fn split_destination(dest: &Path) -> Result<(Vec<OsString>, OsString), CullError
     Ok((parts, name))
 }
 
-/// Resolves a path that may not exist yet: the nearest existing ancestor is canonicalized and
-/// the missing tail (plain names only) is appended.
-fn resolve_planned(path: &Path) -> Result<PathBuf, CullError> {
+/// Resolves a path that may not exist yet: returns its nearest existing ancestor, canonicalized,
+/// and the missing tail (plain names only, outermost first).
+fn resolve_planned(path: &Path) -> Result<(PathBuf, Vec<OsString>), CullError> {
     let abs = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -234,17 +263,48 @@ fn resolve_planned(path: &Path) -> Result<PathBuf, CullError> {
             _ => return Err(CullError::BadDestination(path.to_path_buf())),
         }
     }
-    let mut resolved = fs::canonicalize(existing).map_err(io_err("resolve", existing))?;
-    for name in tail.iter().rev() {
+    let resolved = fs::canonicalize(existing).map_err(io_err("resolve", existing))?;
+    tail.reverse();
+    for name in &tail {
         if Path::new(name)
             .components()
             .any(|c| !matches!(c, Component::Normal(_)))
         {
             return Err(CullError::BadDestination(path.to_path_buf()));
         }
-        resolved.push(name);
     }
-    Ok(resolved)
+    Ok((resolved, tail))
+}
+
+/// A folder's identity: device and inode on Unix, so two paths to one folder (case variants on
+/// FAT/exFAT, bind mounts, hard-linked mount points) compare equal. On Windows the canonical
+/// path already carries the on-disk case and resolves junctions and links, so it is the
+/// identity.
+#[cfg(unix)]
+fn file_id(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = fs::metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_id(path: &Path) -> io::Result<PathBuf> {
+    fs::canonicalize(path)
+}
+
+/// True if the existing folder `inner` is `outer` or inside it, comparing every ancestor of
+/// `inner` with `outer` by identity. Both must exist; `inner` must be canonical.
+fn is_within(inner: &Path, outer: &Path) -> Result<bool, CullError> {
+    let outer_id = file_id(outer).map_err(io_err("inspect", outer))?;
+    for ancestor in inner.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+        if file_id(ancestor).map_err(io_err("inspect", ancestor))? == outer_id {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn check_no_overlap(input: &Path, output: &Path) -> Result<(), CullError> {

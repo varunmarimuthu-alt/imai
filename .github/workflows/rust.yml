@@ -45,6 +45,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --locked
+      - name: Data-safety tests that need root (bind mounts, Linux)
+        if: runner.os == 'Linux'
+        run: |
+          bin=$(cargo test --locked -p imai-cull --test input_untouched --no-run --message-format=json \
+            | jq -r 'select(.executable != null) | .executable')
+          sudo "$bin" --ignored
       - name: Release build of imai
         run: cargo build --release --locked -p imai-app --bin imai
       - name: Smoke-check imai-cli

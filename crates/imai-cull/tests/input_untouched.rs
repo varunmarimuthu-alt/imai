@@ -226,3 +226,82 @@ fn refuses_output_that_is_a_symlink_to_the_input() {
     ));
     assert_eq!(snapshot(&f.input), before);
 }
+
+/// On a case-insensitive file system (Windows, and FAT/exFAT cards anywhere) `CARD` is the
+/// input folder `card`, and must be refused. On a case-sensitive one it is a different folder.
+#[test]
+fn refuses_a_case_variant_of_the_input_where_names_ignore_case() {
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let variant = f.input.parent().unwrap().join("CARD");
+    let ignores_case = variant.exists();
+    for out in [
+        variant.clone(),
+        variant.join("Picks"),
+        variant.join("dcim").join("new"),
+    ] {
+        let result = GuardedWriter::new(&f.input, &out);
+        if ignores_case {
+            assert!(
+                matches!(result, Err(CullError::Overlap { .. })),
+                "{}: {result:?}",
+                out.display()
+            );
+        } else {
+            assert!(result.is_ok(), "{}: {result:?}", out.display());
+        }
+    }
+    assert_eq!(snapshot(&f.input), before);
+}
+
+/// The same folder reached through a second path (a bind mount here; a case-variant name on
+/// FAT/exFAT cards behaves the same) must count as the input. Needs root, so it is ignored by
+/// default; run with `sudo -E cargo test -p imai-cull --test input_untouched -- --ignored`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs root to bind-mount"]
+fn refuses_output_through_a_bind_mount_of_the_input() {
+    use std::process::Command;
+    struct Unmount(PathBuf);
+    impl Drop for Unmount {
+        fn drop(&mut self) {
+            let _ = Command::new("umount").arg(&self.0).status();
+        }
+    }
+    let f = fixture();
+    let view = f.input.parent().unwrap().join("view");
+    fs::create_dir(&view).unwrap();
+    let ok = Command::new("mount")
+        .arg("--bind")
+        .arg(&f.input)
+        .arg(&view)
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(ok, "bind mount failed (not root?)");
+    let _guard = Unmount(view.clone());
+
+    let before = snapshot(&f.input);
+    for out in [view.clone(), view.join("Picks"), view.join("DCIM/new")] {
+        let err = GuardedWriter::new(&f.input, &out).unwrap_err();
+        assert!(matches!(err, CullError::Overlap { .. }), "{err}");
+    }
+    // A bind mount of the input inside a good output folder.
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    let inner = f.output.join("mnt");
+    fs::create_dir(&inner).unwrap();
+    assert!(
+        Command::new("mount")
+            .arg("--bind")
+            .arg(&f.input)
+            .arg(&inner)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let _guard2 = Unmount(inner.clone());
+    for dest in ["mnt/evil.NEF", "mnt/DCIM/evil.NEF", "mnt/DCIM/new/evil.NEF"] {
+        let err = w.write_bytes(Path::new(dest), b"x").unwrap_err();
+        assert!(matches!(err, CullError::Escapes(_)), "{dest}: {err}");
+    }
+    assert_eq!(snapshot(&f.input), before);
+}
