@@ -11,6 +11,11 @@ use crate::bytes::{Bytes, Endian};
 /// Most markers walked before giving up.
 const MAX_MARKERS: usize = 512;
 
+/// Largest frame treated as a preview, in pixels (250 MP; the largest sensors are ~200 MP).
+/// Decoding allocates width × height × 3 bytes from the header alone, so a bigger claim in a
+/// tiny file must be refused before any allocation.
+pub const MAX_PIXELS: u64 = 250_000_000;
+
 /// What the JPEG headers say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JpegInfo {
@@ -31,9 +36,11 @@ pub struct JpegInfo {
 impl JpegInfo {
     /// True if a normal decoder (baseline, extended or progressive Huffman) can show it.
     /// Lossless (SOF3, used for raw data in DNG and CR2) and arithmetic-coded frames are not
-    /// previews.
+    /// previews, and neither are frames over [`MAX_PIXELS`].
     pub fn is_displayable(&self) -> bool {
-        matches!(self.sof, 0xC0..=0xC2) && matches!(self.components, 1 | 3) && self.pixels() > 0
+        matches!(self.sof, 0xC0..=0xC2)
+            && matches!(self.components, 1 | 3)
+            && (1..=MAX_PIXELS).contains(&self.pixels())
     }
 
     /// Width × height.

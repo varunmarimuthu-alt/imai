@@ -95,6 +95,12 @@ pub fn decode_jpeg(
     fit: Option<(u32, u32)>,
 ) -> Result<RgbImage, RawError> {
     let info = crate::jpeg::info(jpeg).ok_or_else(|| RawError::Decode("not a JPEG".into()))?;
+    if info.pixels() > crate::jpeg::MAX_PIXELS {
+        return Err(RawError::Decode(format!(
+            "JPEG too large ({} × {})",
+            info.width, info.height
+        )));
+    }
     if !info.is_displayable() {
         return Err(RawError::Decode(format!(
             "unsupported JPEG type (SOF 0x{:02X})",
@@ -177,6 +183,10 @@ fn decode_raw(jpeg: &[u8], scale: Option<JpegScale>) -> Result<RgbImage, RawErro
         if size != expected {
             return Err(format!("unexpected output size {size} for {w}x{h}"));
         }
+        // zune-jpeg's own header reading decides the size; check it again before allocating.
+        if u64::try_from(size).map_or(true, |s| s > crate::jpeg::MAX_PIXELS * 3) {
+            return Err(format!("JPEG too large ({w} × {h})"));
+        }
         let mut pixels = vec![0u8; size];
         d.decode_into(&mut pixels).map_err(|e| e.to_string())?;
         Ok(RgbImage {
@@ -242,6 +252,10 @@ pub fn orient(img: RgbImage, o: Orientation) -> RgbImage {
         return img;
     }
     let (w, h) = (img.width as usize, img.height as usize);
+    // `RgbImage` has public fields: an inconsistent one is returned unrotated, not indexed.
+    if w.checked_mul(h).and_then(|p| p.checked_mul(3)) != Some(img.pixels.len()) {
+        return img;
+    }
     let (nw, nh) = if o.swaps_axes() { (h, w) } else { (w, h) };
     let mut out = vec![0u8; img.pixels.len()];
     for y in 0..h {

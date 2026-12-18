@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use imai_raw::inspect;
+use imai_raw::{Orientation, inspect};
 
 /// Runs `f` on a thread and fails if it does not finish within `limit`.
 fn within<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 'static) -> T {
@@ -49,4 +49,25 @@ fn crw_heap_cycles_finish_quickly() {
     });
     assert_eq!(i.0, Some(imai_raw::Format::Crw));
     assert!(i.1 < Duration::from_secs(2), "took {:?}", i.1);
+}
+
+/// A real 16 × 16 JPEG whose frame header is patched to claim `w` × `h` pixels.
+fn jpeg_claiming(w: u16, h: u16) -> Vec<u8> {
+    let mut j = imai_raw::fixtures::jpeg(16, 16);
+    let sof = j.windows(2).position(|m| m == [0xFF, 0xC0]).unwrap();
+    j[sof + 5..sof + 7].copy_from_slice(&h.to_be_bytes());
+    j[sof + 7..sof + 9].copy_from_slice(&w.to_be_bytes());
+    j
+}
+
+#[test]
+fn huge_jpeg_headers_are_refused_before_allocating() {
+    // 30000 × 30000 × 3 bytes would be 2.7 GB for a 100-byte file.
+    let j = jpeg_claiming(30_000, 30_000);
+    let err = imai_raw::decode::decode_jpeg(&j, Orientation::NORMAL, None).unwrap_err();
+    assert!(err.to_string().contains("too large"), "{err}");
+    // A fitted decode of the same header is scaled in the DCT domain first, but still refused:
+    // the header alone cannot be trusted.
+    let err = imai_raw::decode::decode_jpeg(&j, Orientation::NORMAL, Some((256, 256)));
+    assert!(err.is_err());
 }
