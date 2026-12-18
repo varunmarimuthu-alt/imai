@@ -87,7 +87,7 @@ jobs:
           PY
           du -sh samples
       - name: Check every sample
-        run: cargo run --release --locked -p imai-raw --features full-decode --example check_samples -- samples report.json
+        run: cargo run --release --locked -p imai-raw --features full-decode --example check_samples -- samples report.json crates/imai-raw/known-gaps.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

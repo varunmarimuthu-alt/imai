@@ -4,7 +4,10 @@
 //! Checks a folder of real camera files (the raw.pixls.us CC0 masterset in CI): every file
 //! must yield a decodable preview and sane metadata. Files are only read.
 //!
-//! `cargo run --release -p imai-raw --example check_samples -- <folder> [report.json]`
+//! `cargo run --release -p imai-raw --example check_samples -- <folder> [report.json] [known-gaps.txt]`
+//!
+//! Files listed in the known-gaps file (path, tab, reason) are reported separately and do not
+//! fail the run; every other problem does.
 //!
 //! Writes a Markdown summary to `$GITHUB_STEP_SUMMARY` when set, a JSON report if asked,
 //! and exits with status 1 if any file fails.
@@ -29,6 +32,7 @@ struct Row {
     pre_release: Option<bool>,
     ms: f64,
     problems: Vec<String>,
+    known_gap: Option<String>,
     notes: Vec<String>,
 }
 
@@ -114,6 +118,7 @@ fn check(path: &Path, root: &Path) -> Row {
         pre_release: None,
         ms: 0.0,
         problems: Vec::new(),
+        known_gap: None,
         notes: Vec::new(),
     };
     let f = match RawFile::open(path) {
@@ -176,8 +181,56 @@ fn check(path: &Path, root: &Path) -> Row {
     row
 }
 
+fn problems_md(md: &mut String, rows: &[Row], failed: &[&Row]) {
+    let gaps: Vec<&Row> = rows.iter().filter(|r| r.known_gap.is_some()).collect();
+    if !gaps.is_empty() {
+        let _ = writeln!(
+            md,
+            "\n### Known gaps (listed in known-gaps.txt)\n\n| File | Camera | Why |\n| --- | --- | --- |"
+        );
+        for r in &gaps {
+            let _ = writeln!(
+                md,
+                "| `{}` | {} | {} |",
+                r.path,
+                r.camera,
+                r.known_gap.as_deref().unwrap_or("")
+            );
+        }
+    }
+    if !failed.is_empty() {
+        let _ = writeln!(
+            md,
+            "\n### Failures\n\n| File | Camera | Problems |\n| --- | --- | --- |"
+        );
+        for r in failed {
+            let _ = writeln!(
+                md,
+                "| `{}` | {} | {} |",
+                r.path,
+                r.camera,
+                r.problems.join("; ")
+            );
+        }
+        let _ = writeln!(
+            md,
+            "\n<details><summary>Structure of failing files</summary>\n\n```"
+        );
+        for r in failed {
+            let _ = writeln!(md, "{}", r.path);
+            for n in &r.notes {
+                let _ = writeln!(md, "  {n}");
+            }
+        }
+        let _ = writeln!(md, "```\n</details>");
+    }
+}
+
 fn summary(rows: &[Row]) -> String {
-    let failed: Vec<&Row> = rows.iter().filter(|r| !r.problems.is_empty()).collect();
+    let failed: Vec<&Row> = rows
+        .iter()
+        .filter(|r| !r.problems.is_empty() && r.known_gap.is_none())
+        .collect();
     // Per format: files, failures, focus found.
     let mut by_format: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new();
     for r in rows {
@@ -199,9 +252,10 @@ fn summary(rows: &[Row]) -> String {
         .count();
     let _ = writeln!(
         md,
-        "## raw.pixls.us check: {} files, {} failed\n",
+        "## raw.pixls.us check: {} files, {} failed, {} known gaps\n",
         rows.len(),
-        failed.len()
+        failed.len(),
+        rows.iter().filter(|r| r.known_gap.is_some()).count()
     );
     let _ = writeln!(
         md,
@@ -223,32 +277,7 @@ fn summary(rows: &[Row]) -> String {
         cameras.len(),
         cameras.join(", ")
     );
-    if !failed.is_empty() {
-        let _ = writeln!(
-            md,
-            "\n### Failures\n\n| File | Camera | Problems |\n| --- | --- | --- |"
-        );
-        for r in &failed {
-            let _ = writeln!(
-                md,
-                "| `{}` | {} | {} |",
-                r.path,
-                r.camera,
-                r.problems.join("; ")
-            );
-        }
-        let _ = writeln!(
-            md,
-            "\n<details><summary>Structure of failing files</summary>\n\n```"
-        );
-        for r in &failed {
-            let _ = writeln!(md, "{}", r.path);
-            for n in &r.notes {
-                let _ = writeln!(md, "  {n}");
-            }
-        }
-        let _ = writeln!(md, "```\n</details>");
-    }
+    problems_md(&mut md, rows, &failed);
     let mut times: Vec<f64> = rows.iter().map(|r| r.ms).collect();
     times.sort_by(f64::total_cmp);
     if let Some(&p50) = times.get(times.len() / 2) {
@@ -272,10 +301,33 @@ fn main() -> std::io::Result<()> {
         std::process::exit(2);
     };
     let report = args.next().map(PathBuf::from);
+    let gaps: Vec<(String, String)> = args
+        .next()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| {
+            t.lines()
+                .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+                .filter_map(|l| {
+                    l.split_once('\t')
+                        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let mut list = Vec::new();
     files(&root, &mut list);
-    let rows: Vec<Row> = list.iter().map(|p| check(p, &root)).collect();
-    let failed: Vec<&Row> = rows.iter().filter(|r| !r.problems.is_empty()).collect();
+    let mut rows: Vec<Row> = list.iter().map(|p| check(p, &root)).collect();
+    for r in &mut rows {
+        if let Some((_, why)) = gaps.iter().find(|(p, _)| *p == r.path)
+            && !r.problems.is_empty()
+        {
+            r.known_gap = Some(why.clone());
+        }
+    }
+    let failed: Vec<&Row> = rows
+        .iter()
+        .filter(|r| !r.problems.is_empty() && r.known_gap.is_none())
+        .collect();
 
     let md = summary(&rows);
     let mut out = std::io::stdout().lock();

@@ -51,6 +51,9 @@ jobs:
           bin=$(cargo test --locked -p imai-cull --test input_untouched --no-run --message-format=json \
             | jq -r 'select(.executable != null) | .executable')
           sudo "$bin" --ignored
+      - name: Fuzz targets still compile (they live outside the workspace)
+        if: runner.os == 'Linux'
+        run: cargo check --manifest-path crates/imai-raw/fuzz/Cargo.toml --bins
       - name: Release build of imai
         run: cargo build --release --locked -p imai-app --bin imai
       - name: Smoke-check imai-cli
