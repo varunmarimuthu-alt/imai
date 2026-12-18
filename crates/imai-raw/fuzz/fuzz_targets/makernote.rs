@@ -21,7 +21,7 @@ fuzz_target!(|data: &[u8]| {
     let e = Entry { tag: 0x927C, typ: 7, count: len, value_at: 1, raw: 1 };
     let mut m = Metadata { make: Some(MAKES[usize::from(sel & 0x7F) % MAKES.len()].into()), ..Metadata::default() };
     let info = imai_raw::makernote::read(&t, &e, &mut m);
-    for (r, _) in info.previews {
+    for (r, _, _) in info.previews {
         assert!(r.end <= data.len());
     }
     if let Some(ifd) = t.ifd_at(1) {

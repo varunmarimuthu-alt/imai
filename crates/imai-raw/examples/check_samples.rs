@@ -176,21 +176,11 @@ fn check(path: &Path, root: &Path) -> Row {
     row
 }
 
-fn main() -> std::io::Result<()> {
-    let mut args = std::env::args_os().skip(1);
-    let Some(root) = args.next().map(PathBuf::from) else {
-        eprintln!("usage: check_samples <folder> [report.json]");
-        std::process::exit(2);
-    };
-    let report = args.next().map(PathBuf::from);
-    let mut list = Vec::new();
-    files(&root, &mut list);
-    let rows: Vec<Row> = list.iter().map(|p| check(p, &root)).collect();
+fn summary(rows: &[Row]) -> String {
     let failed: Vec<&Row> = rows.iter().filter(|r| !r.problems.is_empty()).collect();
-
     // Per format: files, failures, focus found.
     let mut by_format: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new();
-    for r in &rows {
+    for r in rows {
         let e = by_format
             .entry(if r.format.is_empty() {
                 "unrecognised"
@@ -247,6 +237,17 @@ fn main() -> std::io::Result<()> {
                 r.problems.join("; ")
             );
         }
+        let _ = writeln!(
+            md,
+            "\n<details><summary>Structure of failing files</summary>\n\n```"
+        );
+        for r in &failed {
+            let _ = writeln!(md, "{}", r.path);
+            for n in &r.notes {
+                let _ = writeln!(md, "  {n}");
+            }
+        }
+        let _ = writeln!(md, "```\n</details>");
     }
     let mut times: Vec<f64> = rows.iter().map(|r| r.ms).collect();
     times.sort_by(f64::total_cmp);
@@ -261,6 +262,22 @@ fn main() -> std::io::Result<()> {
             "{developed} file(s) had no embedded preview and were developed from raw data."
         );
     }
+    md
+}
+
+fn main() -> std::io::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let Some(root) = args.next().map(PathBuf::from) else {
+        eprintln!("usage: check_samples <folder> [report.json]");
+        std::process::exit(2);
+    };
+    let report = args.next().map(PathBuf::from);
+    let mut list = Vec::new();
+    files(&root, &mut list);
+    let rows: Vec<Row> = list.iter().map(|p| check(p, &root)).collect();
+    let failed: Vec<&Row> = rows.iter().filter(|r| !r.problems.is_empty()).collect();
+
+    let md = summary(&rows);
     let mut out = std::io::stdout().lock();
     writeln!(out, "{md}")?;
     if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") {
