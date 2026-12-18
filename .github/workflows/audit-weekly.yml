@@ -14,6 +14,9 @@ permissions:
 
 jobs:
   audit:
+    # Not plain "audit": that is the required audit-file check's name, and a dispatched run of
+    # this job on a PR commit would report a check of the same name.
+    name: Weekly cargo-audit
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
