@@ -77,9 +77,10 @@ pub fn read(t: &Tiff<'_>, entry: &Entry, m: &mut Metadata) -> MakerInfo {
     } else if raw.starts_with(b"AOC\0") || raw.starts_with(b"PENTAX \0") {
         pentax(t, at, raw, &mut info);
     } else if (make.starts_with("MINOLTA") || make.starts_with("KONICA MINOLTA"))
-        && let Some(ifd) = t.ifd_at(at) {
-            minolta(t, &ifd, &mut info);
-        }
+        && let Some(ifd) = t.ifd_at(at)
+    {
+        minolta(t, &ifd, &mut info);
+    }
     info
 }
 
