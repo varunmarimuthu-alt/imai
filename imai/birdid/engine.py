@@ -44,6 +44,8 @@ class Result:
     found_by: Literal["detector", "focus point", ""] = ""
     birds_in_frame: int = 0
     note: str = ""
+    expected_here: bool | None = None   # is the best guess on the place's list? None when no place was given
+    embedding: npt.NDArray[np.float32] | None = None   # kept so a result can be re-scored for another place
 
     @property
     def best(self) -> Guess | None:
@@ -72,9 +74,10 @@ class Engine:
         self.config = config or EngineConfig()
 
     def identify(self, img: RGB, focus: tuple[float, float] | None = None,
-                 allowed: npt.NDArray[np.int64] | None = None) -> Result:
+                 allowed: npt.NDArray[np.int64] | None = None, prior: npt.NDArray[np.float32] | None = None) -> Result:
         """`focus`: the camera's focus point as fractions (0..1) of width and height, if known.
-        `allowed`: species indices to choose from (a place's list); None means the whole world."""
+        `allowed`: species indices to choose from (a hard limit); None means the whole world.
+        `prior`: soft place weights from lists.place_prior (0 = expected here, negative = unusual here)."""
         cfg = self.config
         h, w = img.shape[:2]
         fpx = (focus[0] * w, focus[1] * h) if focus is not None else None
@@ -94,12 +97,22 @@ class Engine:
             return Result("no_bird", note="no animal found" if self.detector else "no detector and no focus point")
 
         emb = self.classifier.embed([crop(img, region)])
-        probs, idx = self.classifier.probabilities(emb, allowed)
+        result = self.score(emb, allowed, prior)
+        result.box, result.found_by, result.birds_in_frame = box, found, len(dets)
+        if found == "focus point":
+            result.status, result.note = "check", "found only by the focus point"
+        return result
+
+    def score(self, emb: npt.NDArray[np.float32], allowed: npt.NDArray[np.int64] | None = None,
+              prior: npt.NDArray[np.float32] | None = None) -> Result:
+        """Name the bird from its embedding. Separate from identify() so one photo can be scored for several places."""
+        cfg = self.config
+        probs, idx = self.classifier.probabilities(emb, allowed, prior)
         order = np.argsort(-probs)[: cfg.top_k]
         guesses = [Guess(self.taxonomy.species[int(idx[o])], int(idx[o]), float(probs[o])) for o in order]
-
         p1 = guesses[0].probability
         p2 = guesses[1].probability if len(guesses) > 1 else 0.0
-        sure = found == "detector" and p1 >= cfg.sure_probability and (p1 - p2) >= cfg.sure_margin
-        note = "" if sure else ("found only by the focus point" if found == "focus point" else "not sure")
-        return Result("identified" if sure else "check", guesses, box, found, len(dets), note)
+        expected = None if prior is None else bool(prior[guesses[0].index] >= 0)
+        sure = p1 >= cfg.sure_probability and (p1 - p2) >= cfg.sure_margin and expected is not False
+        note = "" if sure else ("not usually seen here" if expected is False else "not sure")
+        return Result("identified" if sure else "check", guesses, None, "detector", 0, note, expected, emb)

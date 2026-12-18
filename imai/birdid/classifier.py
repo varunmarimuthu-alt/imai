@@ -47,10 +47,17 @@ class Classifier:
         e = normalise_rows(next(iter(out.values())) if "embeddings" not in out else out["embeddings"])
         return normalise_rows(e.mean(axis=0, keepdims=True))[0]
 
-    def probabilities(self, embedding: F32, allowed: npt.NDArray[np.int64] | None = None) -> tuple[F32, npt.NDArray[np.int64]]:
-        """Softmax over the allowed species (all if None). Returns (probabilities, species indices), same order."""
+    def probabilities(self, embedding: F32, allowed: npt.NDArray[np.int64] | None = None,
+                      prior: F32 | None = None) -> tuple[F32, npt.NDArray[np.int64]]:
+        """Softmax over the allowed species (all if None). `prior` adds a log-weight per species (all species,
+        not just the allowed ones): 0 for species expected at the place, negative for the rest.
+        Returns (probabilities, species indices), same order."""
         idx = np.arange(len(self.text), dtype=np.int64) if allowed is None else np.asarray(allowed, dtype=np.int64)
         if idx.size == 0:
             raise ValueError("no species allowed")
         logits = (self.text[idx] @ embedding) * self.logit_scale
+        if prior is not None:
+            if prior.shape != (len(self.text),):
+                raise ValueError(f"prior has shape {prior.shape}, expected ({len(self.text)},)")
+            logits = logits + prior[idx]
         return softmax(logits.astype(np.float32)), idx

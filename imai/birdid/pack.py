@@ -20,13 +20,15 @@ import numpy as np
 
 from .classifier import Classifier
 from .detector import DetectorSpec
+from .lists import load_country_lists, load_gbif_keys
+from .places import Gazetteer
 from .engine import Engine, EngineConfig
 from .runtime import OnnxRunner
 from .taxonomy import Taxonomy
 
 FORMAT = 1
 MANIFEST = "manifest.json"
-DEFAULT_BASE_URL = "https://github.com/varunmarimuthu-alt/imai/releases/download/models-v1/"
+DEFAULT_BASE_URL = "https://github.com/varunmarimuthu-alt/imai/releases/download/models-v2/"
 CHUNK = 1 << 20
 
 Progress = Callable[[int, int, str], None]       # bytes done, bytes total, file name
@@ -90,6 +92,22 @@ class Pack:
                 raise PackError(f"model file damaged (checksum mismatch): {name}")
         return pack
 
+    @property
+    def has_places(self) -> bool:
+        return bool(self.manifest.get("places"))
+
+    def gazetteer(self) -> Gazetteer:
+        return Gazetteer.from_csv(self.path(self.manifest["places"]["gazetteer"]))
+
+    def country_lists(self) -> dict[str, list[int]]:
+        return load_country_lists(self.path(self.manifest["places"]["country_lists"]))
+
+    def gbif_keys(self) -> dict[int, list[int]]:
+        return load_gbif_keys(self.path(self.manifest["places"]["gbif_keys"]))
+
+    def country_names(self) -> dict[str, str]:
+        return {str(k): str(v) for k, v in (self.manifest["places"].get("country_names") or {}).items()}
+
     def engine(self, config: EngineConfig | None = None, allow_gpu: bool = True, threads: int = 0) -> Engine:
         m = self.manifest
         c, t = m["classifier"], m["text"]
@@ -130,6 +148,11 @@ def validate_manifest(m: Any) -> None:
         if det["layout"] not in ("e2e", "boxes_scores") or det["channels"] not in ("RGB", "BGR"):
             raise PackError("manifest detector layout or channel order not understood")
         referenced.append(det["file"])
+    places = m.get("places")
+    if places:
+        if not isinstance(places, dict) or any(k not in places for k in ("gazetteer", "country_lists", "gbif_keys")):
+            raise PackError("manifest section 'places' is incomplete")
+        referenced += [places["gazetteer"], places["country_lists"], places["gbif_keys"]]
     for name in referenced:
         if name not in files:
             raise PackError(f"manifest uses {name} but does not list it in files")
