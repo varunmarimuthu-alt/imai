@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod app;
+pub mod licences;
 pub mod logging;
 pub mod motion;
 pub mod theme;

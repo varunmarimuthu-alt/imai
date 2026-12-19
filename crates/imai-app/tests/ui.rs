@@ -40,7 +40,7 @@ fn open_shortcut_is_handled_without_blocking() {
     h.run();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
     h.run();
-    h.get_by_label("Opening folders arrives in Part 2.");
+    h.get_by_label("Opening folders is coming in the next update.");
 }
 
 #[test]
@@ -83,10 +83,239 @@ fn toolbar_icon_buttons_have_accessible_names() {
         "Compare (C)",
         "Survey (V)",
         "Identify species",
-        "Settings",
+        "Preferences (Ctrl+,)",
         "Shortcuts (F1)",
     ] {
         let by = egui_kittest::kittest::by().role(Role::Button).label(name);
         assert!(h.query(by).is_some(), "no button named {name:?}");
     }
+}
+
+#[test]
+fn menu_bar_has_file_options_preferences_about() {
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    for menu in ["File", "Options", "Preferences", "About"] {
+        h.get_by_role_and_label(Role::Button, menu);
+    }
+    let open_buttons = || {
+        egui_kittest::kittest::by()
+            .role(Role::Button)
+            .label_contains("Open folder")
+    };
+    assert_eq!(h.query_all(open_buttons()).count(), 1, "empty state only");
+    h.get_by_role_and_label(Role::Button, "File").click();
+    h.run();
+    // The menu adds a second "Open folder" button; pick it by where it is (the menu drops
+    // down under the menu bar, the empty-state button sits mid-window), so the test cannot
+    // pass by clicking the empty-state button instead.
+    let entry = h
+        .query_all(open_buttons())
+        .find(|n| n.rect().top() < 10.0 * imai_app::theme::UNIT)
+        .expect("an Open folder entry in the File menu");
+    entry.click();
+    h.run();
+    h.get_by_label("Opening folders is coming in the next update.");
+    assert_eq!(
+        h.query_all(open_buttons()).count(),
+        1,
+        "the menu closes after a click"
+    );
+}
+
+#[test]
+fn motion_preference_turns_animation_on_and_off() {
+    // The harness starts with the OS asking for reduced motion.
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    assert!(h.ctx.global_style().animation_time.abs() < f32::EPSILON);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Full").click();
+    h.run();
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        assert!(h.ctx.style_of(theme).animation_time > 0.0, "{theme:?}");
+    }
+    h.get_by_role_and_label(Role::Button, "Reduce").click();
+    h.run();
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        assert!(h.ctx.style_of(theme).animation_time.abs() < f32::EPSILON);
+    }
+    // Changing motion keeps the chosen theme.
+    h.get_by_role_and_label(Role::Button, "Light").click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Full").click();
+    h.run();
+    assert_eq!(h.ctx.theme(), egui::Theme::Light);
+}
+
+#[test]
+fn preferences_open_from_the_keyboard_and_change_the_theme() {
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.run();
+    h.get_by_label("Appearance");
+    h.get_by_role_and_label(Role::Button, "Light").click();
+    h.run();
+    h.run();
+    assert_eq!(
+        h.ctx.options(|o| o.theme_preference),
+        egui::ThemePreference::Light
+    );
+}
+
+#[test]
+fn about_shows_version_and_licence() {
+    let mut h = harness(egui::Theme::Light);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "About").click();
+    h.run();
+    h.get_by_label("About Imai").click();
+    h.run();
+    h.get_by_label(concat!("Version ", env!("CARGO_PKG_VERSION")));
+    h.get_by_label("Inter typeface");
+    h.get_by_label(
+        "Imai is free software under the GNU General Public License, version 3 or later. It \
+         comes with no warranty.",
+    );
+    // NOTICE.txt is Imai 1.x's and lists none of the Rust libraries, so it is not cited.
+    assert!(h.query_by_label_contains("NOTICE.txt").is_none());
+}
+
+#[test]
+fn options_menu_hides_the_status_bar() {
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    assert!(h.query_by_label("No folder open").is_some());
+    h.get_by_role_and_label(Role::Button, "Options").click();
+    h.run();
+    h.get_by_label("Status bar").click();
+    h.run();
+    assert!(h.query_by_label("No folder open").is_none());
+}
+
+#[test]
+fn shortcuts_are_spelled_out() {
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    h.get_by_label("Ctrl+,");
+    assert!(h.query_by_label("Ctrl+Comma").is_none());
+}
+
+/// The full-screen commands the app sent in the last frame.
+fn fullscreen_commands(h: &Harness<'_, ImaiApp>) -> Vec<bool> {
+    h.output()
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map(|v| {
+            v.commands
+                .iter()
+                .filter_map(|c| match c {
+                    egui::ViewportCommand::Fullscreen(f) => Some(*f),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn f11_follows_the_window_when_it_leaves_full_screen_by_itself() {
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    press_f11(&mut h);
+    assert_eq!(fullscreen_commands(&h), [true]);
+    // The window system leaves full screen on its own (not through Imai).
+    let root = egui::ViewportId::ROOT;
+    h.input_mut().viewports.entry(root).or_default().fullscreen = Some(false);
+    h.run();
+    // One press must go full screen again, not send a no-op "leave full screen".
+    press_f11(&mut h);
+    assert_eq!(fullscreen_commands(&h), [true]);
+}
+
+/// Presses F11 in a single frame, so that frame's output holds the command it sent.
+fn press_f11(h: &mut Harness<'_, ImaiApp>) {
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::F11,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+}
+
+#[test]
+fn shortcuts_read_cmd_on_macos_everywhere() {
+    let mut h = harness(egui::Theme::Dark);
+    h.ctx.set_os(egui::os::OperatingSystem::Mac);
+    h.run();
+    // Toolbar names, the Shortcuts panel and the empty state all follow the platform.
+    for name in ["Import card (Cmd+I)", "Preferences (Cmd+,)"] {
+        let by = egui_kittest::kittest::by().role(Role::Button).label(name);
+        assert!(h.query(by).is_some(), "no button named {name:?}");
+    }
+    h.get_by_label("Cmd+,");
+    assert!(h.query_by_label_contains("Ctrl").is_none());
+}
+
+#[test]
+fn escape_closes_the_front_window_but_only_the_menu_when_one_is_open() {
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "About").click();
+    h.run();
+    h.get_by_label("About Imai").click();
+    h.run();
+    assert!(h.query_by_label("Licence").is_some());
+    // With a menu open, Escape closes the menu and leaves the windows.
+    h.get_by_role_and_label(Role::Button, "Options").click();
+    h.run();
+    assert!(h.query_by_label("Status bar").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Status bar").is_none());
+    assert!(h.query_by_label("Licence").is_some());
+    // Then Escape closes About, and next Preferences.
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Licence").is_none());
+    assert!(h.query_by_label("Appearance").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Appearance").is_none());
+}
+
+#[test]
+fn licences_window_lists_the_rust_libraries() {
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "About").click();
+    h.run();
+    h.get_by_label("Licences and credits").click();
+    h.run();
+    h.get_by_label("Open-source libraries");
+    h.get_by_label_contains("Their licences, with the libraries each covers");
+    // The notices are scrolled into view from the top: the generated header shows.
+    h.get_by_label("Third-party software in Imai");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Open-source libraries").is_none());
+
+    // The About window's button opens the same window, in front of About.
+    h.get_by_role_and_label(Role::Button, "About").click();
+    h.run();
+    h.get_by_label("About Imai").click();
+    h.run();
+    h.get_by_label("Licences and credits…").click();
+    h.run();
+    h.get_by_label("Open-source libraries");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Open-source libraries").is_none());
+    assert!(h.query_by_label("Licence").is_some(), "About stays open");
 }

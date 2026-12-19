@@ -156,6 +156,24 @@ jobs:
         with: { tool: cargo-audit }
       - run: cargo audit --deny warnings
 
+  notices:
+    name: Third-party notices up to date
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-about@0.9.3 }
+      # --offline reads licence files only from the downloaded crates, so the result is the
+      # same on every machine.
+      - run: cargo fetch --locked
+      - run: cargo about generate --offline --locked --all-features -o THIRD-PARTY-NOTICES.txt about.hbs
+      - name: Fail if THIRD-PARTY-NOTICES.txt changed
+        run: |
+          if ! git diff --exit-code -- THIRD-PARTY-NOTICES.txt; then
+            echo "::error::THIRD-PARTY-NOTICES.txt is out of date. Run: cargo about generate --offline --locked --all-features -o THIRD-PARTY-NOTICES.txt about.hbs"
+            exit 1
+          fi
+
   reuse:
     name: REUSE (SPDX headers)
     runs-on: ubuntu-22.04
@@ -166,16 +184,22 @@ jobs:
   release-assets:
     name: Attach builds to the release
     if: startsWith(github.ref, 'refs/tags/v2.')
-    needs: [fmt, build, deny, audit, reuse, fuzz, bench]
+    needs: [fmt, build, deny, audit, notices, reuse, fuzz, bench]
     runs-on: ubuntu-22.04
     permissions: { contents: write }
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { pattern: "imai-*", path: out }
+      # The licence and the third-party notices travel with every build, as the MIT, Apache
+      # and BSD licences of Imai's libraries require.
       - run: |
+          for d in out/imai-linux-x64 out/imai-windows-x64; do
+            cp LICENSE.txt THIRD-PARTY-NOTICES.txt "$d/"
+          done
           cd out
-          tar -C imai-linux-x64 -czf "imai-${GITHUB_REF_NAME}-linux-x64.tar.gz" imai
-          (cd imai-windows-x64 && zip -q "../imai-${GITHUB_REF_NAME}-windows-x64.zip" imai.exe)
+          tar -C imai-linux-x64 -czf "imai-${GITHUB_REF_NAME}-linux-x64.tar.gz" imai LICENSE.txt THIRD-PARTY-NOTICES.txt
+          (cd imai-windows-x64 && zip -q "../imai-${GITHUB_REF_NAME}-windows-x64.zip" imai.exe LICENSE.txt THIRD-PARTY-NOTICES.txt)
       - uses: softprops/action-gh-release@v2
         with:
           files: |
