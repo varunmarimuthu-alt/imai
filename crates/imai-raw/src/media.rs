@@ -102,10 +102,11 @@ mod imp {
     use sysinfo::Disks;
 
     pub(super) fn is_removable(path: &Path) -> bool {
-        let disks = Disks::new_with_refreshed_list();
+        let Ok(disks) = Disks::new_with_refreshed_list() else {
+            return false;
+        };
         // The disk whose mount point is the longest prefix of the path holds it.
         disks
-            .list()
             .iter()
             .filter(|d| path.starts_with(d.mount_point()))
             .max_by_key(|d| d.mount_point().as_os_str().len())
