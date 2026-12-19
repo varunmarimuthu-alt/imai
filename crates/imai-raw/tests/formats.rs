@@ -344,3 +344,23 @@ fn further_formats_carry_their_own_metadata() {
         Some(expect::ISO)
     );
 }
+
+/// Copying a file into memory (removable cards) reads exactly what mapping it does.
+#[test]
+fn copied_and_mapped_reads_agree() {
+    use imai_raw::ReadMode;
+    let dir = tempfile::tempdir().unwrap();
+    for (_, name, bytes) in fixtures::all() {
+        let p = dir.path().join(name);
+        std::fs::write(&p, &bytes).unwrap();
+        let mapped = RawFile::open_with(&p, ReadMode::Mapped).unwrap();
+        let copied = RawFile::open_with(&p, ReadMode::Copied).unwrap();
+        assert!(!mapped.is_copied() && copied.is_copied(), "{name}");
+        assert_eq!(mapped.preview_bytes(), copied.preview_bytes(), "{name}");
+        assert_eq!(
+            format!("{:?}", mapped.metadata()),
+            format!("{:?}", copied.metadata()),
+            "{name}"
+        );
+    }
+}

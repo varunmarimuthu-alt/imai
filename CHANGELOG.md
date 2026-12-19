@@ -8,8 +8,9 @@ All notable changes. Versions follow `major.minor.patch`.
 
 - Imai 2 reads every common RAW format without decoding it: NEF (including HE and HE*), NRW,
   CR2, CR3, CRW, ARW/SR2/SRF, RAF, DNG (including GoPro GPR), ORF, RW2, RWL, PEF, SRW, IIQ,
-  MOS, MEF, 3FR/FFF, ERF, KDC/DCR, MRW and X3F, plus camera JPEGs. Anything else that the
-  built-in RAW decoder knows is recognised too.
+  MOS, MEF, 3FR/FFF, ERF, KDC/DCR, MRW and X3F, plus camera JPEGs. Other RAW files that the
+  built-in RAW decoder knows are recognised too. Videos, sidecars and broken files are skipped,
+  never decoded.
 - It finds the largest embedded preview and a small thumbnail in a few microseconds, and
   shows a 320-pixel thumbnail of a 45-megapixel Nikon file in under a millisecond.
 - It reads the camera, lens, exposure, capture time to a fraction of a second, GPS and burst
@@ -17,6 +18,10 @@ All notable changes. Versions follow `major.minor.patch`.
   photos. Nikon pre-release capture frames are flagged, in JPEGs too.
 - Files with no usable preview inside get one developed from the raw data, and if the largest
   preview inside a file is damaged, the next largest is shown instead.
+- Photos on a memory card are copied into memory before they are read, so pulling the card
+  out by mistake cannot crash Imai. Nothing is ever written to the card.
+- A focus box is shown only where Imai is sure where it goes: not for Canon compacts, and for
+  Sony without a box size unless the camera marked it valid.
 - Built and tested on Windows and Linux; the code is ready for macOS, which comes later.
 - `imai-cli inspect <file>` prints everything Imai reads from a file as JSON.
 

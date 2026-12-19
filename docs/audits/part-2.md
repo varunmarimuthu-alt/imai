@@ -93,3 +93,27 @@ is a separate PR (#14).
 - Any real Z8/Z9 pre-release capture JPEG.
 - macOS app start-up on a real Mac (CI builds and tests only).
 - Benchmarks with a cold disk cache (CI files are in the page cache).
+
+## Owner decisions after the independent audit
+
+Recorded from the owner's answers to the open questions in `part-2-independent.md`:
+
+- **rawler fallback (finding 9):** only files with a RAW extension (`imai_raw::RAW_EXTENSIONS`)
+  reach rawler. Videos, sidecars and broken files return `NotRecognised`; the importer counts
+  them and tells the user how many were skipped (the count and the message arrive with folder
+  opening).
+- **Removable media (finding 14):** `RawFile::open` copies files on removable media into
+  memory (`ReadMode::Copied`) and maps files on fixed disks. Detection: sysfs on Linux (USB and
+  MMC buses count, as card readers often report `removable = 0`), `sysinfo` disks elsewhere.
+  The importer will warn the user not to pull the card while an import runs. Copies are capped
+  at 1 GiB; anything larger is not a photo and is skipped unread.
+- **Unverified layouts (finding 15):** when unsure, no focus box. Canon AFInfo2 is used only on
+  EOS bodies; Sony's FocusFrameSize counts only with its validity flag set (otherwise the point
+  is reported with no box). Olympus inline CameraSettings and the "sane metadata" bar stay as
+  they are until real files show a problem.
+- **Real files (finding 8):** the owner will supply Z8 NEFs (HE* included); pre-release bursts
+  later.
+
+Not tested: removable-media detection on a real card (Linux and Windows); the Windows path
+compiles in CI but has no test of a removable drive.
+

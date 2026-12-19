@@ -57,9 +57,14 @@ the manual `raw-samples` workflow, each checked against its published SHA-256.
 ## Unsafe code
 
 The only `unsafe` code is in `crates/imai-raw/src/mmap.rs` (memory-mapping a file read-only).
-The residual risk: if another program changes a file in place while it is mapped, Imai sees the
-bytes change (undefined behaviour in Rust terms), and if the file is truncated or the card is
-removed, Imai crashes. The file cannot be corrupted through the mapping. See docs/audits/part-1.md.
+Files on removable media (cards, card readers, USB sticks) are never mapped: they are copied into
+memory with an ordinary read, so pulling the card out mid-read gives an error, not a crash.
+Removable media is detected from sysfs on Linux and from the system's disk list (the `sysinfo`
+crate, disk feature only) elsewhere; that only reads system information and sends nothing.
+The residual risk, for files on fixed disks: if another program changes a file in place while it
+is mapped, Imai sees the bytes change (undefined behaviour in Rust terms), and if the file is
+truncated, Imai crashes. The file cannot be corrupted through the mapping. See
+docs/audits/part-1.md.
 
 ## Dependencies
 
