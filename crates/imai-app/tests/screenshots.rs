@@ -84,5 +84,14 @@ fn screenshots_of_both_themes() {
             h.run();
         }
         save(&mut h, format!("{name}-about.png"));
+        h.key_press(egui::Key::Escape);
+        h.run();
+        h.get_by_role_and_label(Role::Button, "About").click();
+        h.run();
+        h.get_by_label("Licences and credits").click();
+        for _ in 0..3 {
+            h.run();
+        }
+        save(&mut h, format!("{name}-licences.png"));
     }
 }

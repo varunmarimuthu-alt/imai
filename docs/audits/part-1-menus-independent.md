@@ -131,3 +131,22 @@ under *Unreleased*.
   F11 or Ctrl+Q.
 - A screen reader (accesskit names are checked through the tree only).
 - macOS (set aside); the "Cmd" text is checked with egui's OS override only.
+
+## Owner decisions
+
+- **Finding 3 (notices not shipped):** fixed. `cargo about` generates THIRD-PARTY-NOTICES.txt
+  (`about.toml`, `about.hbs`) offline from the locked dependencies of the Windows and Linux
+  builds, all features. The file is committed, compiled into the app, and copied into both
+  release archives with LICENSE.txt. The CI job "Third-party notices up to date" fails if it is
+  stale, and is added to the ruleset's required checks.
+- **Finding 10 ("Licences and credits" duplicate):** it now opens its own Licences window
+  (offset from About so both stay visible), reachable from the About menu and from a button in
+  About. Escape closes it first.
+- **Folder opening:** the status text no longer names a part ("coming in the next update");
+  folder opening is built in Part 3 whether or not its prompt asks for it.
+- **Finding 11 (shortcuts while a menu is open; Quit without asking):** deferred until there are
+  culling decisions to lose; recorded in the follow-up issue.
+- **Finding 12 (windows open in the same spot):** the Licences window is offset; Preferences and
+  About overlapping is in the follow-up issue.
+- **Self-audit:** this independent audit stands in for one, by the owner's decision.
+

@@ -40,7 +40,7 @@ fn open_shortcut_is_handled_without_blocking() {
     h.run();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
     h.run();
-    h.get_by_label("Opening folders arrives in Part 2.");
+    h.get_by_label("Opening folders is coming in the next update.");
 }
 
 #[test]
@@ -115,7 +115,7 @@ fn menu_bar_has_file_options_preferences_about() {
         .expect("an Open folder entry in the File menu");
     entry.click();
     h.run();
-    h.get_by_label("Opening folders arrives in Part 2.");
+    h.get_by_label("Opening folders is coming in the next update.");
     assert_eq!(
         h.query_all(open_buttons()).count(),
         1,
@@ -288,4 +288,34 @@ fn escape_closes_the_front_window_but_only_the_menu_when_one_is_open() {
     h.key_press(egui::Key::Escape);
     h.run();
     assert!(h.query_by_label("Appearance").is_none());
+}
+
+#[test]
+fn licences_window_lists_the_rust_libraries() {
+    let mut h = harness(egui::Theme::Dark);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "About").click();
+    h.run();
+    h.get_by_label("Licences and credits").click();
+    h.run();
+    h.get_by_label("Open-source libraries");
+    h.get_by_label_contains("Their licences, with the libraries each covers");
+    // The notices are scrolled into view from the top: the generated header shows.
+    h.get_by_label("Third-party software in Imai");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Open-source libraries").is_none());
+
+    // The About window's button opens the same window, in front of About.
+    h.get_by_role_and_label(Role::Button, "About").click();
+    h.run();
+    h.get_by_label("About Imai").click();
+    h.run();
+    h.get_by_label("Licences and credits…").click();
+    h.run();
+    h.get_by_label("Open-source libraries");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Open-source libraries").is_none());
+    assert!(h.query_by_label("Licence").is_some(), "About stays open");
 }

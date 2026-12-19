@@ -15,8 +15,11 @@ Imai 2, a rewrite in Rust for Windows and Linux, begins. Imai 1.x stays the vers
   panel, toolbar, status bar, full screen), **Preferences** (theme and motion, plus a Preferences
   window with Ctrl+,) and **About** (version, licence and credits). Shortcuts are shown spelled
   out, such as Ctrl+O, or Cmd+O on a Mac. Escape closes the Preferences and About windows.
+- **About → Licences and credits** opens its own window with Imai's licence, the credits and
+  the full licence text of every open-source library Imai is built with. The same text ships
+  as THIRD-PARTY-NOTICES.txt beside every download.
 - An empty start screen ("Open a folder or card", Ctrl+O) and a Shortcuts panel (F1). Opening
-  folders arrives in the next part.
+  folders comes in the next update.
 - The safety core: every file Imai will write goes through one guarded writer that refuses to
   touch the folder or card you cull, never overwrites, and writes through a temporary file.
   Tests check the input is byte-identical after every operation.
