@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: raw.pixls.us samples
+
+# Manual: checks that every file in the raw.pixls.us masterset (public-domain/CC0 samples
+# only) yields a decodable preview and sane metadata. Runs from the Actions tab
+# (workflow_dispatch) or when a PR gets the "raw-samples" label. No photo is committed;
+# samples are downloaded into the runner and cached by their checksum list.
+on:
+  workflow_dispatch:
+    inputs:
+      make:
+        description: "Only this maker's folder (e.g. Nikon); empty for all"
+        required: false
+        default: ""
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: raw-samples-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'raw-samples')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with: { key: raw-samples }
+      - name: Sample list (checksums)
+        run: |
+          curl -fsSL --retry 5 https://raw.pixls.us/data-unique/filelist.sha256 -o filelist.sha256
+          wc -l filelist.sha256
+      - uses: actions/cache@v4
+        with:
+          path: samples
+          key: rpu-data-unique-${{ hashFiles('filelist.sha256') }}
+          restore-keys: rpu-data-unique-
+      - name: Download the CC0 masterset over HTTPS and verify each file
+        env:
+          MAKE_FILTER: ${{ inputs.make }}
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures, hashlib, os, pathlib, sys, urllib.parse, urllib.request
+          make = os.environ.get("MAKE_FILTER", "").strip()
+          base = "https://raw.pixls.us/data-unique/"
+          root = pathlib.Path("samples")
+          entries = []
+          for line in open("filelist.sha256", encoding="utf-8"):
+              line = line.rstrip("\n")
+              if not line.strip():
+                  continue
+              digest, rel = line.split(None, 1)
+              rel = rel.lstrip("*").removeprefix("./")
+              if make and not rel.startswith(make + "/"):
+                  continue
+              entries.append((digest, rel))
+          def fetch(item):
+              digest, rel = item
+              dest = root / rel
+              if dest.exists() and hashlib.sha256(dest.read_bytes()).hexdigest() == digest:
+                  return None
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              url = base + urllib.parse.quote(rel)
+              for attempt in range(4):
+                  try:
+                      data = urllib.request.urlopen(url, timeout=300).read()
+                      if hashlib.sha256(data).hexdigest() != digest:
+                          return f"checksum mismatch: {rel}"
+                      dest.write_bytes(data)
+                      return None
+                  except Exception as e:
+                      err = f"{rel}: {e}"
+              return err
+          with concurrent.futures.ThreadPoolExecutor(8) as pool:
+              errors = [e for e in pool.map(fetch, entries) if e]
+          print(f"{len(entries)} samples, {len(errors)} download problems")
+          for e in errors[:50]:
+              print("::warning::" + e)
+          sys.exit(1 if len(errors) > len(entries) // 50 else 0)
+          PY
+          du -sh samples
+      - name: Check every sample
+        run: cargo run --release --locked -p imai-raw --features full-decode --example check_samples -- samples report.json crates/imai-raw/known-gaps.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: raw-samples-report
+          path: report.json
+          if-no-files-found: ignore

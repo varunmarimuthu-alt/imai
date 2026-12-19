@@ -3,8 +3,10 @@
 # CLAUDE.md: standing rules for every session
 
 Imai 2 is a Rust rewrite of Imai, a GPL-3.0-or-later RAW culling app for wildlife photographers,
-for Windows and Linux. These rules hold for every session and every part. If a task seems to
-need breaking one, stop and ask the owner.
+for every desktop platform. Windows and Linux are built and tested now; macOS is set aside
+for the moment, but nothing may depend on one operating system except behind a `cfg` with an
+equivalent for the others, so it can return. These rules hold for every session and every
+part. If a task seems to need breaking one, stop and ask the owner.
 
 ## Data safety (never negotiable)
 

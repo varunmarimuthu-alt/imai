@@ -2,30 +2,104 @@
   "name": "Protect main and next",
   "target": "branch",
   "enforcement": "active",
-  "conditions": { "ref_name": { "include": ["refs/heads/main", "refs/heads/next"], "exclude": [] } },
+  "conditions": {
+    "ref_name": {
+      "include": [
+        "refs/heads/main",
+        "refs/heads/next"
+      ],
+      "exclude": []
+    }
+  },
   "rules": [
-    { "type": "deletion" },
-    { "type": "non_fast_forward" },
-    { "type": "required_linear_history" },
-    { "type": "pull_request", "parameters": {
+    {
+      "type": "deletion"
+    },
+    {
+      "type": "non_fast_forward"
+    },
+    {
+      "type": "required_linear_history"
+    },
+    {
+      "type": "pull_request",
+      "parameters": {
         "required_approving_review_count": 0,
         "dismiss_stale_reviews_on_push": false,
         "require_code_owner_review": false,
         "require_last_push_approval": false,
         "required_review_thread_resolution": true,
-        "allowed_merge_methods": ["squash", "rebase"] } },
-    { "type": "required_status_checks", "parameters": {
+        "allowed_merge_methods": [
+          "squash",
+          "rebase"
+        ]
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
         "strict_required_status_checks_policy": false,
         "do_not_enforce_on_create": true,
         "required_status_checks": [
-          { "context": "rustfmt" },
-          { "context": "Clippy, test, build (ubuntu-22.04)" },
-          { "context": "Clippy, test, build (windows-latest)" },
-          { "context": "Screenshots (both themes)" },
-          { "context": "cargo-deny" },
-          { "context": "cargo-audit" },
-          { "context": "REUSE (SPDX headers)" },
-          { "context": "audit" }
-        ] } }
+          {
+            "context": "rustfmt"
+          },
+          {
+            "context": "Clippy, test, build (ubuntu-22.04)"
+          },
+          {
+            "context": "Clippy, test, build (windows-latest)"
+          },
+          {
+            "context": "Screenshots (both themes)"
+          },
+          {
+            "context": "cargo-deny"
+          },
+          {
+            "context": "cargo-audit"
+          },
+          {
+            "context": "REUSE (SPDX headers)"
+          },
+          {
+            "context": "audit"
+          },
+          {
+            "context": "Benchmarks (Z8 preview < 15 ms)"
+          },
+          {
+            "context": "Fuzz (tiff, 60 s)"
+          },
+          {
+            "context": "Fuzz (bmff, 60 s)"
+          },
+          {
+            "context": "Fuzz (raf, 60 s)"
+          },
+          {
+            "context": "Fuzz (jpeg, 60 s)"
+          },
+          {
+            "context": "Fuzz (makernote, 60 s)"
+          },
+          {
+            "context": "Fuzz (inspect, 60 s)"
+          },
+          {
+            "context": "Fuzz (decode, 60 s)"
+          },
+          {
+            "context": "Fuzz (crw, 60 s)"
+          },
+          {
+            "context": "Fuzz (mrw, 60 s)"
+          },
+          {
+            "context": "Fuzz (x3f, 60 s)"
+          }
+        ]
+      }
+    }
   ]
 }

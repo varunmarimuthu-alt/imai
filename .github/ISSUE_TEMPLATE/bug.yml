@@ -20,7 +20,7 @@ body:
     id: os
     attributes:
       label: Operating system
-      options: [Windows 11, Windows 10, "Linux (X11)", "Linux (Wayland)", Other]
+      options: [Windows 11, Windows 10, macOS, "Linux (X11)", "Linux (Wayland)", Other]
     validations: { required: true }
   - type: input
     id: camera

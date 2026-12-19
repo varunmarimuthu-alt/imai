@@ -9,7 +9,7 @@ touched.
 
 ## Imai 2 is in progress
 
-Imai 2 is a rewrite in Rust for Windows and Linux: faster start-up and decoding, a smaller
+Imai 2 is a rewrite in Rust for Windows and Linux, written so it can come to macOS later: faster start-up and decoding, a smaller
 download, and the same promise that the folder or card you cull is only ever read. It is being
 built in parts on the `next` branch; see the
 [milestones](https://github.com/varunmarimuthu-alt/imai/milestones) for progress.
@@ -29,7 +29,8 @@ On Linux, also install the usual windowing libraries (`libxkbcommon-dev`, `libwa
 cargo run -p imai-app --bin imai
 ```
 
-Logs go to `%LOCALAPPDATA%\Imai\logs` on Windows and `~/.local/state/imai/logs` on Linux.
+Logs go to `%LOCALAPPDATA%\Imai\logs` on Windows, `~/Library/Logs/Imai` on macOS and
+`~/.local/state/imai/logs` on Linux.
 
 ## Safety
 
