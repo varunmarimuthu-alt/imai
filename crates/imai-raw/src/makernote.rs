@@ -264,7 +264,19 @@ fn canon(t: &Tiff<'_>, ifd: &Ifd, m: &mut Metadata, info: &mut MakerInfo) {
         m.lens = ifd.get(0x0095).and_then(|e| t.text(e));
     }
     if let Some(e) = ifd.get(0x0026).or_else(|| ifd.get(0x003C)) {
-        canon_af2(t, e, m, info);
+        // The Y direction of AFInfo2 is documented for EOS bodies only. On PowerShot and
+        // other compacts it is unverified, so no focus box is shown rather than a wrong one.
+        let eos = m
+            .model
+            .as_deref()
+            .is_some_and(|s| s.to_ascii_uppercase().contains("EOS"));
+        if eos {
+            canon_af2(t, e, m, info);
+        } else {
+            m.notes.push(
+                "focus: Canon AF points not shown for non-EOS cameras (layout unverified)".into(),
+            );
+        }
     }
 }
 
@@ -375,9 +387,16 @@ fn sony(t: &Tiff<'_>, ifd: &Ifd, m: &mut Metadata, info: &mut MakerInfo) {
             .map(|v| (v, tg))
     });
     if let Some((v, tg)) = loc {
-        let frame = ifd
-            .get(0x2037)
-            .and_then(|e| Some((t.uint(e, 0)?, t.uint(e, 1)?)));
+        // FocusFrameSize is width, height, valid. Without a non-zero validity flag the size
+        // is not trusted: the point is still reported, but with no box around it.
+        let frame = ifd.get(0x2037).and_then(|e| {
+            let valid = t.uint(e, 2).is_some_and(|v| v != 0);
+            valid.then_some((t.uint(e, 0)?, t.uint(e, 1)?))
+        });
+        if frame.is_none() {
+            m.notes
+                .push("focus: Sony focus frame size not marked valid; point only".into());
+        }
         let (w, h) = frame.map_or((0.0, 0.0), |(a, b)| (f64::from(a), f64::from(b)));
         info.focus = Some(SensorFocus {
             cx: f64::from(v[2]),
@@ -550,9 +569,45 @@ mod tests {
             let f = &f;
             let t = Tiff::parse(Bytes::new(f, Endian::Little), 0).unwrap();
             let ifd = t.ifd(t.first_ifd).unwrap();
-            let mut m = Metadata::default();
+            let mut m = Metadata {
+                model: Some("Canon EOS R5".into()),
+                ..Metadata::default()
+            };
             let focus = read_canon(&t, &ifd, &mut m).focus.unwrap();
             assert_eq!((focus.cx, focus.cy), (1500.0, 3000.0), "{endian:?}");
+            // The same record from a PowerShot is not trusted: no focus box.
+            let mut m = Metadata {
+                model: Some("Canon PowerShot G7 X".into()),
+                ..Metadata::default()
+            };
+            assert!(read_canon(&t, &ifd, &mut m).focus.is_none(), "{endian:?}");
+            assert!(m.notes.iter().any(|n| n.contains("non-EOS")));
+        }
+    }
+
+    /// Sony's focus frame size counts only when its validity flag is set.
+    #[test]
+    fn sony_frame_size_needs_its_validity_flag() {
+        for (frame, want) in [
+            (vec![300, 300, 1], (300.0, 300.0)),
+            (vec![300, 300, 0], (0.0, 0.0)),
+            (vec![300, 300], (0.0, 0.0)),
+        ] {
+            let f = tiff(
+                Endian::Little,
+                42,
+                &[Spec::default()
+                    .with(0x2027, Val::Short(vec![8640, 5760, 6480, 1440]))
+                    .with(0x2037, Val::Short(frame.clone()))],
+            );
+            let t = Tiff::parse(Bytes::new(&f, Endian::Little), 0).unwrap();
+            let ifd = t.ifd(t.first_ifd).unwrap();
+            let mut m = Metadata::default();
+            let mut info = MakerInfo::default();
+            sony(&t, &ifd, &mut m, &mut info);
+            let focus = info.focus.unwrap();
+            assert_eq!((focus.cx, focus.cy), (6480.0, 1440.0), "{frame:?}");
+            assert_eq!((focus.w, focus.h), want, "{frame:?}");
         }
     }
 }

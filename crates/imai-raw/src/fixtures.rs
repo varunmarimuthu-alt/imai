@@ -602,7 +602,7 @@ pub fn cr3(orientation: u16) -> Vec<u8> {
 fn sony_note() -> Spec {
     Spec::default()
         .with(0x2027, Val::Short(vec![8640, 5760, 6480, 1440])) // 0.75, 0.25
-        .with(0x2037, Val::Short(vec![300, 300]))
+        .with(0x2037, Val::Short(vec![300, 300, 1])) // width, height, valid
         .with(0xB049, Val::Short(vec![2]))
         .with(0xB04A, Val::Short(vec![3]))
 }
