@@ -3,8 +3,8 @@
 
 //! The read-only RAW engine.
 //!
-//! Given a path, [`RawFile::open`] memory-maps the file read-only and reads, without decoding
-//! the raw data:
+//! Given a path, [`RawFile::open`] opens the file read-only (memory-mapped from a fixed disk,
+//! copied into memory from a removable card) and reads, without decoding the raw data:
 //! - the largest embedded JPEG preview and a small thumbnail;
 //! - metadata: camera, lens, exposure, capture time with sub-seconds, orientation, GPS, burst
 //!   hints, and the focus point (Nikon, Canon, Sony) in the upright preview's coordinates.
@@ -36,6 +36,7 @@ pub mod full;
 pub mod inspect;
 pub mod jpeg;
 pub mod makernote;
+pub mod media;
 pub mod mmap;
 pub mod model;
 pub mod mrw;
@@ -65,7 +66,8 @@ pub enum RawError {
         #[source]
         source: std::io::Error,
     },
-    /// The bytes are not a format Imai reads.
+    /// The bytes are not a format Imai reads. Callers importing a folder count these files as
+    /// skipped.
     #[error("not a supported RAW or JPEG file")]
     NotRecognised,
     /// The file has no displayable embedded JPEG.
@@ -79,7 +81,36 @@ pub enum RawError {
     Unsupported(String),
 }
 
-/// An open, memory-mapped file and what was read from it.
+/// How [`RawFile::open_with`] reads a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReadMode {
+    /// Copy from removable media, map from fixed disks (decided by [`media::is_removable`]).
+    #[default]
+    Auto,
+    /// Memory-map the file: fastest, for fixed disks.
+    Mapped,
+    /// Copy the whole file into memory first: for cards that may be pulled out.
+    Copied,
+}
+
+/// File extensions handed to rawler when Imai's own parsers do not recognise the file. Any
+/// other file that the parsers reject (a video, a sidecar, a damaged file) is skipped without
+/// being read further.
+pub const RAW_EXTENSIONS: &[&str] = &[
+    "3fr", "ari", "arw", "bay", "cap", "cr2", "cr3", "crw", "dcr", "dcs", "dng", "drf", "eip",
+    "erf", "fff", "gpr", "iiq", "k25", "kdc", "mdc", "mef", "mos", "mrw", "nef", "nrw", "orf",
+    "ori", "pef", "ptx", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
+];
+
+/// True if `path` has one of the [`RAW_EXTENSIONS`] (any case).
+#[must_use]
+pub fn has_raw_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| RAW_EXTENSIONS.iter().any(|r| r.eq_ignore_ascii_case(e)))
+}
+
+/// An open file (mapped or copied, read-only) and what was read from it.
 #[derive(Debug)]
 pub struct RawFile {
     map: MappedFile,
@@ -87,21 +118,48 @@ pub struct RawFile {
 }
 
 impl RawFile {
-    /// Opens `path` read-only and inspects it.
+    /// Opens `path` read-only and inspects it, copying it into memory first if it is on a
+    /// removable card ([`ReadMode::Auto`]).
     ///
     /// # Errors
     /// [`RawError::Io`] if it cannot be read, [`RawError::NotRecognised`] if it is not a
-    /// supported format.
+    /// supported format (count it as skipped).
     pub fn open(path: &Path) -> Result<Self, RawError> {
-        let map = MappedFile::open(path)?;
+        Self::open_with(path, ReadMode::Auto)
+    }
+
+    /// Opens `path` read-only with the given [`ReadMode`]. Importers decide the mode once per
+    /// folder with [`media::is_removable`] instead of letting every file ask.
+    ///
+    /// With the `full-decode` feature, a file the fast parsers do not recognise is passed to
+    /// rawler only if it has a RAW extension ([`RAW_EXTENSIONS`]).
+    ///
+    /// # Errors
+    /// As [`RawFile::open`].
+    pub fn open_with(path: &Path, mode: ReadMode) -> Result<Self, RawError> {
+        let copy = match mode {
+            ReadMode::Auto => media::is_removable(path),
+            ReadMode::Mapped => false,
+            ReadMode::Copied => true,
+        };
+        let map = if copy {
+            MappedFile::read(path)?
+        } else {
+            MappedFile::open(path)?
+        };
         let inspection = match inspect(map.bytes()) {
             Ok(i) => i,
-            // With full-decode, formats the fast parsers do not know go to rawler.
+            // With full-decode, RAW files the fast parsers do not know go to rawler.
             #[cfg(feature = "full-decode")]
-            Err(RawError::NotRecognised) => full::probe(path)?,
+            Err(RawError::NotRecognised) if has_raw_extension(path) => full::probe(path)?,
             Err(e) => return Err(e),
         };
         Ok(Self { map, inspection })
+    }
+
+    /// True if the file was copied into memory (removable media) rather than mapped.
+    pub fn is_copied(&self) -> bool {
+        self.map.is_copied()
     }
 
     /// The path it was opened from.

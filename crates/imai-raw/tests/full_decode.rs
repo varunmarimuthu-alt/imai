@@ -69,3 +69,21 @@ fn unknown_containers_are_offered_to_rawler_then_refused() {
         Err(RawError::NotRecognised | RawError::Decode(_))
     ));
 }
+
+/// Only files with a RAW extension reach rawler; a video or other file is skipped as
+/// "not recognised" without being decoded.
+#[test]
+fn non_raw_files_skip_rawler() {
+    let dir = tempfile::tempdir().unwrap();
+    let junk = vec![0x42u8; 64 * 1024];
+    for name in ["clip.mp4", "clip.MOV", "notes.xmp", "noext"] {
+        let p = dir.path().join(name);
+        std::fs::write(&p, &junk).unwrap();
+        assert!(
+            matches!(RawFile::open(&p), Err(RawError::NotRecognised)),
+            "{name}"
+        );
+    }
+    assert!(imai_raw::has_raw_extension(std::path::Path::new("a.KDC")));
+    assert!(!imai_raw::has_raw_extension(std::path::Path::new("a.mp4")));
+}
