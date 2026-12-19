@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Read-only memory mapping of RAW files.
+//! Read-only access to RAW files: memory-mapped from fixed disks, or copied into memory from
+//! removable cards (see [`crate::ReadMode`]).
 //!
 //! This is the only module in the workspace allowed to use `unsafe`. Each block states why it
 //! is sound and what the caller can still observe.
@@ -15,14 +16,25 @@ use memmap2::{Mmap, MmapOptions};
 
 use crate::RawError;
 
-/// A file mapped read-only into memory.
+/// The largest file [`MappedFile::read`] copies into memory. No RAW comes close (a 150 MP
+/// IIQ is about 300 MB); anything bigger is a video or not a photo.
+pub const MAX_COPY: u64 = 1 << 30;
+
+/// A file's bytes, read-only: mapped into memory, or copied into it.
 ///
 /// Empty files are not mapped (mapping zero bytes fails on some systems); they read as an
 /// empty slice.
 #[derive(Debug)]
 pub struct MappedFile {
     path: PathBuf,
-    map: Option<Mmap>,
+    data: Data,
+}
+
+#[derive(Debug)]
+enum Data {
+    Empty,
+    Mapped(Mmap),
+    Copied(Vec<u8>),
 }
 
 impl MappedFile {
@@ -42,7 +54,7 @@ impl MappedFile {
         if len == 0 {
             return Ok(Self {
                 path: path.to_path_buf(),
-                map: None,
+                data: Data::Empty,
             });
         }
         // SAFETY: `Mmap::map` is unsafe because the returned `&[u8]` promises that the bytes
@@ -58,23 +70,64 @@ impl MappedFile {
         //   SIGBUS or EXCEPTION_IN_PAGE_ERROR.
         // Imai accepts this because cameras and Imai never rewrite a RAW in place, and tools
         // that replace files write a new file and rename it, which leaves this mapping intact.
-        // Callers must keep the damage bounded: copy a region out once before parsing it,
-        // bounds-check every offset against `len()`, and never rely on two reads agreeing.
-        // Removable media should use plain reads instead (see docs/audits/part-1.md).
+        // The parsers bound the damage: every offset is checked against the slice's length
+        // and nothing relies on two reads of the same bytes agreeing. Files on removable
+        // media are not mapped at all: `RawFile::open` copies them with `MappedFile::read`.
         let map = unsafe { MmapOptions::new().map(&file) }.map_err(io)?;
         Ok(Self {
             path: path.to_path_buf(),
-            map: Some(map),
+            data: Data::Mapped(map),
         })
     }
 
-    /// The mapped bytes.
+    /// Opens `path` for reading and copies the whole file into memory, so later reads never
+    /// touch the disk. Used for removable cards: pulling the card out mid-read gives an error
+    /// here instead of crashing Imai later.
     ///
-    /// They come straight from the file: if another program changes or truncates it, or the
-    /// card is removed, these bytes change or reading them crashes Imai (see the `SAFETY`
-    /// note in [`MappedFile::open`]). Copy out what you parse.
+    /// # Errors
+    /// [`RawError::Io`] if the file cannot be read; [`RawError::NotRecognised`] if it is larger
+    /// than [`MAX_COPY`] (no photo is), without reading it.
+    pub fn read(path: &Path) -> Result<Self, RawError> {
+        use std::io::Read;
+        let io = |source| RawError::Io {
+            path: path.to_path_buf(),
+            source,
+        };
+        let file = File::open(path).map_err(io)?;
+        let len = file.metadata().map_err(io)?.len();
+        if len > MAX_COPY {
+            return Err(RawError::NotRecognised);
+        }
+        let mut buf = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+        // `take` guards against a file that grows while it is read.
+        file.take(MAX_COPY).read_to_end(&mut buf).map_err(io)?;
+        let data = if buf.is_empty() {
+            Data::Empty
+        } else {
+            Data::Copied(buf)
+        };
+        Ok(Self {
+            path: path.to_path_buf(),
+            data,
+        })
+    }
+
+    /// True if the bytes were copied into memory rather than mapped.
+    pub fn is_copied(&self) -> bool {
+        matches!(self.data, Data::Copied(_))
+    }
+
+    /// The file's bytes.
+    ///
+    /// When mapped, they come straight from the file: if another program changes or truncates
+    /// it, these bytes change or reading them crashes Imai (see the `SAFETY` note in
+    /// [`MappedFile::open`]). Parsers bounds-check every read against this slice's length.
     pub fn bytes(&self) -> &[u8] {
-        self.map.as_deref().unwrap_or(&[])
+        match &self.data {
+            Data::Empty => &[],
+            Data::Mapped(m) => m,
+            Data::Copied(v) => v,
+        }
     }
 
     /// The length in bytes.
@@ -106,6 +159,18 @@ mod tests {
         assert_eq!(m.bytes(), b"II*\0 fake tiff header");
         assert_eq!(m.len(), 21);
         assert_eq!(m.path(), f.path());
+    }
+
+    #[test]
+    fn read_copies_the_same_bytes() {
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(b"II*\0 fake tiff header").unwrap();
+        let m = MappedFile::read(f.path()).unwrap();
+        assert!(m.is_copied());
+        assert_eq!(m.bytes(), b"II*\0 fake tiff header");
+        assert!(!MappedFile::open(f.path()).unwrap().is_copied());
+        let e = tempfile::NamedTempFile::new().unwrap();
+        assert!(MappedFile::read(e.path()).unwrap().is_empty());
     }
 
     #[test]

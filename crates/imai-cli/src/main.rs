@@ -1,27 +1,173 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `imai-cli`: command-line tools for Imai. Part 1 only reports its version.
+//! `imai-cli`: command-line tools for Imai.
+//!
+//! - `imai-cli inspect <file>…` prints everything `imai-raw` reads from each file as JSON
+//!   (one object per file, or an array for several). Files are only ever read.
+//! - `--histogram` (build with `--features full-decode`) adds the true RAW histogram.
 
 #![forbid(unsafe_code)]
 
 use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, bail};
+use serde::Serialize;
 
 const USAGE: &str = "imai-cli - command-line tools for Imai
 
 Usage:
-  imai-cli --version   print the version
-  imai-cli --help      print this help
+  imai-cli inspect [--histogram] <file>...   print metadata and previews as JSON
+  imai-cli --version                         print the version
+  imai-cli --help                            print this help
 
-More commands arrive in later parts.";
+inspect only reads files. --histogram needs a build with --features full-decode.";
+
+#[derive(Serialize)]
+struct Report {
+    path: PathBuf,
+    #[serde(flatten)]
+    inspection: imai_raw::Inspection,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    histogram: Option<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+struct Failure {
+    path: PathBuf,
+    error: String,
+}
+
+fn inspect_one(path: &Path, histogram: bool) -> Result<Report, String> {
+    let file = imai_raw::RawFile::open(path).map_err(|e| e.to_string())?;
+    let histogram = if histogram {
+        Some(raw_histogram(&file))
+    } else {
+        None
+    };
+    Ok(Report {
+        path: path.to_path_buf(),
+        inspection: file.inspection().clone(),
+        histogram,
+    })
+}
+
+#[cfg(feature = "full-decode")]
+fn raw_histogram(file: &imai_raw::RawFile) -> serde_json::Value {
+    match file.raw_histogram() {
+        Ok(h) => serde_json::to_value(h).unwrap_or(serde_json::Value::Null),
+        Err(e) => serde_json::json!({ "error": e.to_string() }),
+    }
+}
+
+#[cfg(not(feature = "full-decode"))]
+fn raw_histogram(_file: &imai_raw::RawFile) -> serde_json::Value {
+    serde_json::json!({ "error": "imai-cli was built without the full-decode feature" })
+}
+
+fn inspect(args: &[String], out: &mut impl Write) -> anyhow::Result<bool> {
+    let histogram = args.iter().any(|a| a == "--histogram");
+    let files: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    if let Some(bad) = args
+        .iter()
+        .find(|a| a.starts_with("--") && *a != "--histogram")
+    {
+        bail!("unknown option {bad:?}\n\n{USAGE}");
+    }
+    if files.is_empty() {
+        bail!("inspect needs at least one file\n\n{USAGE}");
+    }
+    let mut all_ok = true;
+    let mut values = Vec::new();
+    for f in &files {
+        let path = Path::new(f.as_str());
+        let v = match inspect_one(path, histogram) {
+            Ok(r) => serde_json::to_value(r),
+            Err(error) => {
+                all_ok = false;
+                serde_json::to_value(Failure {
+                    path: path.to_path_buf(),
+                    error,
+                })
+            }
+        }
+        .context("serialising the report")?;
+        values.push(v);
+    }
+    let json = if values.len() == 1 {
+        values.remove(0)
+    } else {
+        serde_json::Value::Array(values)
+    };
+    serde_json::to_writer_pretty(&mut *out, &json).context("writing JSON")?;
+    writeln!(out)?;
+    Ok(all_ok)
+}
 
 fn main() -> anyhow::Result<()> {
-    let arg = std::env::args().nth(1);
+    let args: Vec<String> = std::env::args().skip(1).collect();
     let mut out = std::io::stdout().lock();
-    match arg.as_deref() {
+    match args.first().map(String::as_str) {
         Some("--version" | "-V") => writeln!(out, "imai-cli {}", env!("CARGO_PKG_VERSION"))?,
         None | Some("--help" | "-h") => writeln!(out, "{USAGE}")?,
-        Some(other) => anyhow::bail!("unknown argument {other:?}\n\n{USAGE}"),
+        Some("inspect") => {
+            if !inspect(&args[1..], &mut out)? {
+                // Reports were printed; the exit status says not every file could be read.
+                std::process::exit(2);
+            }
+        }
+        Some(other) => bail!("unknown command {other:?}\n\n{USAGE}"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspect_prints_json_for_every_fixture() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = Vec::new();
+        for (_, name, bytes) in imai_raw::fixtures::all() {
+            let p = dir.path().join(name);
+            std::fs::write(&p, bytes).unwrap();
+            args.push(p.to_string_lossy().into_owned());
+        }
+        let mut out = Vec::new();
+        assert!(inspect(&args, &mut out).unwrap());
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let arr = v.as_array().unwrap();
+        assert_eq!(arr.len(), args.len());
+        let nef = &arr[0];
+        assert_eq!(nef["format"], "NEF");
+        assert_eq!(nef["metadata"]["model"], "NIKON Z 8");
+        assert_eq!(nef["metadata"]["captured"]["year"], 2026);
+        assert_eq!(
+            nef["metadata"]["captured"]["text"],
+            "2026-03-14T06:41:07.25+05:30"
+        );
+        assert!(nef["metadata"]["focus"]["x"].as_f64().is_some());
+        assert_eq!(nef["preview"]["width"], 640);
+    }
+
+    #[test]
+    fn unreadable_files_are_reported_not_fatal() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("notes.txt");
+        std::fs::write(&bad, b"hello").unwrap();
+        let mut out = Vec::new();
+        let ok = inspect(&[bad.to_string_lossy().into_owned()], &mut out).unwrap();
+        assert!(!ok);
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert!(v["error"].as_str().unwrap().contains("not a supported"));
+    }
+
+    #[test]
+    fn options_are_checked() {
+        let mut out = Vec::new();
+        assert!(inspect(&["--bogus".into(), "x".into()], &mut out).is_err());
+        assert!(inspect(&[], &mut out).is_err());
+    }
 }

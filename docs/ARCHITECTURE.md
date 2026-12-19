@@ -18,7 +18,7 @@ Imai 2 is a Cargo workspace. Arrows point from a crate to what it uses.
 
 | Crate | Kind | Responsibility | Unsafe |
 | --- | --- | --- | --- |
-| `imai-raw` | lib | Read-only RAW access: memory-mapped files (Part 1); embedded JPEG, EXIF, maker notes, focus point (later) | only in `mmap`, documented |
+| `imai-raw` | lib | Read-only RAW engine: format detection, embedded previews, EXIF and maker notes (focus, burst, pre-release), preview decode and resize; optional rawler full decode (true histogram, developed previews, other formats) | only in `mmap`, documented |
 | `imai-cull` | lib | Decisions, sessions, and `GuardedWriter`, the only code that writes files | forbidden |
 | `imai-vision` | lib | Sharpness around the focus point, peaking, RAW histogram and clipping, bursts | forbidden |
 | `imai-id` | lib | Offline species identification; suggestions only; model download opt-in | forbidden |
@@ -27,6 +27,23 @@ Imai 2 is a Cargo workspace. Arrows point from a crate to what it uses.
 
 Only `imai-app` depends on the GUI stack. The libraries have no knowledge of egui, so they can
 be tested and scripted on their own.
+
+## imai-raw
+
+```
+path ─▶ MappedFile (read-only mmap) ─▶ inspect(&[u8])
+                                         ├─ JPEG / RAF / CR3 (BMFF) / CRW (CIFF) / MRW / X3F
+                                         └─ TIFF family (NEF, CR2, ARW, DNG, ORF, RW2, PEF, …)
+                                              ├─ IFD chain + SubIFDs ─▶ embedded images
+                                              ├─ EXIF + GPS
+                                              └─ maker notes ─▶ focus, burst, extra previews
+                          ─▶ Inspection { format, metadata, preview, thumbnail, images }
+RawFile::decode_preview ─▶ zune-jpeg (DCT-scaled) ─▶ fast_image_resize ─▶ orientation
+            (no preview, full-decode) ─▶ rawler develop
+```
+
+Every read goes through `bytes::Bytes` (bounds-checked); every walk has a hard limit. Fuzz
+targets live in `crates/imai-raw/fuzz`.
 
 ## Threads
 

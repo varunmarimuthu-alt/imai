@@ -11,6 +11,8 @@ members = [
     "crates/imai-app",
     "crates/imai-cli",
 ]
+# Fuzz targets need nightly and have their own workspace.
+exclude = ["crates/imai-raw/fuzz"]
 
 [workspace.package]
 version = "2.0.0-alpha.0"
@@ -25,9 +27,7 @@ publish = false
 
 [workspace.dependencies]
 imai-raw = { path = "crates/imai-raw" }
-imai-cull = { path = "crates/imai-cull" }
-imai-vision = { path = "crates/imai-vision" }
-imai-id = { path = "crates/imai-id" }
+# imai-cull, imai-vision and imai-id join here when a crate first depends on them.
 
 anyhow = "1.0.100"
 thiserror = "2.0.17"

@@ -1,0 +1,95 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+# cargo-fuzz targets for imai-raw's parsers (needs nightly):
+#   cargo +nightly fuzz run <target> -- -max_total_time=60
+# Seeds: cargo run -p imai-raw --example gen_fixtures --features fixtures -- fuzz/seeds
+[package]
+name = "imai-raw-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+imai-raw = { path = ".." }
+
+# Not part of the main workspace (it needs nightly).
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "tiff"
+path = "fuzz_targets/tiff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bmff"
+path = "fuzz_targets/bmff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "raf"
+path = "fuzz_targets/raf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jpeg"
+path = "fuzz_targets/jpeg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "makernote"
+path = "fuzz_targets/makernote.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "inspect"
+path = "fuzz_targets/inspect.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "crw"
+path = "fuzz_targets/crw.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mrw"
+path = "fuzz_targets/mrw.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "x3f"
+path = "fuzz_targets/x3f.rs"
+test = false
+doc = false
+bench = false

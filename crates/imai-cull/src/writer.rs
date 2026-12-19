@@ -244,7 +244,7 @@ fn split_destination(dest: &Path) -> Result<(Vec<OsString>, OsString), CullError
     Ok((parts, name))
 }
 
-/// True if `name` is one plain file or folder name that means the same on Windows, Linux and
+/// True if `name` is one plain file or folder name that means the same on Windows, macOS, Linux and
 /// FAT/exFAT cards.
 ///
 /// On Windows a component such as `C:evil.nef` is not a plain name: `Path::join` treats it as a

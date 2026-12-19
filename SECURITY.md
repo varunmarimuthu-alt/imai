@@ -22,7 +22,12 @@ Nothing is ever written into the folder or card you are culling.
 | What | Where | Code |
 | --- | --- | --- |
 | Copies and sidecars (from a later part) | the output folder you choose | `imai_cull::GuardedWriter` |
-| Logs (rolling daily, last 14 kept) | `%LOCALAPPDATA%\Imai\logs` (Windows), `$XDG_STATE_HOME/imai/logs` or `~/.local/state/imai/logs` (Linux) | `imai_app::logging` |
+| Logs (rolling daily, last 14 kept) | `%LOCALAPPDATA%\Imai\logs` (Windows), `~/Library/Logs/Imai` (macOS), `$XDG_STATE_HOME/imai/logs` or `~/.local/state/imai/logs` (Linux and other Unix) | `imai_app::logging` |
+
+Developer tools that are not shipped also write, only to paths given on their command line:
+`imai-raw`'s `gen_fixtures` example (synthetic test files into the folder named) and its
+`check_samples` example (the optional JSON report, and the CI step summary). Neither touches
+the files it reads.
 
 `GuardedWriter` safeguards, all covered by `crates/imai-cull/tests/input_untouched.rs`:
 
@@ -44,14 +49,22 @@ here before it ships:
 
 | What | From | Sent | Checked by | Opt-in |
 | --- | --- | --- | --- | --- |
-| (none yet) | | | | |
+| (none in the app) | | | | |
+
+Continuous integration (not the app) downloads public-domain sample files from raw.pixls.us in
+the manual `raw-samples` workflow, each checked against its published SHA-256.
 
 ## Unsafe code
 
 The only `unsafe` code is in `crates/imai-raw/src/mmap.rs` (memory-mapping a file read-only).
-The residual risk: if another program changes a file in place while it is mapped, Imai sees the
-bytes change (undefined behaviour in Rust terms), and if the file is truncated or the card is
-removed, Imai crashes. The file cannot be corrupted through the mapping. See docs/audits/part-1.md.
+Files on removable media (cards, card readers, USB sticks) are never mapped: they are copied into
+memory with an ordinary read, so pulling the card out mid-read gives an error, not a crash.
+Removable media is detected from sysfs on Linux and from the system's disk list (the `sysinfo`
+crate, disk feature only) elsewhere; that only reads system information and sends nothing.
+The residual risk, for files on fixed disks: if another program changes a file in place while it
+is mapped, Imai sees the bytes change (undefined behaviour in Rust terms), and if the file is
+truncated, Imai crashes. The file cannot be corrupted through the mapping. See
+docs/audits/part-1.md.
 
 ## Dependencies
 

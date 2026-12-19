@@ -35,6 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # macOS is set aside for now (its runners never started); the code stays portable.
         os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
@@ -42,15 +43,18 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Clippy (pedantic as warnings, warnings denied)
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Tests
-        run: cargo test --workspace --locked
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Tests (all features, including the rawler full decode)
+        run: cargo test --workspace --all-features --locked
       - name: Data-safety tests that need root (bind mounts, Linux)
         if: runner.os == 'Linux'
         run: |
           bin=$(cargo test --locked -p imai-cull --test input_untouched --no-run --message-format=json \
             | jq -r 'select(.executable != null) | .executable')
           sudo "$bin" --ignored
+      - name: Fuzz targets still compile (they live outside the workspace)
+        if: runner.os == 'Linux'
+        run: cargo check --manifest-path crates/imai-raw/fuzz/Cargo.toml --bins
       - name: Release build of imai
         run: cargo build --release --locked -p imai-app --bin imai
       - name: Smoke-check imai-cli
@@ -82,6 +86,56 @@ jobs:
           name: screenshots
           path: screenshots/*.png
           if-no-files-found: error
+
+  fuzz:
+    name: Fuzz (${{ matrix.target }}, 60 s)
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [tiff, bmff, raf, crw, mrw, x3f, jpeg, makernote, inspect, decode]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --profile minimal
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-fuzz }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "crates/imai-raw/fuzz -> target", key: fuzz }
+      - name: Seeds from the synthetic fixtures
+        run: cargo run --locked -p imai-raw --example gen_fixtures --features fixtures -- crates/imai-raw/fuzz/corpus/${{ matrix.target }}
+      - name: Fuzz for 60 seconds
+        working-directory: crates/imai-raw/fuzz
+        # The prebuilt cargo-fuzz defaults to musl, which AddressSanitizer cannot use.
+        run: cargo +nightly fuzz run -O --target x86_64-unknown-linux-gnu ${{ matrix.target }} corpus/${{ matrix.target }} -- -max_total_time=60 -timeout=10 -rss_limit_mb=2048
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: crates/imai-raw/fuzz/artifacts/
+
+  bench:
+    name: Benchmarks (Z8 preview < 15 ms)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with: { key: bench }
+      - name: criterion
+        run: cargo bench --locked -p imai-raw --bench preview -- --warm-up-time 1 --measurement-time 5
+      - name: Report and check the target
+        run: |
+          set -eu
+          ms() { python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['mean']['point_estimate']/1e6)" "target/criterion/z8_nef/$1/new/estimates.json"; }
+          extract=$(ms extract); decode=$(ms decode_1920); thumb=$(ms decode_thumb_320)
+          {
+            echo "## Preview benchmarks (synthetic Z8-sized NEF, $(nproc) cores)"
+            echo "| Step | Mean |"; echo "| --- | ---: |"
+            printf '| Open + locate + copy out the 8256×5504 preview | %.3f ms |\n' "$extract"
+            printf '| Decode preview to 1920×1280 | %.1f ms |\n' "$decode"
+            printf '| 320-px thumbnail | %.2f ms |\n' "$thumb"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) < 15 else 1)" "$extract" || { echo "::error::preview extraction ${extract} ms exceeds 15 ms"; exit 1; }
 
   deny:
     name: cargo-deny
@@ -130,7 +184,7 @@ jobs:
   release-assets:
     name: Attach builds to the release
     if: startsWith(github.ref, 'refs/tags/v2.')
-    needs: [fmt, build, deny, audit, notices, reuse]
+    needs: [fmt, build, deny, audit, notices, reuse, fuzz, bench]
     runs-on: ubuntu-22.04
     permissions: { contents: write }
     steps:

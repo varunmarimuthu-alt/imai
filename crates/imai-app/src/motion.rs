@@ -9,7 +9,10 @@
 //! - `IMAI_REDUCED_MOTION=1` or `0` overrides the OS.
 //! - Windows: "Animation effects" off (Settings > Accessibility > Visual effects) also turns off
 //!   `HKCU\Control Panel\Desktop\WindowMetrics\MinAnimate`, which is what we read.
-//! - Linux: GNOME's `org.gnome.desktop.interface enable-animations` via `gsettings`, if present.
+//! - macOS: System Settings > Accessibility > Display > Reduce motion
+//!   (`defaults read com.apple.universalaccess reduceMotion`).
+//! - Linux and other Unix desktops: GNOME's `org.gnome.desktop.interface enable-animations`
+//!   via `gsettings`, if present.
 
 /// True when animations should be turned off.
 pub fn prefers_reduced_motion() -> bool {
@@ -31,7 +34,16 @@ fn os_prefers_reduced_motion() -> bool {
         .is_ok_and(|v| v.trim() == "0")
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "macos")]
+fn os_prefers_reduced_motion() -> bool {
+    std::process::Command::new("defaults")
+        .args(["read", "com.apple.universalaccess", "reduceMotion"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "1")
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn os_prefers_reduced_motion() -> bool {
     std::process::Command::new("gsettings")
         .args(["get", "org.gnome.desktop.interface", "enable-animations"])
@@ -40,7 +52,7 @@ fn os_prefers_reduced_motion() -> bool {
         .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "false")
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, unix)))]
 fn os_prefers_reduced_motion() -> bool {
     false
 }

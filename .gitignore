@@ -16,3 +16,9 @@ legacy/tests/_screens/
 # Rust
 /target/
 **/*.rs.bk
+/crates/imai-raw/fuzz/target/
+/crates/imai-raw/fuzz/corpus/
+/crates/imai-raw/fuzz/artifacts/
+/crates/imai-raw/fuzz/seeds/
+/crates/imai-raw/fuzz/coverage/
+/crates/imai-raw/fuzz/Cargo.lock
