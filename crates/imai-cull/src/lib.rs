@@ -10,8 +10,13 @@
 
 #![forbid(unsafe_code)]
 
+pub mod book;
+pub mod import;
+pub mod ledger;
 pub mod save;
+pub mod worker;
 pub mod writer;
+pub mod xmp;
 
 pub use save::{Job, SaveReport, save_keepers};
 pub use writer::{Begun, CopyReceipt, CopyStatus, CullError, GuardedWriter, PendingCopy, Verified};

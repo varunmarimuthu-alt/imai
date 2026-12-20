@@ -1,0 +1,443 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Card import: verified copies of a card's photos into a working folder, and optionally a
+//! backup folder, renamed by a template and filed by date. The card is the writer's input, so
+//! nothing on it is ever written, renamed or deleted.
+//!
+//! - Each photo and its sidecars (same name, other extension, same folder) move together and
+//!   share one sequence number, so `DSC_1.NEF` and `DSC_1.JPG` stay a pair.
+//! - The template takes `{date}` (capture date, `YYYY-MM-DD`), `{seq}` (a running number, four
+//!   digits, never reused in that working folder) and `{name}` (the original file name without
+//!   its extension). The extension is kept.
+//! - Files already imported into the working folder are skipped: `imai-imports.json` there
+//!   records each import's hash; a candidate with the same name and size is hashed and skipped
+//!   only if the hash matches.
+//! - Every copy is verified (see [`GuardedWriter::copy_file`]); the backup is a second,
+//!   independently verified copy from the card.
+//!
+//! No UI here, so it can be reused by other tools (Ferry).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Instant, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::writer::{CopyStatus, CullError, GuardedWriter, Verified};
+
+/// The default template.
+pub const DEFAULT_TEMPLATE: &str = "{date}_{seq}_{name}";
+/// The import record's name, in the working folder.
+pub const IMPORTS_FILE: &str = "imai-imports.json";
+
+/// What to import, and where.
+#[derive(Debug, Clone)]
+pub struct ImportPlan {
+    /// The card (or any folder to import from): read only.
+    pub card: PathBuf,
+    /// Where the photos go.
+    pub working: PathBuf,
+    /// A second copy, if wanted.
+    pub backup: Option<PathBuf>,
+    /// The renaming template.
+    pub template: String,
+    /// File into `YYYY-MM-DD/` folders.
+    pub date_folders: bool,
+}
+
+/// One file to import, found on the card by the caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportFile {
+    /// Its path on the card.
+    pub path: PathBuf,
+    /// Its size.
+    pub bytes: u64,
+}
+
+/// A template that is not usable.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TemplateError {
+    /// A `{…}` that is not one of `{date}`, `{seq}`, `{name}`.
+    #[error("unknown field {0} in the template (use {{date}}, {{seq}}, {{name}})")]
+    Unknown(String),
+    /// No `{seq}` and no `{name}`: names would clash.
+    #[error("the template needs {{seq}} or {{name}} so names do not clash")]
+    NotUnique,
+    /// A character that is not allowed in file names on every system.
+    #[error("the template has a character not allowed in file names: {0:?}")]
+    BadChar(char),
+}
+
+/// Checks a template.
+///
+/// # Errors
+/// [`TemplateError`].
+pub fn check_template(t: &str) -> Result<(), TemplateError> {
+    let mut rest = t;
+    while let Some(i) = rest.find('{') {
+        let Some(j) = rest[i..].find('}') else {
+            return Err(TemplateError::Unknown(rest[i..].to_owned()));
+        };
+        let field = &rest[i..=i + j];
+        if !matches!(field, "{date}" | "{seq}" | "{name}") {
+            return Err(TemplateError::Unknown(field.to_owned()));
+        }
+        rest = &rest[i + j + 1..];
+    }
+    if let Some(c) = t.chars().find(|c| {
+        matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()
+    }) {
+        return Err(TemplateError::BadChar(c));
+    }
+    if !t.contains("{seq}") && !t.contains("{name}") {
+        return Err(TemplateError::NotUnique);
+    }
+    Ok(())
+}
+
+/// Applies a template: `{date}_{seq}_{name}` with `2026-12-01`, 7, `DSC_0001` →
+/// `2026-12-01_0007_DSC_0001`.
+pub fn render(t: &str, date: &str, seq: u32, name: &str) -> String {
+    t.replace("{date}", date)
+        .replace("{seq}", &format!("{seq:04}"))
+        .replace("{name}", name)
+}
+
+/// One imported file, in the import record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Imported {
+    /// The name it had on the card.
+    pub card_name: String,
+    /// Size.
+    pub bytes: u64,
+    /// xxHash3-128, hex.
+    pub xxh3_128: String,
+    /// Where it went, relative to the working folder.
+    pub dest: String,
+}
+
+/// The import record of a working folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportRecord {
+    /// Schema version.
+    pub schema_version: u32,
+    /// The next sequence number.
+    pub next_seq: u32,
+    /// Everything imported, in order.
+    pub files: Vec<Imported>,
+}
+
+/// Progress, for the Import window.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ImportProgress {
+    /// Files handled.
+    pub files_done: usize,
+    /// Files to handle.
+    pub files_total: usize,
+    /// Bytes copied (working copy only).
+    pub bytes_done: u64,
+    /// Bytes to copy.
+    pub bytes_total: u64,
+    /// Average speed so far, bytes per second.
+    pub bytes_per_sec: f64,
+}
+
+/// What an import did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportReport {
+    /// Files copied and verified into the working folder.
+    pub imported: usize,
+    /// Of those, verified by reading back from the drive (the rest from the cache).
+    pub verified_from_disk: usize,
+    /// Files copied and verified into the backup folder.
+    pub backed_up: usize,
+    /// Files skipped as already imported.
+    pub skipped: usize,
+    /// Files that failed (card name, error). Failures never stop the rest.
+    pub failed: Vec<(String, String)>,
+    /// Stopped by the user before the end.
+    pub stopped: bool,
+}
+
+impl ImportReport {
+    /// Everything that was asked for was copied and verified (or skipped as already there).
+    pub fn all_verified(&self) -> bool {
+        self.failed.is_empty() && !self.stopped
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Groups each original with its sidecars (same folder and stem). The original is the first
+/// non-JPEG, non-XMP file of the group, or the first file.
+fn groups(files: &[ImportFile]) -> Vec<Vec<&ImportFile>> {
+    let mut by: BTreeMap<(PathBuf, String), Vec<&ImportFile>> = BTreeMap::new();
+    for f in files {
+        let dir = f.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let stem = f
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        by.entry((dir, stem)).or_default().push(f);
+    }
+    let rank = |f: &ImportFile| {
+        let e = f
+            .path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        match e.as_str() {
+            "jpg" | "jpeg" => 1,
+            "xmp" => 2,
+            _ => 0,
+        }
+    };
+    by.into_values()
+        .map(|mut g| {
+            g.sort_by_key(|f| (rank(f), f.path.clone()));
+            g
+        })
+        .collect()
+}
+
+/// The modification date of a file (UTC), as `YYYY-MM-DD`: used when a photo has no capture
+/// time.
+fn mtime_date(p: &Path) -> Option<String> {
+    let m = std::fs::metadata(p).ok()?.modified().ok()?;
+    let secs = m.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    Some(crate::writer::utc_text(secs)[..10].to_owned())
+}
+
+/// Imports `files` from the card.
+///
+/// `capture_date` gives a photo's capture date (`YYYY-MM-DD`) from its metadata; the file's
+/// modification date is used when it returns `None`. `progress` is called after each file.
+/// `stop` ends the import after the current file.
+///
+/// # Errors
+/// Only if the folders themselves are refused (overlapping the card, or not creatable), or the
+/// template is unusable; per-file problems are in the report.
+#[allow(clippy::too_many_lines)] // one loop over the groups; splitting it hides the order of steps
+pub fn import(
+    plan: &ImportPlan,
+    files: &[ImportFile],
+    capture_date: &dyn Fn(&Path) -> Option<String>,
+    progress: &mut dyn FnMut(ImportProgress),
+    stop: &AtomicBool,
+) -> Result<ImportReport, String> {
+    check_template(&plan.template).map_err(|e| e.to_string())?;
+    let work = GuardedWriter::new(&plan.card, &plan.working).map_err(|e| e.to_string())?;
+    let backup = match &plan.backup {
+        Some(b) => Some(GuardedWriter::new(&plan.card, b).map_err(|e| format!("backup: {e}"))?),
+        None => None,
+    };
+    work.clean_stale_temps(std::time::Duration::from_mins(10));
+    let (mut record, mut on_disk) = load_record(work.output_root())?;
+    if record.schema_version == 0 {
+        record.schema_version = 1;
+        record.next_seq = 1;
+    }
+
+    let mut report = ImportReport::default();
+    let mut prog = ImportProgress {
+        files_total: files.len(),
+        bytes_total: files.iter().map(|f| f.bytes).sum(),
+        ..ImportProgress::default()
+    };
+    let started = Instant::now();
+    'groups: for group in groups(files) {
+        if stop.load(Ordering::Relaxed) {
+            report.stopped = true;
+            break;
+        }
+        let Some(original) = group.first() else {
+            continue;
+        };
+        let date = capture_date(&original.path)
+            .or_else(|| mtime_date(&original.path))
+            .unwrap_or_else(|| "undated".to_owned());
+        let stem = original
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut seq: Option<u32> = None;
+        for f in &group {
+            if stop.load(Ordering::Relaxed) {
+                report.stopped = true;
+                break 'groups;
+            }
+            let card_name = file_name(&f.path);
+            if already_imported(&record, work.output_root(), f, &card_name) {
+                report.skipped += 1;
+            } else {
+                let s = *seq.get_or_insert_with(|| {
+                    let s = record.next_seq;
+                    record.next_seq += 1;
+                    s
+                });
+                let ext = f
+                    .path
+                    .extension()
+                    .map(|e| format!(".{}", e.to_string_lossy()))
+                    .unwrap_or_default();
+                let name = format!("{}{ext}", render(&plan.template, &date, s, &stem));
+                let rel = if plan.date_folders {
+                    PathBuf::from(&date).join(&name)
+                } else {
+                    PathBuf::from(&name)
+                };
+                match copy_one(&work, &f.path, &rel) {
+                    Ok((dest, hash, from_disk)) => {
+                        report.imported += 1;
+                        report.verified_from_disk += usize::from(from_disk);
+                        record.files.push(Imported {
+                            card_name: card_name.clone(),
+                            bytes: f.bytes,
+                            xxh3_128: format!("{hash:032x}"),
+                            dest,
+                        });
+                        if let Some(b) = &backup {
+                            match copy_one(b, &f.path, &rel) {
+                                Ok(_) => report.backed_up += 1,
+                                Err(e) => {
+                                    tracing::error!(op = "import_backup", file = %card_name, error = %e.log_text());
+                                    report.failed.push((
+                                        card_name.clone(),
+                                        format!("backup: {}", e.log_text()),
+                                    ));
+                                }
+                            }
+                        }
+                        // Saved after each file, so a pulled card loses nothing already copied.
+                        match save_record(&work, &record, on_disk) {
+                            Ok(h) => on_disk = Some(h),
+                            Err(e) => report.failed.push((IMPORTS_FILE.to_owned(), e.log_text())),
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!(op = "import_copy", file = %card_name, error = %e.log_text());
+                        report.failed.push((card_name.clone(), e.log_text()));
+                    }
+                }
+            }
+            prog.files_done += 1;
+            prog.bytes_done += f.bytes;
+            let secs = started.elapsed().as_secs_f64();
+            #[allow(clippy::cast_precision_loss)] // a speed for display
+            {
+                prog.bytes_per_sec = if secs > 0.0 {
+                    prog.bytes_done as f64 / secs
+                } else {
+                    0.0
+                };
+            }
+            progress(prog);
+        }
+    }
+    tracing::info!(
+        op = "import",
+        imported = report.imported,
+        skipped = report.skipped,
+        failed = report.failed.len(),
+        backed_up = report.backed_up,
+        "import finished"
+    );
+    Ok(report)
+}
+
+/// Copies one file, taking the next free number if the name holds a different file.
+fn copy_one(w: &GuardedWriter, src: &Path, rel: &Path) -> Result<(String, u128, bool), CullError> {
+    let mut dest = rel.to_path_buf();
+    let r = match w.copy_file(src, &dest) {
+        Err(CullError::Exists(_)) => {
+            dest = w.next_free(&dest)?;
+            w.copy_file(src, &dest)?
+        }
+        other => other?,
+    };
+    // Each verified copy is listed with its hash, as for culled copies.
+    w.append_checksums(std::slice::from_ref(&r))?;
+    let rel_s = dest
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+    Ok((
+        rel_s,
+        r.xxh3_128,
+        r.verified == Verified::FromDisk || r.status == CopyStatus::AlreadySaved,
+    ))
+}
+
+/// Same name and size as an earlier import, whose copy is still there, and the same hash.
+fn already_imported(record: &ImportRecord, root: &Path, f: &ImportFile, card_name: &str) -> bool {
+    let candidates: Vec<&Imported> = record
+        .files
+        .iter()
+        .filter(|i| i.bytes == f.bytes && i.card_name.eq_ignore_ascii_case(card_name))
+        .filter(|i| std::fs::metadata(root.join(&i.dest)).is_ok_and(|m| m.len() == f.bytes))
+        .collect();
+    if candidates.is_empty() {
+        return false;
+    }
+    let Ok(hash) = crate::writer::hash_file(&f.path) else {
+        return false;
+    };
+    let hex = format!("{hash:032x}");
+    candidates.iter().any(|i| i.xxh3_128 == hex)
+}
+
+fn load_record(root: &Path) -> Result<(ImportRecord, Option<u128>), String> {
+    match std::fs::read(root.join(IMPORTS_FILE)) {
+        Ok(b) => {
+            let r: ImportRecord = serde_json::from_slice(&b)
+                .map_err(|e| format!("{IMPORTS_FILE} is damaged: {e}"))?;
+            if r.schema_version > 1 {
+                return Err(format!("{IMPORTS_FILE} was written by a newer Imai"));
+            }
+            Ok((r, Some(xxhash_rust::xxh3::xxh3_128(&b))))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((ImportRecord::default(), None)),
+        Err(e) => Err(format!("{IMPORTS_FILE}: {e}")),
+    }
+}
+
+fn save_record(
+    w: &GuardedWriter,
+    r: &ImportRecord,
+    on_disk: Option<u128>,
+) -> Result<u128, CullError> {
+    let mut json = serde_json::to_vec_pretty(r).unwrap_or_default();
+    json.push(b'\n');
+    w.replace_own(Path::new(IMPORTS_FILE), &json, on_disk)
+        .map(|(_, h)| h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn templates() {
+        assert_eq!(
+            render(DEFAULT_TEMPLATE, "2026-12-01", 7, "DSC_0001"),
+            "2026-12-01_0007_DSC_0001"
+        );
+        assert!(check_template(DEFAULT_TEMPLATE).is_ok());
+        assert!(check_template("{name}").is_ok());
+        assert_eq!(check_template("{date}"), Err(TemplateError::NotUnique));
+        assert_eq!(
+            check_template("{date}_{camera}_{seq}"),
+            Err(TemplateError::Unknown("{camera}".into()))
+        );
+        assert_eq!(check_template("a/{seq}"), Err(TemplateError::BadChar('/')));
+    }
+}
