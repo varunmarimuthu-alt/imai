@@ -1746,9 +1746,12 @@ dependencies = [
 name = "imai-cull"
 version = "2.0.0-alpha.0"
 dependencies = [
+ "imai-cull",
+ "rustix 1.1.6",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -5041,6 +5044,12 @@ name = "xml-rs"
 version = "0.8.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "yoke"

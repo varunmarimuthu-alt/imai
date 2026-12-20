@@ -4,6 +4,13 @@
 
 All notable changes. Versions follow `major.minor.patch`.
 
+## Unreleased — 2.0.0-alpha.3 viewer
+
+- Keeper copies are now checked against the card before they are named; Imai tells you what
+  is still only on the card. Each copy is read back from the drive and compared with the
+  original, an `imai-checksums.csv` list is kept in the output folder, saving again skips
+  keepers already there, and a save interrupted by a removed card can be resumed.
+
 ## Unreleased — 2.0.0-alpha.2 RAW engine
 
 - Imai now keeps an error log (`errors.YYYY-MM-DD.jsonl` in its log folder): every warning and

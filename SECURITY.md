@@ -21,13 +21,22 @@ Nothing is ever written into the folder or card you are culling.
 
 | What | Where | Code |
 | --- | --- | --- |
-| Copies and sidecars (from a later part) | the output folder you choose | `imai_cull::GuardedWriter` |
+| Verified keeper copies, sidecars (from a later part) and `imai-checksums.csv` (path, size, xxHash3-128, how it was verified, UTC time; appended, never rewritten) | the output folder you choose | `imai_cull::GuardedWriter` |
 | Logs: `imai.*.log` (rolling daily, last 14 kept) and the error log `errors.*.jsonl` (warnings and errors as JSON lines, last 90 kept; file names only, never full paths or GPS; see docs/LOGGING.md) | `%LOCALAPPDATA%\Imai\logs` (Windows), `~/Library/Logs/Imai` (macOS), `$XDG_STATE_HOME/imai/logs` or `~/.local/state/imai/logs` (Linux and other Unix) | `imai_app::logging` |
 
 Developer tools that are not shipped also write, only to paths given on their command line:
 `imai-raw`'s `gen_fixtures` example (synthetic test files into the folder named) and its
-`check_samples` example (the optional JSON report, and the CI step summary). Neither touches
-the files it reads.
+`check_samples` example (the optional JSON report, and the CI step summary), and `imai-cull`'s
+`verify_bench` example (synthetic 30 MB files and their copies in a temporary folder under the
+folder named, deleted afterwards). None of them touches the files it reads.
+
+**Verified copies.** Every keeper copy is hashed (xxHash3-128, `xxhash-rust`) as the source is
+read, flushed, read back from the drive and compared before it gets its final name. To read
+from the drive rather than the computer's memory, Imai drops the copy's cached pages on Linux
+(`posix_fadvise(POSIX_FADV_DONTNEED)` through `rustix`, safe bindings) and opens it with
+`FILE_FLAG_NO_BUFFERING` on Windows (no `unsafe`). Where neither works (in-memory file systems,
+other systems), the copy is still verified and recorded as verified from cache, never as
+disk-verified, and the reason is logged.
 
 `GuardedWriter` safeguards, all covered by `crates/imai-cull/tests/input_untouched.rs`:
 

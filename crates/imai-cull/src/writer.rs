@@ -14,9 +14,14 @@
 //! - files are copied, never moved: written to a temporary name in the destination folder,
 //!   flushed with `fsync`, then given their final name;
 //! - an existing destination is never overwritten: the final name is taken with a hard link,
-//!   which fails if the name exists (check-then-rename only where hard links are unsupported).
+//!   which fails if the name exists (check-then-rename only where hard links are unsupported);
+//! - a copied file is **verified** before it gets its final name: the source is hashed
+//!   (xxHash3-128) as it streams, the temporary file is read back from the drive, not the
+//!   computer's memory, and only a matching hash is published. A file under its final name
+//!   therefore always means verified ([`CopyReceipt`]).
 
 use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -44,6 +49,19 @@ pub enum CullError {
     /// The destination already exists.
     #[error("{0} already exists; Imai never overwrites")]
     Exists(PathBuf),
+    /// The copy read back from the drive does not match the source. The temporary file was
+    /// deleted; nothing was published.
+    #[error("the copy of {src} at {dest} did not match the source; it was not saved")]
+    VerifyMismatch {
+        /// The source file.
+        src: PathBuf,
+        /// The destination it was meant for.
+        dest: PathBuf,
+    },
+    /// The source changed size or disappeared while it was being copied (a card pulled out, or
+    /// another program writing it). Nothing was published.
+    #[error("{0} changed or disappeared while it was being copied; it was not saved")]
+    SourceChanged(PathBuf),
     /// A file-system operation failed.
     #[error("{op} {path}: {source}")]
     Io {
@@ -55,6 +73,172 @@ pub enum CullError {
         #[source]
         source: io::Error,
     },
+}
+
+/// How a copy's read-back reached the data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verified {
+    /// Read back from the drive, with the computer's file cache bypassed.
+    FromDisk,
+    /// Read back, but the cache could not be bypassed on this file system, so the check proves
+    /// the data reached the operating system, not necessarily the drive. Logged with the reason.
+    CachedRead,
+}
+
+impl Verified {
+    /// The name written to `imai-checksums.csv`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FromDisk => "disk",
+            Self::CachedRead => "cache",
+        }
+    }
+}
+
+/// What a copy did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyStatus {
+    /// Copied and verified now.
+    Copied,
+    /// A file with the same size and xxHash3-128 was already there; nothing was written.
+    AlreadySaved,
+}
+
+/// Proof of a verified copy, kept in the session record and in `imai-checksums.csv`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyReceipt {
+    /// The file under its final name.
+    pub final_path: PathBuf,
+    /// Its size in bytes.
+    pub bytes: u64,
+    /// xxHash3-128 of its contents (equal to the source's).
+    pub xxh3_128: u128,
+    /// How the read-back was done.
+    pub verified: Verified,
+    /// Copied now, or already there.
+    pub status: CopyStatus,
+}
+
+impl CopyReceipt {
+    /// The hash as 32 lowercase hex digits.
+    pub fn hash_hex(&self) -> String {
+        format!("{:032x}", self.xxh3_128)
+    }
+}
+
+/// What [`GuardedWriter::begin_copy`] did.
+#[derive(Debug)]
+pub enum Begun {
+    /// An identical file was already there: nothing to finish.
+    Done(CopyReceipt),
+    /// Written and flushed to a temporary name; [`PendingCopy::finish`] verifies and publishes.
+    Pending(PendingCopy),
+}
+
+/// A copy written to a flushed temporary file, not yet verified or published. Dropping it
+/// unfinished removes the temporary file.
+#[derive(Debug)]
+pub struct PendingCopy {
+    src: PathBuf,
+    tmp: PathBuf,
+    target: PathBuf,
+    dir: PathBuf,
+    bytes: u64,
+    xxh3_128: u128,
+    done: bool,
+}
+
+impl PendingCopy {
+    /// The source file.
+    pub fn src(&self) -> &Path {
+        &self.src
+    }
+
+    /// Reads the temporary file back from the drive, compares it with the source's hash, and
+    /// gives it its final name only if they match.
+    ///
+    /// # Errors
+    /// [`CullError::VerifyMismatch`] if the read-back differs, or any publishing error. The
+    /// temporary file is removed on every error.
+    pub fn finish(mut self) -> Result<CopyReceipt, CullError> {
+        #[cfg(feature = "test-hooks")]
+        hooks::fire(&hooks::Stage::BeforeVerify { tmp: &self.tmp })
+            .map_err(io_err("verify", &self.tmp))?;
+        let (len, hash, verified) = read_back(&self.tmp)?;
+        if len != self.bytes || hash != self.xxh3_128 {
+            return Err(CullError::VerifyMismatch {
+                src: self.src.clone(),
+                dest: self.target.clone(),
+            });
+        }
+        publish_no_replace(&self.tmp, &self.target)?;
+        self.done = true;
+        sync_dir(&self.dir);
+        Ok(CopyReceipt {
+            final_path: self.target.clone(),
+            bytes: self.bytes,
+            xxh3_128: self.xxh3_128,
+            verified,
+            status: CopyStatus::Copied,
+        })
+    }
+}
+
+impl Drop for PendingCopy {
+    fn drop(&mut self) {
+        if !self.done {
+            // Best effort: the temporary file is inside the output folder, never the input.
+            let _ = fs::remove_file(&self.tmp);
+        }
+    }
+}
+
+/// Bytes per read while copying and verifying: a multiple of every sector size.
+const CHUNK: usize = 1 << 20;
+
+/// Test-only fault injection: a hook called at each stage of a copy. It may change files (flip a
+/// byte in the temporary file, shorten the source) or return an error (a full drive).
+#[cfg(feature = "test-hooks")]
+pub mod hooks {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    /// Where a copy is.
+    #[derive(Debug)]
+    pub enum Stage<'a> {
+        /// The first chunk has been written to the temporary file.
+        Copying {
+            /// The source.
+            src: &'a Path,
+            /// The temporary file.
+            tmp: &'a Path,
+        },
+        /// Written and flushed; about to be read back.
+        BeforeVerify {
+            /// The temporary file.
+            tmp: &'a Path,
+        },
+    }
+
+    type Hook = Box<dyn FnMut(&Stage<'_>) -> std::io::Result<()>>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Installs `hook` for copies on this thread until [`clear`].
+    pub fn set(hook: impl FnMut(&Stage<'_>) -> std::io::Result<()> + 'static) {
+        HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    /// Removes the hook.
+    pub fn clear() {
+        HOOK.with(|h| *h.borrow_mut() = None);
+    }
+
+    pub(crate) fn fire(stage: &Stage<'_>) -> std::io::Result<()> {
+        HOOK.with(|h| h.borrow_mut().as_mut().map_or(Ok(()), |f| f(stage)))
+    }
 }
 
 fn io_err<'a>(op: &'static str, path: &'a Path) -> impl FnOnce(io::Error) -> CullError + 'a {
@@ -118,14 +302,142 @@ impl GuardedWriter {
         &self.output
     }
 
-    /// Copies `src` to `dest` (relative to the output root). `src` is opened read-only and is
-    /// never changed. Returns the final path.
+    /// Copies `src` to `dest` (relative to the output root) and verifies it. `src` is opened
+    /// read-only, read once, and never changed.
+    ///
+    /// The source is hashed as it streams into a temporary file; the temporary file is flushed,
+    /// read back from the drive and hashed again; only a match is given the final name. If the
+    /// destination already holds a file of the same size and hash, nothing is written and the
+    /// receipt says [`CopyStatus::AlreadySaved`]; a different file there is refused.
     ///
     /// # Errors
-    /// Any [`CullError`]; on error no destination file is left behind.
-    pub fn copy_file(&self, src: &Path, dest: &Path) -> Result<PathBuf, CullError> {
+    /// Any [`CullError`]. On error no file is left under the final name or the temporary name.
+    pub fn copy_file(&self, src: &Path, dest: &Path) -> Result<CopyReceipt, CullError> {
+        match self.begin_copy(src, dest)? {
+            Begun::Done(receipt) => Ok(receipt),
+            Begun::Pending(p) => p.finish(),
+        }
+    }
+
+    /// The first half of [`GuardedWriter::copy_file`]: hashes the source into a flushed
+    /// temporary file. [`PendingCopy::finish`] verifies and publishes it, possibly on another
+    /// thread, so saving can write one keeper while the previous one is read back. A
+    /// [`PendingCopy`] dropped unfinished removes its temporary file.
+    ///
+    /// # Errors
+    /// As [`GuardedWriter::copy_file`].
+    pub fn begin_copy(&self, src: &Path, dest: &Path) -> Result<Begun, CullError> {
+        let (dir_parts, name) = split_destination(dest)?;
+        // The source first: a missing source creates no folders.
+        let mut reader = File::open(src).map_err(io_err("open", src))?;
+        let dir = self.ensure_dir(&dir_parts)?;
+        let target = dir.join(&name);
+        if fs::symlink_metadata(&target).is_ok() {
+            drop(reader);
+            return already_saved(src, &target).map(Begun::Done);
+        }
+        let src_len = reader.metadata().map_err(io_err("inspect", src))?.len();
+        let (tmp, mut file) = new_temp(&dir)?;
+        // Owns the temporary file from here: dropped on any error, it removes it.
+        let mut pending = PendingCopy {
+            src: src.to_path_buf(),
+            tmp,
+            target,
+            dir,
+            bytes: 0,
+            xxh3_128: 0,
+            done: false,
+        };
+        let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            let n = read_full(&mut reader, &mut buf).map_err(io_err("read", src))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            file.write_all(&buf[..n])
+                .map_err(io_err("write", &pending.tmp))?;
+            if pending.bytes == 0 {
+                #[cfg(feature = "test-hooks")]
+                hooks::fire(&hooks::Stage::Copying {
+                    src,
+                    tmp: &pending.tmp,
+                })
+                .map_err(io_err("write", &pending.tmp))?;
+            }
+            pending.bytes += n as u64;
+        }
+        pending.xxh3_128 = hasher.digest128();
+        // A card pulled out, or a file changed by another program while it was read.
+        let now = fs::metadata(src).map(|m| m.len());
+        if pending.bytes != src_len || now.as_ref().ok() != Some(&src_len) {
+            return Err(CullError::SourceChanged(src.to_path_buf()));
+        }
+        file.sync_all().map_err(io_err("fsync", &pending.tmp))?;
+        Ok(Begun::Pending(pending))
+    }
+
+    /// A copy without hashing or verifying, for the verification benchmark only.
+    ///
+    /// # Errors
+    /// Any [`CullError`].
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn copy_file_unverified(&self, src: &Path, dest: &Path) -> Result<PathBuf, CullError> {
         let mut reader = File::open(src).map_err(io_err("open", src))?;
         self.write_with(dest, |out| io::copy(&mut reader, out).map(|_| ()))
+    }
+
+    /// Appends rows to `imai-checksums.csv` in the output root, creating it with a header if
+    /// needed. Earlier rows are never rewritten. `dest` paths are relative to the output root.
+    ///
+    /// # Errors
+    /// [`CullError::Io`] if the list cannot be written, [`CullError::Escapes`] if
+    /// `imai-checksums.csv` is not a plain file inside the output folder.
+    pub fn append_checksums(&self, receipts: &[CopyReceipt]) -> Result<PathBuf, CullError> {
+        let path = self.output.join(CHECKSUM_FILE);
+        match fs::symlink_metadata(&path) {
+            Ok(m) if !m.file_type().is_file() => return Err(CullError::Escapes(path)),
+            Ok(_) | Err(_) => {}
+        }
+        let mut text = String::new();
+        let written = utc_now();
+        for r in receipts {
+            let rel = r
+                .final_path
+                .strip_prefix(&self.output)
+                .map_err(|_| CullError::Escapes(r.final_path.clone()))?;
+            let rel = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            // Writing to a String cannot fail.
+            let _ = writeln!(
+                text,
+                "{},{},{},{},{written}",
+                csv_field(&rel),
+                r.bytes,
+                r.hash_hex(),
+                r.verified.as_str()
+            );
+        }
+        let new = fs::symlink_metadata(&path).is_err();
+        if new {
+            text.insert_str(0, "path,bytes,xxh3_128,verified,written_utc\n");
+        }
+        let mut file = OpenOptions::new()
+            .append(true)
+            .create(new)
+            .create_new(new)
+            .open(&path)
+            .map_err(io_err("open", &path))?;
+        // One write, so a crash leaves at worst one incomplete last line.
+        file.write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(io_err("write", &path))?;
+        Ok(path)
     }
 
     /// Writes `bytes` to `dest` (relative to the output root). Returns the final path.
@@ -148,23 +460,7 @@ impl GuardedWriter {
             return Err(CullError::Exists(target));
         }
 
-        // The temporary name does not repeat `name`, so a long file name cannot push it past
-        // the file system's limit. The time keeps it unique across processes that share a pid
-        // (separate PID namespaces, e.g. two sandboxed copies of Imai).
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.subsec_nanos());
-        let tmp = dir.join(format!(
-            ".imai-tmp-{}-{nanos:09}-{}",
-            std::process::id(),
-            TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(io_err("create", &tmp))?;
+        let (tmp, mut file) = new_temp(&dir)?;
         // From here on the temporary file is ours, and is removed on any error. (Before this
         // point it is not: if `create_new` failed, the name belongs to someone else.)
         let result = write_contents(&mut file)
@@ -226,6 +522,219 @@ impl GuardedWriter {
             Err(CullError::Escapes(resolved.to_path_buf()))
         }
     }
+}
+
+/// The checksum list Imai keeps in the output folder.
+pub const CHECKSUM_FILE: &str = "imai-checksums.csv";
+
+/// Creates a new temporary file in `dir`. The name does not repeat the destination's, so a long
+/// file name cannot push it past the file system's limit; the time keeps it unique across
+/// processes that share a pid (separate PID namespaces, e.g. two sandboxed copies of Imai).
+fn new_temp(dir: &Path) -> Result<(PathBuf, File), CullError> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let tmp = dir.join(format!(
+        ".imai-tmp-{}-{nanos:09}-{}",
+        std::process::id(),
+        TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(io_err("create", &tmp))?;
+    Ok((tmp, file))
+}
+
+/// Reads until `buf` is full or the end of the file: fewer bytes only at the end.
+fn read_full(r: &mut impl io::Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
+/// Hashes a whole file with xxHash3-128 through an ordinary (cached) read.
+fn hash_cached(path: &Path) -> io::Result<(u64, u128)> {
+    let mut f = File::open(path)?;
+    let mut h = xxhash_rust::xxh3::Xxh3::new();
+    let mut buf = vec![0u8; CHUNK];
+    let mut len = 0u64;
+    loop {
+        let n = read_full(&mut f, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        len += n as u64;
+    }
+    Ok((len, h.digest128()))
+}
+
+/// Reads a just-written file back, bypassing the file cache where the system allows, and
+/// returns its length, hash and how it was read. Falls back to a cached read (logged) where
+/// the cache cannot be bypassed.
+fn read_back(path: &Path) -> Result<(u64, u128, Verified), CullError> {
+    let why = match uncached::hash(path) {
+        Ok(Some((len, hash))) => return Ok((len, hash, Verified::FromDisk)),
+        Ok(None) => "this file system keeps files in memory or has no cache bypass".to_owned(),
+        Err(e) => e.to_string(),
+    };
+    tracing::warn!(
+        op = "verify_copy",
+        file = %path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+        reason = %why,
+        "copy verified from the file cache, not the drive"
+    );
+    let (len, hash) = hash_cached(path).map_err(io_err("verify", path))?;
+    Ok((len, hash, Verified::CachedRead))
+}
+
+/// Reading a file from the drive rather than the file cache.
+/// `Ok(None)`: this system or file system cannot bypass the cache.
+#[cfg(target_os = "linux")]
+mod uncached {
+    use std::fs::File;
+    use std::io;
+    use std::path::Path;
+
+    /// `TMPFS_MAGIC` and `RAMFS_MAGIC`: files that live only in memory.
+    const IN_MEMORY: [u64; 2] = [0x0102_1994, 0x8584_58f6];
+
+    pub(super) fn hash(path: &Path) -> io::Result<Option<(u64, u128)>> {
+        let f = File::open(path)?;
+        let fs = rustix::fs::fstatfs(&f)?;
+        #[allow(clippy::useless_conversion, clippy::unnecessary_fallible_conversions)]
+        let kind = u64::try_from(fs.f_type).unwrap_or(0);
+        if IN_MEMORY.contains(&kind) {
+            return Ok(None);
+        }
+        // The file was fsync'ed, so its cached pages are clean and are dropped here; the read
+        // that follows has to come from the drive.
+        rustix::fs::fadvise(&f, 0, None, rustix::fs::Advice::DontNeed)?;
+        drop(f);
+        let (len, hash) = super::hash_cached(path)?;
+        Ok(Some((len, hash)))
+    }
+}
+
+#[cfg(windows)]
+mod uncached {
+    use std::fs::OpenOptions;
+    use std::io::{self, Read as _};
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::path::Path;
+
+    /// `FILE_FLAG_NO_BUFFERING`: reads go to the drive, in sector-aligned sizes and buffers.
+    const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+    /// Covers 512-byte and 4 KiB sectors.
+    const ALIGN: usize = 4096;
+
+    pub(super) fn hash(path: &Path) -> io::Result<Option<(u64, u128)>> {
+        let mut f = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_NO_BUFFERING)
+            .open(path)?;
+        // An aligned window into a larger buffer: no `unsafe` needed.
+        let mut backing = vec![0u8; super::CHUNK + ALIGN];
+        let addr = backing.as_ptr() as usize;
+        let start = (ALIGN - addr % ALIGN) % ALIGN;
+        let buf = &mut backing[start..start + super::CHUNK];
+        let mut h = xxhash_rust::xxh3::Xxh3::new();
+        let mut len = 0u64;
+        loop {
+            // Each read asks for a whole aligned chunk; only the last returns fewer bytes.
+            let n = match f.read(buf) {
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+            len += n as u64;
+        }
+        Ok(Some((len, h.digest128())))
+    }
+}
+
+/// No portable cache bypass here: verified from the cache, and reported as such.
+#[cfg(not(any(target_os = "linux", windows)))]
+mod uncached {
+    use std::io;
+    use std::path::Path;
+
+    pub(super) fn hash(_path: &Path) -> io::Result<Option<(u64, u128)>> {
+        Ok(None)
+    }
+}
+
+/// The destination exists: it counts as already saved if its size and hash match the source;
+/// anything else is refused and left untouched.
+fn already_saved(src: &Path, target: &Path) -> Result<CopyReceipt, CullError> {
+    let meta = fs::symlink_metadata(target).map_err(io_err("inspect", target))?;
+    let src_len = fs::metadata(src).map_err(io_err("inspect", src))?.len();
+    if !meta.file_type().is_file() || meta.len() != src_len {
+        return Err(CullError::Exists(target.to_path_buf()));
+    }
+    let (_, src_hash) = hash_cached(src).map_err(io_err("read", src))?;
+    let (len, hash, verified) = read_back(target)?;
+    if len != src_len || hash != src_hash {
+        return Err(CullError::Exists(target.to_path_buf()));
+    }
+    Ok(CopyReceipt {
+        final_path: target.to_path_buf(),
+        bytes: len,
+        xxh3_128: hash,
+        verified,
+        status: CopyStatus::AlreadySaved,
+    })
+}
+
+/// A CSV field, quoted when it holds a comma, quote or line break.
+fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_owned()
+    }
+}
+
+/// The current UTC time as `YYYY-MM-DDTHH:MM:SSZ`.
+fn utc_now() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    utc_text(secs)
+}
+
+/// Seconds since 1970 as `YYYY-MM-DDTHH:MM:SSZ` (Howard Hinnant's civil-from-days).
+fn utc_text(secs: u64) -> String {
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 /// Splits a destination into its folder parts and file name, accepting only plain names.
@@ -476,6 +985,15 @@ mod tests {
         publish_no_replace(&tmp, &target).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new");
         assert!(!tmp.exists(), "temporary name removed");
+    }
+
+    #[test]
+    fn utc_and_csv_formatting() {
+        assert_eq!(utc_text(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_text(1_797_132_265), "2026-12-13T03:24:25Z");
+        assert_eq!(utc_text(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(csv_field("Picks/a.nef"), "Picks/a.nef");
+        assert_eq!(csv_field("a,b \"c\".nef"), "\"a,b \"\"c\"\".nef\"");
     }
 
     #[test]
