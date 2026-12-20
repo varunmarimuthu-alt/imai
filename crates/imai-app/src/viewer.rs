@@ -160,6 +160,9 @@ enum MetaMsg {
     Done,
 }
 
+/// RAW histograms kept in memory before the oldest are forgotten.
+const RAW_HISTOGRAMS_KEPT: usize = 256;
+
 /// The panels, by settings name.
 pub const PANELS: [(&str, &str); 3] = [
     ("info", "Info"),
@@ -557,9 +560,19 @@ impl Viewer {
 
         // RAW histogram for the current photo, once it has been shown for a moment.
         if let Some(rx) = &self.raw_rx {
-            if let Ok((id, r)) = rx.try_recv() {
-                self.raw_hist.insert(id, r);
-                self.raw_rx = None;
+            match rx.try_recv() {
+                Ok((id, r)) => {
+                    // A few hundred kept is plenty for going back and forth; each is small, but
+                    // a long session would otherwise keep one per photo looked at.
+                    if self.raw_hist.len() >= RAW_HISTOGRAMS_KEPT {
+                        self.raw_hist.clear();
+                    }
+                    self.raw_hist.insert(id, r);
+                    self.raw_rx = None;
+                }
+                // The worker stopped without an answer: let the next photo start a new one.
+                Err(mpsc::TryRecvError::Disconnected) => self.raw_rx = None,
+                Err(mpsc::TryRecvError::Empty) => {}
             }
         } else if histogram_open
             && let Some(p) = self.current()
