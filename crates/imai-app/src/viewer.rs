@@ -35,11 +35,19 @@ pub struct Opened {
     pub lib: Library,
     /// On removable media.
     pub removable: bool,
+    /// The folder's session record (decisions from an earlier run), read on the worker too.
+    pub session: Session,
 }
 
 impl Opening {
-    /// Lists `root` on a worker thread.
-    pub fn start(root: PathBuf, recursive: bool, standalone: StandaloneJpegs) -> Self {
+    /// Lists `root` on a worker thread, which also takes its session record from `saved`
+    /// (a [`crate::storage::Store::read_later`] answer) and parses it.
+    pub fn start(
+        root: PathBuf,
+        recursive: bool,
+        standalone: StandaloneJpegs,
+        saved: Receiver<Option<Vec<u8>>>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let r = root.clone();
         std::thread::Builder::new()
@@ -47,9 +55,13 @@ impl Opening {
             .spawn(move || {
                 let removable = imai_raw::media::is_removable(&r);
                 let result = library::list(&r, recursive)
-                    .map(|entries| Opened {
-                        lib: library::build(&r, entries, standalone),
-                        removable,
+                    .map(|entries| {
+                        let saved = saved.recv().ok().flatten();
+                        Opened {
+                            lib: library::build(&r, entries, standalone),
+                            removable,
+                            session: Session::new(&r, saved.as_deref()),
+                        }
                     })
                     .map_err(|e| {
                         tracing::error!(op = "open_folder", error = %e, "folder could not be listed");
@@ -205,12 +217,15 @@ impl Viewer {
     pub fn new(
         ctx: &egui::Context,
         opened: Opened,
-        session: Session,
         cache_bytes: usize,
         read_ahead: usize,
         standalone: StandaloneJpegs,
     ) -> Self {
-        let Opened { lib, removable } = opened;
+        let Opened {
+            lib,
+            removable,
+            session,
+        } = opened;
         let mode = if removable {
             ReadMode::Copied
         } else {

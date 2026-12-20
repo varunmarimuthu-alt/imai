@@ -368,3 +368,21 @@ fn a_thousand_photos_scroll_through_the_virtualised_filmstrip() {
         "frame time grows with the folder: {small:?} vs {large:?}"
     );
 }
+
+#[test]
+fn decisions_survive_reopening_the_same_folder_at_once() {
+    // The session record is written on the store's thread and read back for the reopened
+    // folder on a worker, in that order, so nothing decided a moment ago is lost.
+    let _serial = serial();
+    let f = make_folder(10);
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), Some(settings.path()));
+    wait_ready(&mut h);
+    h.key_press(egui::Key::P);
+    h.step();
+    let first = h.state().viewer.as_ref().unwrap().lib.photos[0].clone();
+    h.state_mut().open_path(f.root.clone());
+    wait_ready(&mut h);
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(v.session.decision(&first), Some(Decision::Pick));
+}

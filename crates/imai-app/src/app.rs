@@ -24,7 +24,7 @@ use egui::{
 use crate::library::StandaloneJpegs;
 use crate::licences;
 use crate::picker::{Picker, Purpose};
-use crate::session::{self, Decision, SaveTask, Session, Summary};
+use crate::session::{self, Decision, SaveTask, Summary};
 use crate::settings::{PanelState, Settings, ThemeSetting};
 use crate::storage::Store;
 use crate::theme::{self, UNIT, tokens};
@@ -229,10 +229,16 @@ impl ImaiApp {
         self.banner_dismissed = false;
         self.status = format!("Opening {}…", dir.display());
         self.settings.last_input = Some(dir.to_string_lossy().into_owned());
+        // Queued after the record write above, so it reads what was just saved; the worker
+        // waits for it, never the UI thread.
+        let saved = self
+            .store
+            .read_later(Some("sessions"), &session::record_name(&dir));
         self.opening = Some(Opening::start(
             dir,
             self.settings.recursive,
             self.settings.standalone_jpegs,
+            saved,
         ));
     }
 
@@ -249,14 +255,9 @@ impl ImaiApp {
             self.opening = None;
             match result {
                 Ok(opened) => {
-                    let saved = self
-                        .store
-                        .load(Some("sessions"), &session::record_name(&root));
-                    let session = Session::new(&root, saved.as_deref());
                     let viewer = Viewer::new(
                         ctx,
                         opened,
-                        session,
                         self.settings.cache_bytes(self.available_memory),
                         usize::from(self.settings.read_ahead),
                         self.settings.standalone_jpegs,
