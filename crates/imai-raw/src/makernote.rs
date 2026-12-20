@@ -144,10 +144,17 @@ fn nikon(outer: &Tiff<'_>, at: usize, m: &mut Metadata, info: &mut MakerInfo) {
     if m.serial.is_none() {
         m.serial = get(0x001D).and_then(|e| t.text(e));
     }
-    if let Some(c) = get(0x0093)
+    // `NEFCompression`: tag 0x0093 on DSLRs and older Z bodies. Newer Z bodies (Z8, Z9 with
+    // recent firmware) drop it and keep the same value as a little-endian int16u at byte 10
+    // of tag 0x0051 (ExifTool's MakerNotes0x51 table).
+    let compression = get(0x0093)
         .and_then(|e| t.uint(e, 0))
         .and_then(|v| u16::try_from(v).ok())
-    {
+        .or_else(|| {
+            let b = t.value_bytes(get(0x0051)?)?;
+            crate::bytes::Bytes::new(b, Endian::Little).u16(10)
+        });
+    if let Some(c) = compression {
         info.nef_compression = Some(c);
         m.raw_compression = nef_compression_name(c).map(str::to_owned);
     }
@@ -179,6 +186,9 @@ fn lens_text(fmin: f64, fmax: f64, amin: f64, amax: f64) -> String {
     };
     format!("{f} {a}")
 }
+
+/// Nikon Z `AFAreaMode` 197: Auto-area (`ExifTool`'s `AFInfo2V0400` table).
+const NIKON_AUTO_AREA: u8 = 197;
 
 /// Nikon `AFInfo2` (tag 0x00B7). Offsets per `ExifTool`'s AFInfo2V0100/0101/0300/0400 tables.
 /// The area is "AFAreaX/YPosition: centre of AF area in `AFImage` coordinates" with
@@ -219,6 +229,14 @@ fn nikon_af(b: &[u8], endian: Endian, m: &mut Metadata, info: &mut MakerInfo) {
             "focus: Nikon AF points without coordinates (phase-detect point grid not decoded)"
                 .into(),
         );
+        return;
+    }
+    // Owner's rule: when unsure, no box. In Auto-area AF (AFAreaMode 197 in the 0300/0400
+    // records) the recorded area can sit beside a moving subject: seen on real Z 8 flight
+    // frames, so it is not shown.
+    if matches!(ver, b"0300" | b"0400") && d.u8(5) == Some(NIKON_AUTO_AREA) {
+        m.notes
+            .push("focus: Nikon Auto-area AF; the recorded area is not shown".into());
         return;
     }
     let vals: Option<Vec<f64>> = layout.iter().map(|&o| u16f(o)).collect();
@@ -295,6 +313,14 @@ fn canon_af2(t: &Tiff<'_>, e: &Entry, m: &mut Metadata, info: &mut MakerInfo) {
             .map(|v| i64::from(v.cast_signed())),
         _ => t.int(e, i),
     };
+    // AFAreaMode (word 1): in modes where the camera picks the points itself (4 Auto,
+    // 6 Face + Tracking, 22 Whole Area AF) the box is not trusted, so none is shown.
+    if let Some(mode @ (4 | 6 | 22)) = w(1) {
+        m.notes.push(format!(
+            "focus: Canon automatic AF area (AFAreaMode {mode}); not shown"
+        ));
+        return;
+    }
     let (Some(n), Some(fw), Some(fh)) = (w(2), w(6), w(7)) else {
         return;
     };
@@ -380,6 +406,13 @@ fn sony(t: &Tiff<'_>, ifd: &Ifd, m: &mut Metadata, info: &mut MakerInfo) {
     }
     // 0x2027 FocusLocation (and the newer 0x204A FocusLocation2): sensor width, height,
     // focus x, y, not rotated. 0x2037 FocusFrameSize: frame centred on FocusLocation.
+    // AFAreaModeSetting 0x201C: 0 = Wide on every Sony family, where the camera chooses the
+    // point itself. Owner's rule: when unsure, no box.
+    if ifd.get(0x201C).and_then(|e| t.uint(e, 0)) == Some(0) {
+        m.notes
+            .push("focus: Sony Wide AF area; the recorded point is not shown".into());
+        return;
+    }
     let loc = [0x204A, 0x2027].into_iter().find_map(|tg| {
         let e = ifd.get(tg)?;
         let v: Option<Vec<u32>> = (0..4).map(|i| t.uint(e, i)).collect();
@@ -608,6 +641,57 @@ mod tests {
             let focus = info.focus.unwrap();
             assert_eq!((focus.cx, focus.cy), (6480.0, 1440.0), "{frame:?}");
             assert_eq!((focus.w, focus.h), want, "{frame:?}");
+        }
+    }
+
+    /// Owner's rule: when unsure, no box. Auto-area modes hide the focus box on all brands.
+    #[test]
+    fn auto_area_modes_show_no_focus_box() {
+        // Nikon AFInfo2 0400: single-point shows, Auto-area (197) does not.
+        for (mode, shown) in [(193u8, true), (207, true), (NIKON_AUTO_AREA, false)] {
+            let mut b = crate::fixtures::nikon_afinfo2_0400(Endian::Big);
+            b[5] = mode;
+            let (mut m, mut info) = (Metadata::default(), MakerInfo::default());
+            nikon_af(&b, Endian::Big, &mut m, &mut info);
+            assert_eq!(info.focus.is_some(), shown, "Nikon mode {mode}");
+        }
+
+        // Canon AFInfo2 word 1: 4 Auto, 6 Face + Tracking, 22 Whole Area AF are hidden.
+        for (mode, shown) in [(2i16, true), (4, false), (6, false), (22, false)] {
+            let v: Vec<i16> = vec![0, mode, 1, 1, 6000, 4000, 6000, 4000, 200, 200, 0, 0, 1, 1];
+            let rec: Vec<u16> = v.into_iter().map(i16::cast_unsigned).collect();
+            let f = tiff(
+                Endian::Little,
+                42,
+                &[Spec::default().with(0x0026, Val::Short(rec))],
+            );
+            let t = Tiff::parse(Bytes::new(&f, Endian::Little), 0).unwrap();
+            let ifd = t.ifd(t.first_ifd).unwrap();
+            let mut m = Metadata {
+                model: Some("Canon EOS R7".into()),
+                ..Metadata::default()
+            };
+            assert_eq!(
+                read_canon(&t, &ifd, &mut m).focus.is_some(),
+                shown,
+                "Canon mode {mode}"
+            );
+        }
+
+        // Sony AFAreaModeSetting 0x201C: 0 Wide is hidden; 3 Flexible Spot is shown.
+        for (mode, shown) in [(None, true), (Some(3u16), true), (Some(0), false)] {
+            let mut spec = Spec::default()
+                .with(0x2027, Val::Short(vec![8640, 5760, 6480, 1440]))
+                .with(0x2037, Val::Short(vec![300, 300, 1]));
+            if let Some(v) = mode {
+                spec = spec.with(0x201C, Val::Byte(vec![u8::try_from(v).unwrap()]));
+            }
+            let f = tiff(Endian::Little, 42, &[spec]);
+            let t = Tiff::parse(Bytes::new(&f, Endian::Little), 0).unwrap();
+            let ifd = t.ifd(t.first_ifd).unwrap();
+            let (mut m, mut info) = (Metadata::default(), MakerInfo::default());
+            sony(&t, &ifd, &mut m, &mut info);
+            assert_eq!(info.focus.is_some(), shown, "Sony mode {mode:?}");
         }
     }
 }

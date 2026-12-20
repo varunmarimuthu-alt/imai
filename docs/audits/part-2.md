@@ -117,3 +117,23 @@ Recorded from the owner's answers to the open questions in `part-2-independent.m
 Not tested: removable-media detection on a real card (Linux and Windows); the Windows path
 compiles in CI but has no test of a removable drive.
 
+## Owner's Z 8 files (2026-12-20)
+
+12 NEFs from the owner's Z 8 (NIKKOR Z 180-600mm, all High Efficiency*), checked with
+`imai-cli inspect` and `check_samples`; the photos are not committed.
+
+- All 12 open, give the full-size 8256 × 5504 preview and decode; open + inspect + 256 px
+  thumbnail: median 1.4 ms.
+- Camera, lens, exposure, time with hundredths and orientation are right.
+- Focus: 11 of 12 have a box. Checked by eye on the previews: on the bird for single-point AF
+  (centre) and the two larger-area shots. Auto-area: one file records no coordinates (correctly
+  reported as none); three flight frames have a box beside the bird, matching the bytes in the
+  file exactly, so it is what the camera recorded. Owner's decision: hide boxes in automatic
+  AF-area modes on every brand (Nikon AFAreaMode 197; Canon AFAreaMode 4, 6, 22; Sony
+  AFAreaModeSetting 0 Wide), mode values from ExifTool's tables.
+- Found and fixed: the Z 8 keeps NEFCompression in tag 0x0051, not 0x0093, so HE* went
+  undetected and the histogram error was rawler's raw message. Now "High Efficiency*" and the
+  clean "not supported" message.
+- Not present in these files: image count (0x00A5) and a sequence number; bursts will be grouped
+  from capture time and shutter count. No pre-release frames yet.
+

@@ -412,14 +412,36 @@ pub fn nikon_afinfo2_0400(endian: Endian) -> Vec<u8> {
     b
 }
 
+/// Where a maker note keeps `NEFCompression`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NefCompressionTag {
+    /// Tag 0x0093 (DSLRs, early Z bodies).
+    Classic,
+    /// Byte 10 of tag 0x0051, little-endian (Z 8 and newer; real Z 8 files have no 0x0093).
+    Z51,
+}
+
 /// A Nikon type-3 maker note.
-pub fn nikon_note(pre_release: bool, nef_compression: u16, preview: Option<Vec<u8>>) -> Vec<u8> {
+pub fn nikon_note(
+    pre_release: bool,
+    nef_compression: u16,
+    tag: NefCompressionTag,
+    preview: Option<Vec<u8>>,
+) -> Vec<u8> {
     let e = Endian::Big;
     let shooting_mode = 1 | if pre_release { 1 << 11 } else { 0 };
     let mut s = Spec::default()
         .with(0x0002, Val::Short(vec![0, 800]))
-        .with(0x0089, Val::Short(vec![shooting_mode]))
-        .with(0x0093, Val::Short(vec![nef_compression]))
+        .with(0x0089, Val::Short(vec![shooting_mode]));
+    s = match tag {
+        NefCompressionTag::Classic => s.with(0x0093, Val::Short(vec![nef_compression])),
+        NefCompressionTag::Z51 => {
+            let mut z = vec![0u8; 16];
+            z[10..12].copy_from_slice(&nef_compression.to_le_bytes());
+            s.with(0x0051, Val::Undef(z))
+        }
+    };
+    let mut s = s
         .with(0x00A7, Val::Long(vec![123_456]))
         .with(0x00B7, Val::Undef(nikon_afinfo2_0400(e)));
     if let Some(p) = preview {
@@ -440,7 +462,12 @@ pub fn nef(orientation: u16, nef_compression: u16) -> Vec<u8> {
         .with(0x0103, Val::Short(vec![34713]))
         .with(0x0111, Val::Long(vec![8]))
         .with(0x0117, Val::Long(vec![16]));
-    let note = nikon_note(false, nef_compression, Some(jpeg(320, 212)));
+    let note = nikon_note(
+        false,
+        nef_compression,
+        NefCompressionTag::Z51,
+        Some(jpeg(320, 212)),
+    );
     let i0 = jpeg_pair(
         ifd0("NIKON CORPORATION", "NIKON Z 8", orientation),
         jpeg(expect::THUMB.0, expect::THUMB.1),
@@ -455,7 +482,7 @@ pub fn nef(orientation: u16, nef_compression: u16) -> Vec<u8> {
 /// EXIF thumbnail.
 pub fn nikon_jpeg(pre_release: bool) -> Vec<u8> {
     let (pw, ph) = expect::PREVIEW;
-    let note = nikon_note(pre_release, 0, None);
+    let note = nikon_note(pre_release, 0, NefCompressionTag::Classic, None);
     let i0 = ifd0("NIKON CORPORATION", "NIKON Z 8", 1)
         .with(0x8769, Val::Ifd(Box::new(exif_ifd(Some(Val::Undef(note))))));
     let i1 = jpeg_pair(
@@ -766,7 +793,7 @@ pub fn big_nef() -> Vec<u8> {
         Spec::default().with(0x00FE, Val::Long(vec![0])),
         jpeg(8256, 5504),
     );
-    let note = nikon_note(false, 3, Some(jpeg(640, 424)));
+    let note = nikon_note(false, 3, NefCompressionTag::Classic, Some(jpeg(640, 424)));
     let i0 = jpeg_pair(ifd0("NIKON CORPORATION", "NIKON Z 8", 1), jpeg(160, 106))
         .with(0x014A, Val::SubIfds(vec![sub0]))
         .with(0x8769, Val::Ifd(Box::new(exif_ifd(Some(Val::Undef(note))))));

@@ -6,6 +6,8 @@ All notable changes. Versions follow `major.minor.patch`.
 
 ## Unreleased — 2.0.0-alpha.2 RAW engine
 
+- Nikon Z 8 files now show their compression (Lossless, High Efficiency or High
+  Efficiency*) correctly; newer Z bodies store it in a different place from older cameras.
 - Imai 2 reads every common RAW format without decoding it: NEF (including HE and HE*), NRW,
   CR2, CR3, CRW, ARW/SR2/SRF, RAF, DNG (including GoPro GPR), ORF, RW2, RWL, PEF, SRW, IIQ,
   MOS, MEF, 3FR/FFF, ERF, KDC/DCR, MRW and X3F, plus camera JPEGs. Other RAW files that the
@@ -20,8 +22,10 @@ All notable changes. Versions follow `major.minor.patch`.
   preview inside a file is damaged, the next largest is shown instead.
 - Photos on a memory card are copied into memory before they are read, so pulling the card
   out by mistake cannot crash Imai. Nothing is ever written to the card.
-- A focus box is shown only where Imai is sure where it goes: not for Canon compacts, and for
-  Sony without a box size unless the camera marked it valid.
+- A focus box is shown only where Imai is sure where it goes: not in automatic AF-area modes
+  (Nikon Auto-area, Canon Auto, Face + Tracking and Whole Area AF, Sony Wide), where the
+  recorded point can sit beside a moving bird; not for Canon compacts; and for Sony without a
+  box size unless the camera marked it valid.
 - Built and tested on Windows and Linux; the code is ready for macOS, which comes later.
 - `imai-cli inspect <file>` prints everything Imai reads from a file as JSON.
 
