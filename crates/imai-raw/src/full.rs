@@ -91,32 +91,42 @@ pub fn raw_histogram(path: &Path, inspection: &Inspection) -> Result<RawHistogra
     let mut hist = [vec![0u64; BINS], vec![0u64; BINS], vec![0u64; BINS]];
     let mut clipped = [0u64; 3];
     let mut totals = [0u64; 3];
+    // One lookup per photosite instead of a division: bin and clipped flag for every value.
     let range = white - black;
+    let lut: Vec<(u8, bool)> = (0..=u16::MAX)
+        .map(|v| {
+            let v = f64::from(v);
+            // Clamped to 0..=BINS-1 before the cast.
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                clippy::cast_precision_loss
+            )]
+            let bin = (((v - black) / range) * BINS as f64).clamp(0.0, (BINS - 1) as f64) as u8;
+            (bin, v >= white)
+        })
+        .collect();
     let mut add = |ch: usize, v: u16| {
-        let v = f64::from(v);
-        // Clamped to 0..=BINS-1 before the cast.
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )]
-        let bin = (((v - black) / range) * BINS as f64).clamp(0.0, (BINS - 1) as f64) as usize;
-        hist[ch][bin] += 1;
+        let (bin, clip) = lut[usize::from(v)];
+        hist[ch][usize::from(bin)] += 1;
         totals[ch] += 1;
-        if v >= white {
-            clipped[ch] += 1;
-        }
+        clipped[ch] += u64::from(clip);
     };
     match &img.photometric {
         rawler::rawimage::RawPhotometricInterpretation::Cfa(cfg) if img.cpp == 1 => {
-            for (i, &v) in data.iter().enumerate() {
-                let (row, col) = (i / img.width.max(1), i % img.width.max(1));
-                let ch = match cfg.cfa.color_at(row, col) {
-                    0 => 0,
-                    2 => 2,
-                    _ => 1,
-                };
-                add(ch, v);
+            let width = img.width.max(1);
+            // rawler's CFA pattern repeats every 48 photosites at most.
+            let ch_of = |c: usize| match c {
+                0 => 0,
+                2 => 2,
+                _ => 1,
+            };
+            for (row, line) in data.chunks(width).enumerate() {
+                let colours: [usize; 48] =
+                    std::array::from_fn(|col| ch_of(cfg.cfa.color_at(row, col)));
+                for (col, &v) in line.iter().enumerate() {
+                    add(colours[col % 48], v);
+                }
             }
         }
         _ if img.cpp >= 3 => {

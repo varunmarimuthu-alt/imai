@@ -297,6 +297,9 @@ pub struct Metadata {
     pub focus: Option<FocusArea>,
     /// Raw compression as the maker names it (e.g. Nikon "High Efficiency*").
     pub raw_compression: Option<String>,
+    /// AF-area mode as the maker names it (e.g. "Single", "3D-tracking", "Auto"), for the
+    /// session scorecard. Unknown codes read "mode N".
+    pub af_area_mode: Option<String>,
     /// Why some value could not be given (e.g. "focus: Nikon AF points without coordinates").
     pub notes: Vec<String>,
 }

@@ -5,7 +5,8 @@
 //!
 //! - `imai-cli inspect <file>…` prints everything `imai-raw` reads from each file as JSON
 //!   (one object per file, or an array for several). Files are only ever read.
-//! - `--histogram` (build with `--features full-decode`) adds the true RAW histogram.
+//! - `--histogram` adds the histogram: from the raw data (builds with `--features
+//!   full-decode`), otherwise from the embedded JPEG, with `source` saying which and why.
 
 #![forbid(unsafe_code)]
 
@@ -22,7 +23,8 @@ Usage:
   imai-cli --version                         print the version
   imai-cli --help                            print this help
 
-inspect only reads files. --histogram needs a build with --features full-decode.";
+inspect only reads files. --histogram uses the raw data in builds with --features
+full-decode and the embedded JPEG otherwise (or when the raw data cannot be decoded).";
 
 #[derive(Serialize)]
 struct Report {
@@ -53,17 +55,13 @@ fn inspect_one(path: &Path, histogram: bool) -> Result<Report, String> {
     })
 }
 
-#[cfg(feature = "full-decode")]
+/// The RAW histogram, or the embedded JPEG's when the raw data cannot be decoded
+/// (`source` says which, and why).
 fn raw_histogram(file: &imai_raw::RawFile) -> serde_json::Value {
-    match file.raw_histogram() {
+    match file.histogram() {
         Ok(h) => serde_json::to_value(h).unwrap_or(serde_json::Value::Null),
         Err(e) => serde_json::json!({ "error": e.to_string() }),
     }
-}
-
-#[cfg(not(feature = "full-decode"))]
-fn raw_histogram(_file: &imai_raw::RawFile) -> serde_json::Value {
-    serde_json::json!({ "error": "imai-cli was built without the full-decode feature" })
 }
 
 fn inspect(args: &[String], out: &mut impl Write) -> anyhow::Result<bool> {

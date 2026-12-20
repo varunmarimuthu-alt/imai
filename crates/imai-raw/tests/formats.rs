@@ -368,3 +368,16 @@ fn copied_and_mapped_reads_agree() {
         );
     }
 }
+
+/// Every fixture gives a histogram: raw where it decodes, else from its embedded JPEG.
+#[test]
+fn every_fixture_has_a_histogram() {
+    let dir = tempfile::tempdir().unwrap();
+    for (_, name, bytes) in fixtures::all() {
+        let p = dir.path().join(name);
+        std::fs::write(&p, &bytes).unwrap();
+        let h = RawFile::open(&p).unwrap().histogram();
+        let h = h.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(h.green.iter().sum::<u64>() > 0, "{name}");
+    }
+}
