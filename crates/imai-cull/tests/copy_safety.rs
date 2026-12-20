@@ -315,3 +315,22 @@ fn a_source_rewritten_mid_copy_at_the_same_size_is_refused() {
     assert!(matches!(err, CullError::SourceChanged(_)), "{err}");
     assert_nothing_published(&s.out, "Picks/a.NEF");
 }
+
+/// Camera files are rarely a whole number of sectors long. The 3 MiB fixture above is, so it
+/// could not catch a read-back that fails at an unaligned end of file (Windows unbuffered reads
+/// must start on a sector boundary) and falls back to the cache. On CI the odd-sized copy must
+/// be read back from the drive too.
+#[test]
+fn an_odd_sized_copy_is_read_back_from_the_drive() {
+    let s = setup();
+    let odd = s.src.with_file_name("DSC_8173.NEF");
+    let mut body = fs::read(&s.src).unwrap();
+    body.extend_from_slice(&[0x5A; 1234]);
+    fs::write(&odd, &body).unwrap();
+    let r = s.w.copy_file(&odd, Path::new("Picks/odd.NEF")).unwrap();
+    assert_eq!(r.bytes, 3 * 1024 * 1024 + 1234);
+    assert_eq!(fs::read(&r.final_path).unwrap(), body);
+    if std::env::var_os("CI").is_some() && cfg!(any(target_os = "linux", windows)) {
+        assert_eq!(r.verified, Verified::FromDisk);
+    }
+}

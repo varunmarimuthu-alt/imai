@@ -763,8 +763,15 @@ mod uncached {
         let buf = &mut backing[start..start + super::CHUNK];
         let mut h = xxhash_rust::xxh3::Xxh3::new();
         let mut len = 0u64;
-        loop {
-            // Each read asks for a whole aligned chunk; only the last returns fewer bytes.
+        // Unbuffered reads must start at a multiple of the sector size. After the last, short
+        // read the position is the end of the file, which usually is not one, so reading on
+        // to get 0 bytes may fail with "invalid parameter": stop at the known size instead.
+        // A short read before the end leaves the position unaligned too; the next read then
+        // fails and the copy is verified through the cache (never reported as from the drive),
+        // or, if the read did return a whole number of sectors, simply goes on.
+        let size = f.metadata()?.len();
+        while len < size {
+            // Each read asks for a whole aligned chunk.
             let n = match f.read(buf) {
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
