@@ -144,10 +144,17 @@ fn nikon(outer: &Tiff<'_>, at: usize, m: &mut Metadata, info: &mut MakerInfo) {
     if m.serial.is_none() {
         m.serial = get(0x001D).and_then(|e| t.text(e));
     }
-    if let Some(c) = get(0x0093)
+    // `NEFCompression`: tag 0x0093 on DSLRs and older Z bodies. Newer Z bodies (Z8, Z9 with
+    // recent firmware) drop it and keep the same value as a little-endian int16u at byte 10
+    // of tag 0x0051 (ExifTool's MakerNotes0x51 table).
+    let compression = get(0x0093)
         .and_then(|e| t.uint(e, 0))
         .and_then(|v| u16::try_from(v).ok())
-    {
+        .or_else(|| {
+            let b = t.value_bytes(get(0x0051)?)?;
+            crate::bytes::Bytes::new(b, Endian::Little).u16(10)
+        });
+    if let Some(c) = compression {
         info.nef_compression = Some(c);
         m.raw_compression = nef_compression_name(c).map(str::to_owned);
     }

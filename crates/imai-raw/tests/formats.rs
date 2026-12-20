@@ -175,8 +175,12 @@ fn nikon_focus_area_size_and_result() {
     assert!((r.width - 400.0 / 5504.0).abs() < 1e-9);
 }
 
+/// Real Z 8 files keep `NEFCompression` only in tag 0x0051 (`fixtures::nef` writes it there);
+/// DSLRs use tag 0x0093 (`fixtures::big_nef`). Both must be read.
 #[test]
 fn nikon_he_star_is_recognised() {
+    let i = inspect(&fixtures::big_nef()).unwrap();
+    assert_eq!(i.metadata.raw_compression.as_deref(), Some("Lossless"));
     let i = inspect(&fixtures::nef(1, 14)).unwrap();
     assert_eq!(
         i.metadata.raw_compression.as_deref(),

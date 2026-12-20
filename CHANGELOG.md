@@ -6,6 +6,8 @@ All notable changes. Versions follow `major.minor.patch`.
 
 ## Unreleased — 2.0.0-alpha.2 RAW engine
 
+- Nikon Z 8 files now show their compression (Lossless, High Efficiency or High
+  Efficiency*) correctly; newer Z bodies store it in a different place from older cameras.
 - Imai 2 reads every common RAW format without decoding it: NEF (including HE and HE*), NRW,
   CR2, CR3, CRW, ARW/SR2/SRF, RAF, DNG (including GoPro GPR), ORF, RW2, RWL, PEF, SRW, IIQ,
   MOS, MEF, 3FR/FFF, ERF, KDC/DCR, MRW and X3F, plus camera JPEGs. Other RAW files that the
