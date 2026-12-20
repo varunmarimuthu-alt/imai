@@ -39,9 +39,16 @@ folder named, deleted afterwards). None of them touches the files it reads.
 read, flushed, read back from the drive and compared before it gets its final name. To read
 from the drive rather than the computer's memory, Imai drops the copy's cached pages on Linux
 (`posix_fadvise(POSIX_FADV_DONTNEED)` through `rustix`, safe bindings) and opens it with
-`FILE_FLAG_NO_BUFFERING` on Windows (no `unsafe`). Where neither works (in-memory file systems,
-other systems), the copy is still verified and recorded as verified from cache, never as
-disk-verified, and the reason is logged.
+`FILE_FLAG_NO_BUFFERING` on Windows (no `unsafe`). On Linux only known local-drive file systems
+(ext2/3/4, XFS, Btrfs, F2FS, FAT, exFAT, NTFS, HFS/HFS+, JFS, bcachefs) count as read from the
+drive. Elsewhere (tmpfs and other in-memory file systems, ZFS, FUSE drivers such as ntfs-3g,
+network shares, overlayfs, other systems), or if the bypass fails, the copy is still verified and
+recorded as verified from cache, never as disk-verified, and the reason is logged. A copy is
+refused if its source changes size or modification time while it is read. Before copying, each
+keeper's original is checked against the size it had when the folder was read, so another card
+put in at the same place is not saved in its stead. `imai-checksums.csv` is only appended to;
+a link at that name (symbolic, or a hard link with another name) is refused, and a line left
+incomplete by an interrupted write is ended before new rows are added.
 
 `GuardedWriter` safeguards, all covered by `crates/imai-cull/tests/input_untouched.rs`:
 
