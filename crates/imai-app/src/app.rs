@@ -525,6 +525,7 @@ impl ImaiApp {
         jobs: Vec<(String, imai_cull::Job)>,
     ) {
         let Some(v) = &self.viewer else { return };
+        let identity = session::identity_of(v.lib.photos.iter().chain(&v.lib.hidden), &jobs);
         self.settings.last_output = Some(output.to_string_lossy().into_owned());
         let c = ctx.clone();
         tracing::info!(op = "save_keepers", files = jobs.len(), "saving keepers");
@@ -534,6 +535,7 @@ impl ImaiApp {
             v.lib.root.clone(),
             output,
             jobs,
+            identity,
             Arc::new(move || c.request_repaint()),
         ));
     }
@@ -554,6 +556,7 @@ impl ImaiApp {
             root,
             report,
             owners,
+            changed,
         } = outcome;
         let Some(v) = &mut self.viewer else { return };
         let total_files = v.lib.photos.len()
@@ -596,6 +599,13 @@ impl ImaiApp {
                     .map(|rc| session::rel_to(&root, &rc.final_path))
                     .collect();
                 let mut left = Vec::new();
+                for (_, job) in &changed {
+                    summary.not_copied.push((
+                        job.dest.display().to_string(),
+                        "the file there now is missing or different (is this the same card?)"
+                            .to_owned(),
+                    ));
+                }
                 for (job, e) in &r.failed {
                     summary
                         .not_copied
@@ -619,11 +629,12 @@ impl ImaiApp {
                         .not_copied
                         .push(("imai-checksums.csv".into(), e.to_string()));
                 }
-                if !left.is_empty() {
+                if !left.is_empty() || !changed.is_empty() {
                     let jobs: Vec<(String, imai_cull::Job)> = owners
                         .iter()
                         .filter(|(_, j)| left.contains(j))
                         .cloned()
+                        .chain(changed)
                         .collect();
                     self.resume = Some((output.clone(), jobs));
                 }

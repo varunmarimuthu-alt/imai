@@ -266,6 +266,49 @@ pub fn jobs_for(photos: &[Photo], session: &Session) -> Vec<(String, imai_cull::
     jobs
 }
 
+/// What a photo's original looked like when the folder was read: its path and size. Checked
+/// again on the save's worker just before copying, so a different card at the same place (a
+/// second card from the same camera has the same folder and file names) is never saved in the
+/// keepers' place.
+pub type Identity = BTreeMap<String, (PathBuf, u64)>;
+
+/// Save jobs with the photo (relative path) each belongs to.
+pub type OwnedJobs = Vec<(String, imai_cull::Job)>;
+
+/// The identity of each photo that owns one of `jobs`.
+pub fn identity_of<'a>(
+    photos: impl IntoIterator<Item = &'a Photo>,
+    jobs: &[(String, imai_cull::Job)],
+) -> Identity {
+    let wanted: std::collections::BTreeSet<&str> = jobs.iter().map(|(o, _)| o.as_str()).collect();
+    photos
+        .into_iter()
+        .filter(|p| wanted.contains(p.rel.as_str()))
+        .map(|p| (p.rel.clone(), (p.path.clone(), p.bytes)))
+        .collect()
+}
+
+/// Splits `jobs` into those whose photo is still the file that was culled and those whose
+/// original is missing or has another size now. Runs on the save's worker (it reads the disk).
+pub fn check_identity(jobs: OwnedJobs, identity: &Identity) -> (OwnedJobs, OwnedJobs) {
+    let mut same: BTreeMap<&str, bool> = BTreeMap::new();
+    for (owner, (path, bytes)) in identity {
+        let ok = std::fs::metadata(path).is_ok_and(|m| m.len() == *bytes);
+        if !ok {
+            tracing::warn!(
+                op = "save_keepers",
+                file = %path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+                bytes,
+                "keeper is missing or has another size now; not saved"
+            );
+        }
+        same.insert(owner.as_str(), ok);
+    }
+    // A job whose photo has no identity (it was not in the folder's list) is not held back.
+    jobs.into_iter()
+        .partition(|(owner, _)| same.get(owner.as_str()).copied().unwrap_or(true))
+}
+
 /// A save running on a worker thread.
 pub struct SaveTask {
     /// Files done so far.
@@ -288,8 +331,10 @@ pub struct SaveOutcome {
     pub root: Option<PathBuf>,
     /// The writer's report, or why the save could not start.
     pub report: Result<imai_cull::SaveReport, String>,
-    /// Photo (relative path) for each job, in job order.
+    /// Photo (relative path) for each job that was run, in job order.
     pub owners: Vec<(String, imai_cull::Job)>,
+    /// Jobs held back because their photo's original is missing or is another file now.
+    pub changed: Vec<(String, imai_cull::Job)>,
 }
 
 impl SaveTask {
@@ -298,6 +343,7 @@ impl SaveTask {
         input: PathBuf,
         output: PathBuf,
         jobs: Vec<(String, imai_cull::Job)>,
+        identity: Identity,
         repaint: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         let done = Arc::new(AtomicUsize::new(0));
@@ -308,6 +354,7 @@ impl SaveTask {
         let spawned = std::thread::Builder::new()
             .name("imai-save".into())
             .spawn(move || {
+                let (jobs, changed) = check_identity(jobs, &identity);
                 let writer = imai_cull::GuardedWriter::new(&input, &out);
                 let root = writer.as_ref().ok().map(|w| w.output_root().to_path_buf());
                 let report = writer
@@ -333,6 +380,7 @@ impl SaveTask {
                     root,
                     report,
                     owners: jobs,
+                    changed,
                 });
                 repaint();
             });
@@ -555,6 +603,41 @@ mod tests {
         );
         assert_eq!(s.saved_files([&a, &b], chosen), 3);
         assert_eq!(s.saved_files([&a, &b], Path::new("/other")), 0);
+    }
+
+    /// Regression: a save (or *Resume saving*) after another card was put in at the same
+    /// place copied that card's files under the keepers' names. Jobs whose original is missing
+    /// or has another size are now held back, sidecar included.
+    #[test]
+    fn a_different_file_at_a_keepers_path_is_held_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let card = dir.path();
+        std::fs::write(card.join("A.NEF"), vec![1u8; 10]).unwrap();
+        std::fs::write(card.join("A.JPG"), vec![2u8; 5]).unwrap();
+        std::fs::write(card.join("B.NEF"), vec![3u8; 20]).unwrap();
+        let mk = |rel: &str, bytes: u64| Photo {
+            path: card.join(rel),
+            sidecar: rel.starts_with('A').then(|| card.join("A.JPG")),
+            ..photo(rel, bytes, false)
+        };
+        // A was 10 bytes when culled; B was 21 (the card now holds another B).
+        let (a, b) = (mk("A.NEF", 10), mk("B.NEF", 21));
+        let mut s = Session::new(card, None);
+        s.decide(&a, Some(Decision::Pick));
+        s.decide(&b, Some(Decision::Pick));
+        let jobs = jobs_for(&[a.clone(), b.clone()], &s);
+        assert_eq!(jobs.len(), 3);
+        let identity = identity_of([&a, &b], &jobs);
+        let (run, held) = check_identity(jobs, &identity);
+        let owners =
+            |v: &[(String, imai_cull::Job)]| v.iter().map(|(o, _)| o.clone()).collect::<Vec<_>>();
+        assert_eq!(owners(&run), vec!["A.NEF", "A.NEF"]);
+        assert_eq!(owners(&held), vec!["B.NEF"]);
+        // The card is gone entirely: everything is held.
+        drop(dir);
+        let (run, held) = check_identity(run, &identity);
+        assert!(run.is_empty());
+        assert_eq!(held.len(), 2);
     }
 
     #[test]
