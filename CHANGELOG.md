@@ -6,6 +6,33 @@ All notable changes. Versions follow `major.minor.patch`.
 
 ## Unreleased — 2.0.0-alpha.3 viewer
 
+- **Open a folder or a card** (File → Open folder, Import card, or `imai <folder>`), with
+  subfolders if you like, in Imai's own folder chooser that lists your cards and drives.
+- **Every RAW, and every JPEG without a RAW**, so pre-capture bursts saved as JPEG are always
+  there, in time order with the RAWs, marked JPEG and Pre-capture. A RAW's same-name JPEG stays
+  hidden and is saved with it. Settings → Standalone JPEGs: All, Pre-capture only or Off.
+- **Skipped files** (videos, broken or unsupported files) are listed in a pop-up when the folder
+  is read, with the reason for each.
+- **Fast:** photos are decoded ahead of you (the next three and the previous one), so moving on
+  shows the next photo at once; caches size themselves to your computer's memory.
+- **Loupe:** fit, 100 % and 200 % at the focus point or under the cursor (Z, Ctrl+plus and
+  minus, Ctrl+0, double-click), drag to pan, hold Space to peek at 100 % at the focus point,
+  F to show or hide the focus box.
+- **Filmstrip** at the bottom with the current photo centred and pick (green) and reject (red)
+  borders; smooth with thousands of photos.
+- **Panels:** Info (camera, lens, exposure, date, GPS, focus mode), Histogram (RAW where the raw
+  data can be decoded, otherwise the camera JPEG's, and labelled so) and Close-up (100 % at the
+  focus point). Move them, fold them, or dock them to the right edge; Imai remembers where.
+- **Pick, reject, clear and undo** (P, X, U, Ctrl+Z), moving on after each decision; decisions
+  are kept between sessions.
+- **Save keepers** (Ctrl+S): each RAW (and its JPEG) or pre-capture JPEG is copied and verified;
+  a summary says how many were saved and how many files are only on the card. When the input is
+  a card, a banner reminds you that it is not backed up; if the card is pulled out, Imai says
+  so and lets you resume saving when it is back.
+- **Keyboard first:** every action has a key; press ? for the shortcuts sheet. **Settings**
+  window for theme, motion, cache size, read-ahead, standalone JPEGs and panel defaults, all
+  saved.
+
 - Keeper copies are now checked against the card before they are named; Imai tells you what
   is still only on the card. Each copy is read back from the drive and compared with the
   original, an `imai-checksums.csv` list is kept in the output folder, saving again skips

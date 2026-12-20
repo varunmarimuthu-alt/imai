@@ -60,3 +60,92 @@ same time", well under the target. Not measured on a physical SSD or on the owne
 **Dependencies added:** `xxhash-rust` 0.8.21 (BSL-1.0, `xxh3` feature only) and, on Linux,
 `rustix` 1.1.6 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT; `fs` and `std` features).
 Both pass `cargo deny`; both are in THIRD-PARTY-NOTICES.txt and SECURITY.md.
+
+## The viewer (`rs/part-3-viewer`)
+
+### What was built, against the prompt
+
+| Prompt | Where | Test |
+| --- | --- | --- |
+| Open a folder (recursive option) or a card; RAWs plus every JPEG without a same-name RAW; natural sort; paired JPEGs hidden; standalone JPEGs in time order with JPEG and Pre-capture badges; setting All / Pre-capture only / Off | `library.rs`, `viewer.rs` (filmstrip badges), Settings | `library::tests::*`, `opens_a_folder_lists_photos_and_reports_skipped_files`, `standalone_jpeg_setting_filters_the_filmstrip` |
+| Pipeline: worker pool, priority levels (thumb, screen, full), cancellation, read-ahead of next 3 and previous 1, LRU caches per level sized by memory, uploads off the critical path | `pipeline.rs`, `decoder.rs`, `Viewer::update` (current photo uploaded first, then at most 2 screen and 48 thumbnail textures a frame) | `pipeline::tests::{most_urgent_first, moving_on_cancels…, caches_evict…, failures…, read_ahead…}` with fake decoders |
+| Next photo's screen preview in under 50 ms once read-ahead has run | read-ahead screen textures are uploaded ahead of navigation | `read_ahead_shows_the_next_photo_in_under_50_ms` (5 moves; each shows the screen preview in the first frame, well under 50 ms in a debug build) |
+| Loupe: fit, 100 %, 200 % at cursor or focus point, smooth pan, hold Space to peek, Z to toggle | `Viewer::loupe`, keys in `app.rs` | `zoom_toggles_and_space_peeks_at_100_percent` |
+| Filmstrip at the bottom, current centred, decision borders, virtualised for 10,000 | `Viewer::filmstrip` draws and decodes only visible cells ± 4 | `a_thousand_photos_scroll…` (frame time 50 vs 1,000 photos: 12.3 vs 12.8 ms in a debug build; the first version grew to 30 ms because texture eviction scanned all textures, fixed) |
+| Floating panels, movable, collapsible, dockable right, positions saved: Info, Histogram (luminance + RGB from the preview; RAW when available), Close-up | `app.rs` `panels`, `panel_header`; `settings.rs`; `storage.rs` | `panels_show_info…`, `panel_positions_and_settings_persist_across_runs` (drag, quit, reopen at the same place) |
+| Slim toolbar with the brand icons; menus with shortcuts; shortcuts sheet (?) | `app.rs` `toolbar`, `cheatsheet` | `toolbar_icon_buttons_have_accessible_names`, `f1_and_question_mark_toggle_the_shortcuts_sheet` |
+| Settings window: theme, cache size, read-ahead, panel defaults | `settings_window` (also motion, standalone JPEGs, subfolders, auto-advance) | `preferences_open_from_the_keyboard…`, `motion_preference…` |
+| Everything keyboard-driven | every action has a key; the folder chooser works with arrows, Enter, Backspace, Ctrl+Enter | `keyboard_navigation_decisions_undo_and_auto_advance`, `folder_chooser_opens_a_typed_folder` |
+| Kittest tests opening a fixture folder, navigating, zooming, screenshots | `tests/viewer.rs`, `tests/screenshots.rs` | 10 viewer tests; 24 screenshots |
+| Done: 1,000 files scroll smoothly in CI screenshots; panels persist; before/after in both themes | `imai-*-1000-photos.png`; persistence test; `docs/screenshots/part-1` (before) and `part-3` (after) | |
+
+Also in this PR, from `docs/WORKFLOW.md` and the addendum: pick / reject / clear / undo with
+auto-advance, the session record kept between runs, Save keepers with the summary (B.8), the
+card banner (B.7), *Card removed. Put it back to continue.* (C.12), *Resume saving* (C.11), and
+the skipped-files pop-up.
+
+### Checklist (docs/AUDIT-CHECKLIST.md)
+
+**1. Automatic.** fmt, clippy (all features, all targets, pedantic), tests on Linux and Windows,
+fuzz and benchmarks, deny, audit, REUSE, screenshots: run locally on Linux; CI on the PR.
+`docs/audits/part-3.md` exists.
+
+**2. Data safety.**
+- The input is only read: listing, metadata, previews, the RAW histogram and the card watcher
+  all open files read-only; files on a card are copied into memory (`ReadMode::Copied`).
+- Writes: keeper copies and `imai-checksums.csv` through `GuardedWriter` (copy-safety section
+  above); Imai's own settings and session records through `imai_app::storage`, which writes only
+  ASCII names it builds itself inside its own folder, with temporary file, `fsync` and rename,
+  and is listed in SECURITY.md. Nothing else in `imai-app` writes (checked by search for
+  `fs::write`, `File::create`, `OpenOptions`, `rename`, `remove_`, `create_dir`: only
+  `storage.rs` and unit tests; logs are written by `tracing_appender` as before).
+- Saving uses the photo's path relative to the opened folder as the destination; `GuardedWriter`
+  refuses anything that is not a plain relative name.
+
+**3. Responsiveness.** No disk, decode or network work on the UI thread: folder listing, card
+detection, metadata, decoding, histograms, folder chooser listings, the drives list, saving and
+settings writes all run on workers (see ARCHITECTURE.md, Threads). The UI reads results with
+`try_recv` and uploads textures within a per-frame budget. Long work reports progress (status
+bar: reading *n* of *m*, saving *n* of *m*) and can be cancelled (moving on cancels decodes;
+Escape closes the chooser). Errors reach the user (status bar, loupe message, summary, skipped
+pop-up) and the error log.
+
+**4. Network and privacy.** No network calls. Session records keep relative paths and sizes, in
+Imai's own folder.
+
+**5. Code.** `imai-app` keeps `#![forbid(unsafe_code)]`. No `unwrap`/`expect`/`panic!` outside
+tests. New dependencies: `sysinfo` (system and disk features, memory and drive list),
+`xxhash-rust` (session file names), `imai-cull`, `imai-raw` with `full-decode` (the RAW histogram;
+this brings `rawler`, LGPL-2.1, into the app as it already was in `imai-cli`). All pass `cargo
+deny`; THIRD-PARTY-NOTICES.txt regenerated. New files carry SPDX headers. The layout (loupe,
+filmstrip, floating panels) is Imai's own; nothing was taken from other culling apps or from
+`legacy/`.
+
+**6. UI.** Colours come from `theme.rs` tokens (pick, reject, suggest, accent, palette); the
+histogram's red, green and blue are fixed channel colours. Both themes are rendered; reduced
+motion turns off the filmstrip's glide. Every action has a key, listed in the shortcuts sheet;
+icon-only buttons and painted header buttons have accessible names (the accessibility check in
+kittest runs on every UI test and caught two unlabelled sliders, fixed).
+
+**7. Process.** Branch `rs/part-3-viewer`, PR into `next`, `Closes #6`, label `part-3`,
+milestone 2.0.0-alpha.3. The Project board cannot be updated from here (no GraphQL access).
+
+### Risks and what was not tested
+
+- **Real cards:** removable detection, the *Card removed* banner and *Resume saving* after a
+  real card is pulled out and put back were not tested on hardware. The decoder's
+  card-removed message and the save's stop-and-resume are tested with simulated faults.
+- **Resume identity:** Imai offers *Resume saving* when the folder path is back; it does not yet
+  compare the volume label or capture times (the addendum's "same volume, same files by name,
+  size and capture time"). Sizes are checked when copying, and an identical file already saved
+  counts as saved, so a different card at the same path cannot overwrite anything, but it could
+  be offered a resume it does not need.
+- **Rejects folder:** copying rejects to a Rejects folder (WORKFLOW §4, "only if the user turns
+  that on") is not built yet.
+- **Large real files:** screenshots and tests use synthetic files; on the owner's Z 8 files the
+  engine was measured in Part 2 (1.4 ms per thumbnail). The full-size preview (8256 × 5504) is
+  decoded only for 100 % and the Close-up.
+- **GPU memory:** at most 800 thumbnails, 8 screen previews and 2 full previews stay on the GPU.
+- **Windows:** the folder chooser lists drives through `sysinfo`; not tried on a Windows desktop.
+- **Session records** are named by a hash of the folder path, so a card mounted at a different
+  path starts a new record.
