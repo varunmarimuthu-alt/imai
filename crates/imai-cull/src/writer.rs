@@ -336,7 +336,8 @@ impl GuardedWriter {
             drop(reader);
             return already_saved(src, &target).map(Begun::Done);
         }
-        let src_len = reader.metadata().map_err(io_err("inspect", src))?.len();
+        let src_meta = reader.metadata().map_err(io_err("inspect", src))?;
+        let (src_len, src_modified) = (src_meta.len(), src_meta.modified().ok());
         let (tmp, mut file) = new_temp(&dir)?;
         // Owns the temporary file from here: dropped on any error, it removes it.
         let mut pending = PendingCopy {
@@ -369,9 +370,11 @@ impl GuardedWriter {
             pending.bytes += n as u64;
         }
         pending.xxh3_128 = hasher.digest128();
-        // A card pulled out, or a file changed by another program while it was read.
-        let now = fs::metadata(src).map(|m| m.len());
-        if pending.bytes != src_len || now.as_ref().ok() != Some(&src_len) {
+        // A card pulled out, or a file changed by another program while it was read: a
+        // different size, or the same size with a new modification time (a torn copy would
+        // otherwise verify, since it matches the bytes that were read).
+        let now = fs::metadata(src).map(|m| (m.len(), m.modified().ok()));
+        if pending.bytes != src_len || now.ok() != Some((src_len, src_modified)) {
             return Err(CullError::SourceChanged(src.to_path_buf()));
         }
         file.sync_all().map_err(io_err("fsync", &pending.tmp))?;

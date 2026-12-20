@@ -292,3 +292,26 @@ fn the_checksum_list_starts_new_rows_on_a_new_line() {
         "{text}"
     );
 }
+
+/// Regression: a source rewritten in place mid-copy (same size, another program writing it)
+/// produced a copy that verified, because it matched the mix of old and new bytes that was
+/// read. A changed modification time now refuses it.
+#[test]
+fn a_source_rewritten_mid_copy_at_the_same_size_is_refused() {
+    use std::io::{Seek as _, SeekFrom, Write as _};
+    let s = setup();
+    hooks::set(|stage| {
+        if let Stage::Copying { src, .. } = stage {
+            let mut f = fs::OpenOptions::new().write(true).open(src)?;
+            f.seek(SeekFrom::Start(2 * 1024 * 1024))?;
+            f.write_all(b"rewritten")?;
+            let later = fs::metadata(src)?.modified()? + std::time::Duration::from_secs(10);
+            f.set_modified(later)?;
+        }
+        Ok(())
+    });
+    let err = s.w.copy_file(&s.src, Path::new("Picks/a.NEF")).unwrap_err();
+    hooks::clear();
+    assert!(matches!(err, CullError::SourceChanged(_)), "{err}");
+    assert_nothing_published(&s.out, "Picks/a.NEF");
+}
