@@ -1,0 +1,510 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What is in a folder: the photos to cull, in order, and the files skipped.
+//!
+//! - RAW files are photos. A JPEG with the same name as a RAW in the same folder is its hidden
+//!   sidecar (copied with it, never shown on its own).
+//! - Every other JPEG is a **standalone** photo, so pre-release capture bursts (which the camera
+//!   saves as JPEG) are always there, in time order with the RAWs, with a JPEG badge and a
+//!   Pre-capture badge when the file says so. The setting [`StandaloneJpegs`] can limit them to
+//!   pre-capture frames or hide them.
+//! - Anything else (videos, sidecars, documents) is skipped and listed with the reason.
+//!
+//! Listing ([`scan`]) only reads folder entries; it runs on a worker thread, never the UI thread.
+//! Metadata (capture time, pre-capture flag) is filled in afterwards by [`read_metadata`].
+
+use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Which standalone JPEGs (JPEGs without a RAW of the same name) appear in the filmstrip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum StandaloneJpegs {
+    /// Every standalone JPEG.
+    #[default]
+    All,
+    /// Only frames the camera marks as pre-release capture.
+    PreCaptureOnly,
+    /// None.
+    Off,
+}
+
+impl StandaloneJpegs {
+    /// The label in Settings.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::PreCaptureOnly => "Pre-capture only",
+            Self::Off => "Off",
+        }
+    }
+}
+
+/// RAW or standalone JPEG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A RAW file (its same-name JPEG, if any, is `sidecar`).
+    Raw,
+    /// A JPEG with no RAW of the same name.
+    Jpeg,
+}
+
+/// What [`read_metadata`] learns about a photo.
+#[derive(Debug, Clone, Default)]
+pub struct PhotoMeta {
+    /// Capture time as sortable nanoseconds since year 0 (local camera time), if recorded.
+    pub captured_key: Option<i128>,
+    /// The camera marked this frame as pre-release capture.
+    pub pre_capture: bool,
+    /// Everything imai-raw read, for the Info panel.
+    pub inspection: Option<std::sync::Arc<imai_raw::Inspection>>,
+    /// Why the file could not be read, if it could not.
+    pub error: Option<String>,
+}
+
+/// One photo in the filmstrip.
+#[derive(Debug, Clone)]
+pub struct Photo {
+    /// Stable within a library: the pipeline's cache key, unchanged by re-sorting.
+    pub id: usize,
+    /// The file shown and judged; for a RAW, the original that is saved.
+    pub path: PathBuf,
+    /// A RAW's same-name JPEG, saved with it.
+    pub sidecar: Option<PathBuf>,
+    /// RAW or standalone JPEG.
+    pub kind: Kind,
+    /// File name, for display.
+    pub name: String,
+    /// Path relative to the opened folder, `/`-separated (the session record's key).
+    pub rel: String,
+    /// File size in bytes.
+    pub bytes: u64,
+    /// Filled in by [`read_metadata`].
+    pub meta: Option<PhotoMeta>,
+}
+
+/// A file that is not a photo, or could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skipped {
+    /// Path relative to the opened folder.
+    pub rel: String,
+    /// Why, for the user.
+    pub reason: String,
+}
+
+/// The photos of a folder, in order, and the skipped files.
+#[derive(Debug, Clone, Default)]
+pub struct Library {
+    /// The opened folder.
+    pub root: PathBuf,
+    /// In filmstrip order.
+    pub photos: Vec<Photo>,
+    /// Not photos, or unreadable.
+    pub skipped: Vec<Skipped>,
+    /// Hidden standalone JPEGs (by the setting), kept so a setting change can bring them back.
+    pub hidden: Vec<Photo>,
+}
+
+impl Library {
+    /// Every photo's path by id (shown and hidden), for the decoder.
+    pub fn paths_by_id(&self) -> Vec<std::path::PathBuf> {
+        let mut v = vec![std::path::PathBuf::new(); self.photos.len() + self.hidden.len()];
+        for p in self.photos.iter().chain(&self.hidden) {
+            if let Some(slot) = v.get_mut(p.id) {
+                slot.clone_from(&p.path);
+            }
+        }
+        v
+    }
+}
+
+/// RAW extensions (lower case): imai-raw's list.
+fn is_raw(ext: &str) -> bool {
+    imai_raw::RAW_EXTENSIONS.contains(&ext)
+}
+
+fn is_jpeg(ext: &str) -> bool {
+    matches!(ext, "jpg" | "jpeg" | "jpe")
+}
+
+/// Files that belong to photos but are not photos: skipped silently, not reported.
+fn is_quiet(name: &str, ext: &str) -> bool {
+    name.starts_with('.') || matches!(ext, "xmp" | "pp3" | "dop" | "thm")
+}
+
+/// A directory entry as [`scan`] sees it (separated out so tests need no disk).
+#[derive(Debug, Clone)]
+pub struct Entry {
+    /// Path relative to the root, as components.
+    pub rel: Vec<String>,
+    /// Size in bytes.
+    pub bytes: u64,
+}
+
+/// Lists `root` (and its subfolders if `recursive`), never following links out of it. Reads
+/// folder entries only.
+///
+/// # Errors
+/// If `root` itself cannot be listed.
+pub fn list(root: &Path, recursive: bool) -> std::io::Result<Vec<Entry>> {
+    let mut out = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), Vec::<String>::new())];
+    let mut first = true;
+    while let Some((dir, prefix)) = stack.pop() {
+        let read = match std::fs::read_dir(&dir) {
+            Ok(r) => r,
+            Err(e) if first => return Err(e),
+            Err(e) => {
+                tracing::warn!(op = "list_folder", error = %e, "subfolder could not be listed");
+                continue;
+            }
+        };
+        first = false;
+        for e in read.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Ok(ft) = e.file_type() else { continue };
+            let mut rel = prefix.clone();
+            rel.push(name);
+            if ft.is_dir() {
+                if recursive {
+                    stack.push((e.path(), rel));
+                }
+            } else if ft.is_file() {
+                let bytes = e.metadata().map_or(0, |m| m.len());
+                out.push(Entry { rel, bytes });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Builds the library from folder entries: pairs RAW + JPEG, keeps standalone JPEGs, skips
+/// the rest, and sorts naturally (time order comes later, with [`sort_by_time`]).
+pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> Library {
+    use std::collections::HashMap;
+    // (folder, lower-case stem) → index of the RAW, to pair JPEG sidecars.
+    let mut raws: HashMap<(String, String), usize> = HashMap::new();
+    let mut photos: Vec<Photo> = Vec::new();
+    let mut jpegs: Vec<(Entry, String, String)> = Vec::new();
+    let mut skipped = Vec::new();
+    for e in entries {
+        let Some(name) = e.rel.last().cloned() else {
+            continue;
+        };
+        let folder = e.rel[..e.rel.len() - 1].join("/");
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((s, x)) => (s.to_ascii_lowercase(), x.to_ascii_lowercase()),
+            None => (name.to_ascii_lowercase(), String::new()),
+        };
+        let rel = e.rel.join("/");
+        if is_raw(&ext) {
+            raws.insert((folder, stem), photos.len());
+            photos.push(Photo {
+                id: 0,
+                path: e.rel.iter().fold(root.to_path_buf(), |p, c| p.join(c)),
+                sidecar: None,
+                kind: Kind::Raw,
+                name,
+                rel,
+                bytes: e.bytes,
+                meta: None,
+            });
+        } else if is_jpeg(&ext) {
+            jpegs.push((e, folder, stem));
+        } else if !is_quiet(&name, &ext) {
+            let reason = match ext.as_str() {
+                "mov" | "mp4" | "mts" | "avi" | "mkv" | "nev" | "r3d" | "braw" => "video",
+                "wav" | "mp3" | "m4a" => "audio",
+                _ => "not a photo",
+            };
+            skipped.push(Skipped {
+                rel,
+                reason: reason.to_owned(),
+            });
+        }
+    }
+    let mut hidden = Vec::new();
+    for (e, folder, stem) in jpegs {
+        let path = e.rel.iter().fold(root.to_path_buf(), |p, c| p.join(c));
+        if let Some(&i) = raws.get(&(folder, stem)) {
+            photos[i].sidecar = Some(path);
+            continue;
+        }
+        let photo = Photo {
+            id: 0,
+            path,
+            sidecar: None,
+            kind: Kind::Jpeg,
+            name: e.rel.last().cloned().unwrap_or_default(),
+            rel: e.rel.join("/"),
+            bytes: e.bytes,
+            meta: None,
+        };
+        if standalone == StandaloneJpegs::Off {
+            hidden.push(photo);
+        } else {
+            // Pre-capture-only is decided once metadata is read (apply_standalone).
+            photos.push(photo);
+        }
+    }
+    photos.sort_by(|a, b| natural_cmp(&a.rel, &b.rel));
+    for (id, p) in photos.iter_mut().chain(hidden.iter_mut()).enumerate() {
+        p.id = id;
+    }
+    Library {
+        root: root.to_path_buf(),
+        photos,
+        skipped,
+        hidden,
+    }
+}
+
+/// Fills in metadata for one photo (on a worker thread).
+pub fn read_metadata(path: &Path, mode: imai_raw::ReadMode) -> PhotoMeta {
+    match imai_raw::RawFile::open_with(path, mode) {
+        Ok(f) => {
+            let i = f.inspection().clone();
+            PhotoMeta {
+                captured_key: i.metadata.captured.as_ref().map(capture_key),
+                pre_capture: i.metadata.burst.pre_release_capture == Some(true),
+                inspection: Some(std::sync::Arc::new(i)),
+                error: None,
+            }
+        }
+        Err(e) => PhotoMeta {
+            error: Some(e.to_string()),
+            ..PhotoMeta::default()
+        },
+    }
+}
+
+/// Capture time as one sortable number (local camera time; nanoseconds from 0000-01-01).
+pub fn capture_key(t: &imai_raw::CaptureTime) -> i128 {
+    let days = i128::from(t.year) * 372 + i128::from(t.month) * 31 + i128::from(t.day);
+    let secs = days * 86_400
+        + i128::from(t.hour) * 3600
+        + i128::from(t.minute) * 60
+        + i128::from(t.second);
+    secs * 1_000_000_000 + i128::from(t.nanos)
+}
+
+impl Library {
+    /// Moves photos whose metadata could not be read to `skipped`, applies the standalone-JPEG
+    /// setting, and sorts by capture time (natural name order for ties and photos without a
+    /// time). Call when metadata is complete.
+    pub fn finish(&mut self, standalone: StandaloneJpegs) {
+        let mut kept = Vec::with_capacity(self.photos.len());
+        for p in std::mem::take(&mut self.photos) {
+            if let Some(err) = p.meta.as_ref().and_then(|m| m.error.clone()) {
+                tracing::warn!(op = "read_photo", file = %p.name, error = %err, "photo skipped");
+                self.skipped.push(Skipped {
+                    rel: p.rel.clone(),
+                    reason: err,
+                });
+            } else {
+                kept.push(p);
+            }
+        }
+        self.photos = kept;
+        self.apply_standalone(standalone);
+        sort_by_time(&mut self.photos);
+        self.skipped.sort_by(|a, b| natural_cmp(&a.rel, &b.rel));
+    }
+
+    /// Shows or hides standalone JPEGs by the setting, keeping the hidden ones.
+    pub fn apply_standalone(&mut self, standalone: StandaloneJpegs) {
+        let mut all: Vec<Photo> = std::mem::take(&mut self.photos);
+        all.append(&mut self.hidden);
+        for p in all {
+            let show = match (p.kind, standalone) {
+                (Kind::Raw, _) | (Kind::Jpeg, StandaloneJpegs::All) => true,
+                (Kind::Jpeg, StandaloneJpegs::Off) => false,
+                (Kind::Jpeg, StandaloneJpegs::PreCaptureOnly) => {
+                    p.meta.as_ref().is_some_and(|m| m.pre_capture)
+                }
+            };
+            if show {
+                self.photos.push(p);
+            } else {
+                self.hidden.push(p);
+            }
+        }
+        sort_by_time(&mut self.photos);
+    }
+}
+
+/// Capture time first, then natural name order.
+pub fn sort_by_time(photos: &mut [Photo]) {
+    photos.sort_by(|a, b| {
+        let ka = a.meta.as_ref().and_then(|m| m.captured_key);
+        let kb = b.meta.as_ref().and_then(|m| m.captured_key);
+        match (ka, kb) {
+            (Some(x), Some(y)) if x != y => x.cmp(&y),
+            _ => natural_cmp(&a.rel, &b.rel),
+        }
+    });
+}
+
+/// Natural order: digit runs compare by value, so `DSC_9.NEF` < `DSC_10.NEF`; otherwise
+/// case-insensitive.
+// Two strings, two cursors, two characters: short names read best here.
+#[allow(clippy::many_single_char_names)]
+pub fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let take = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+                    let mut s = String::new();
+                    while let Some(&c) = it.peek() {
+                        if !c.is_ascii_digit() {
+                            break;
+                        }
+                        s.push(c);
+                        it.next();
+                    }
+                    s
+                };
+                let (m, n) = (take(&mut x), take(&mut y));
+                let (mt, nt) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+                let o = mt.len().cmp(&nt.len()).then_with(|| mt.cmp(nt));
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+            (Some(c), Some(d)) => {
+                let o = c.to_lowercase().cmp(d.to_lowercase());
+                if o != Ordering::Equal {
+                    return o;
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn e(rel: &str) -> Entry {
+        Entry {
+            rel: rel.split('/').map(str::to_owned).collect(),
+            bytes: 10,
+        }
+    }
+
+    #[test]
+    fn natural_order() {
+        let mut v = vec![
+            "DSC_10.NEF",
+            "dsc_9.nef",
+            "DSC_9a.NEF",
+            "DSC_009.NEF",
+            "a/b.NEF",
+        ];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(
+            v,
+            vec![
+                "a/b.NEF",
+                "DSC_009.NEF",
+                "dsc_9.nef",
+                "DSC_9a.NEF",
+                "DSC_10.NEF"
+            ]
+        );
+    }
+
+    #[test]
+    fn raw_jpeg_pairs_hide_the_jpeg_and_standalone_jpegs_show() {
+        let lib = build(
+            Path::new("/card"),
+            vec![
+                e("DSC_0002.NEF"),
+                e("DSC_0002.JPG"),
+                e("DSC_0001.nef"),
+                e("PRE_0001.JPG"),
+                e("clip.MOV"),
+                e("DSC_0002.xmp"),
+                e(".DS_Store"),
+                e("sub/DSC_0002.JPG"),
+            ],
+            StandaloneJpegs::All,
+        );
+        let names: Vec<&str> = lib.photos.iter().map(|p| p.rel.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "DSC_0001.nef",
+                "DSC_0002.NEF",
+                "PRE_0001.JPG",
+                "sub/DSC_0002.JPG"
+            ]
+        );
+        assert_eq!(
+            lib.photos[1].sidecar.as_deref(),
+            Some(Path::new("/card/DSC_0002.JPG"))
+        );
+        assert_eq!(lib.photos[2].kind, Kind::Jpeg);
+        assert_eq!(
+            lib.skipped,
+            vec![Skipped {
+                rel: "clip.MOV".into(),
+                reason: "video".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn standalone_setting_and_time_order() {
+        let mut lib = build(
+            Path::new("/c"),
+            vec![e("B.NEF"), e("A.JPG"), e("C.JPG")],
+            StandaloneJpegs::PreCaptureOnly,
+        );
+        // Times: C (pre-capture) first, then B, then A (not pre-capture).
+        for p in &mut lib.photos {
+            let (t, pre) = match p.name.as_str() {
+                "C.JPG" => (1, true),
+                "B.NEF" => (2, false),
+                _ => (3, false),
+            };
+            p.meta = Some(PhotoMeta {
+                captured_key: Some(t),
+                pre_capture: pre,
+                ..PhotoMeta::default()
+            });
+        }
+        lib.finish(StandaloneJpegs::PreCaptureOnly);
+        let names: Vec<&str> = lib.photos.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["C.JPG", "B.NEF"]);
+        lib.apply_standalone(StandaloneJpegs::All);
+        let names: Vec<&str> = lib.photos.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["C.JPG", "B.NEF", "A.JPG"]);
+        lib.apply_standalone(StandaloneJpegs::Off);
+        assert_eq!(lib.photos.len(), 1);
+    }
+
+    #[test]
+    fn unreadable_photos_are_skipped_with_the_reason() {
+        let mut lib = build(
+            Path::new("/c"),
+            vec![e("A.NEF"), e("B.NEF")],
+            StandaloneJpegs::All,
+        );
+        lib.photos[0].meta = Some(PhotoMeta {
+            error: Some("not a supported RAW or JPEG file".into()),
+            ..PhotoMeta::default()
+        });
+        lib.finish(StandaloneJpegs::All);
+        assert_eq!(lib.photos.len(), 1);
+        assert_eq!(lib.skipped[0].rel, "A.NEF");
+    }
+}
