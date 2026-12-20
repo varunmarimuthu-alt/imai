@@ -67,7 +67,7 @@ impl Decode for RawDecoder {
             if cancel.is_cancelled() {
                 return Err("cancelled".to_owned());
             }
-            Ok(to_decoded(&img, level == Level::Screen))
+            to_decoded(&img, level == Level::Screen)
         })();
         result.map_err(|e| {
             // A card pulled out shows as a missing folder, whatever the read error said.
@@ -97,18 +97,34 @@ pub fn describe(e: &imai_raw::RawError) -> String {
     }
 }
 
-/// RGB to RGBA, with histograms for screen previews.
-pub fn to_decoded(img: &RgbImage, with_histogram: bool) -> Decoded {
-    let mut rgba = Vec::with_capacity(img.pixels.len() / 3 * 4);
-    for px in img.pixels.as_chunks::<3>().0 {
-        rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+/// RGB to egui's image, with histograms for screen previews (on the worker).
+///
+/// # Errors
+/// If the pixel count does not match the size (egui would stop the app on such an image).
+pub fn to_decoded(img: &RgbImage, with_histogram: bool) -> Result<Decoded, String> {
+    let size = [img.width as usize, img.height as usize];
+    let pixels: Vec<egui::Color32> = img
+        .pixels
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|px| egui::Color32::from_rgb(px[0], px[1], px[2]))
+        .collect();
+    if pixels.len() != size[0] * size[1] {
+        return Err(format!(
+            "preview has {} pixels for {} × {}",
+            pixels.len(),
+            size[0],
+            size[1]
+        ));
     }
-    let histogram = with_histogram.then(|| Arc::new(histograms(&rgba)));
-    Decoded {
-        size: [img.width as usize, img.height as usize],
-        rgba: Arc::new(rgba),
+    let image = egui::ColorImage::new(size, pixels);
+    let histogram = with_histogram.then(|| Arc::new(histograms(image.as_raw())));
+    Ok(Decoded {
+        size,
+        image: Arc::new(image),
         histogram,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -127,7 +143,12 @@ mod tests {
         );
         for level in Level::ALL {
             let img = d.decode(0, level, &Cancel::default()).unwrap();
-            assert_eq!(img.rgba.len(), img.size[0] * img.size[1] * 4, "{level:?}");
+            assert_eq!(
+                img.image.pixels().len(),
+                img.size[0] * img.size[1],
+                "{level:?}"
+            );
+            assert_eq!(img.image.resolution(), img.size, "{level:?}");
             assert_eq!(img.histogram.is_some(), level == Level::Screen);
         }
     }

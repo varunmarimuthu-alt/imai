@@ -630,7 +630,8 @@ impl Viewer {
                 continue;
             }
             if let Some(d) = self.pipeline.get(*key) {
-                let img = egui::ColorImage::from_rgba_unmultiplied(d.size, &d.rgba);
+                // Built on the worker: no pixel is converted or copied here.
+                let img = egui::ImageData::Color(Arc::clone(&d.image));
                 let opts = if key.1 == Level::Thumb {
                     TextureOptions::LINEAR
                 } else {

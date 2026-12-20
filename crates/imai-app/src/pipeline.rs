@@ -45,13 +45,15 @@ impl Level {
     }
 }
 
-/// A decoded image, ready for upload: RGBA rows plus what the panels need.
+/// A decoded image, ready for upload: egui's own image type, built on the worker, so the UI
+/// thread hands it to the GPU without converting or copying a pixel (a full preview is up to
+/// 180 MB), plus what the panels need.
 #[derive(Debug, Clone)]
 pub struct Decoded {
     /// Width and height in pixels.
     pub size: [usize; 2],
-    /// `size[0] * size[1] * 4` bytes, sRGB with opaque alpha.
-    pub rgba: Arc<Vec<u8>>,
+    /// The pixels, sRGB with opaque alpha.
+    pub image: Arc<egui::ColorImage>,
     /// Luminance and RGB histograms (256 bins each), computed on the worker for screen images.
     pub histogram: Option<Arc<[Vec<u32>; 4]>>,
 }
@@ -59,7 +61,7 @@ pub struct Decoded {
 impl Decoded {
     /// Bytes this image holds in the cache.
     pub fn bytes(&self) -> usize {
-        self.rgba.len()
+        self.image.as_raw().len()
     }
 }
 
@@ -546,7 +548,10 @@ mod tests {
             }
             Ok(Decoded {
                 size: [self.side, self.side],
-                rgba: Arc::new(vec![128; self.side * self.side * 4]),
+                image: Arc::new(egui::ColorImage::new(
+                    [self.side, self.side],
+                    vec![egui::Color32::GRAY; self.side * self.side],
+                )),
                 histogram: None,
             })
         }
