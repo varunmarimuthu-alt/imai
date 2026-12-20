@@ -1,30 +1,46 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Imai window: menu bar (File, Options, Preferences, About), toolbar, empty state,
-//! status bar, and the floating Shortcuts, Preferences and About panels.
+//! The Imai window: menu bar (File, Options, Preferences, About), slim toolbar, the viewer
+//! (loupe and filmstrip), the Info, Histogram and Close-up panels, Settings, the shortcuts
+//! sheet, and saving keepers with its summary.
 //!
-//! Opening folders and culling arrive in later parts. Nothing here touches the disk, decodes
-//! images or uses the network, so the UI thread never blocks.
+//! The UI thread only reads state and paints: folders are listed, photos read and decoded,
+//! keepers saved and settings written on worker threads (see `viewer`, `pipeline`, `session`,
+//! `storage`).
 
 use std::borrow::Cow;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use egui::epaint::{CornerRadius, Margin, Stroke};
 use egui::load::Bytes;
 use egui::{
     Align, Align2, Button, Color32, Frame, Image, ImageSource, Key, KeyboardShortcut, Layout,
-    Modifiers, RichText, Sense, ThemePreference, Ui, Vec2,
+    Modifiers, RichText, Sense, Ui, Vec2,
 };
 
+use crate::library::StandaloneJpegs;
 use crate::licences;
+use crate::picker::{Picker, Purpose};
+use crate::session::{self, Decision, SaveTask, Session, Summary};
+use crate::settings::{PanelState, Settings, ThemeSetting};
+use crate::storage::Store;
 use crate::theme::{self, UNIT, tokens};
+use crate::viewer::{Opening, PANELS, Viewer};
 
 /// Options decided before the window opens.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct AppOptions {
     /// The OS asks for reduced motion.
     pub reduced_motion: bool,
+    /// Imai's settings folder (`None`: settings are neither read nor saved, as in most tests).
+    pub settings_dir: Option<PathBuf>,
+    /// Memory available when Imai started, in bytes, to size the image cache (`0`: unknown).
+    pub available_memory: u64,
+    /// A folder to open at once (tests, and `imai <folder>`).
+    pub open: Option<PathBuf>,
 }
 
 /// Whether animations play.
@@ -40,13 +56,22 @@ pub enum MotionPref {
 
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 const IMPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::I);
+const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
+const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 const QUIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
 const PREFERENCES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
+const ZOOM_IN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Plus);
+const ZOOM_IN_EQ: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Equals);
+const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);
+const ZOOM_FIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num0);
 const HELP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
 const FULLSCREEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F11);
 
 /// The text of the empty state's title, also used by tests.
 pub const EMPTY_TITLE: &str = "Open a folder or card";
+
+/// The card banner's text (addendum B.7), also used by tests.
+pub const CARD_BANNER: &str = "This card is not backed up. Imai copies only your keepers.";
 
 /// A toolbar icon: the brand SVG with `currentColor` made white, so egui can tint it.
 fn icon(uri: &'static str, svg: &'static str) -> ImageSource<'static> {
@@ -69,11 +94,15 @@ macro_rules! brand_icon {
 struct Icons {
     folder: ImageSource<'static>,
     import: ImageSource<'static>,
-    compare: ImageSource<'static>,
-    survey: ImageSource<'static>,
-    identify: ImageSource<'static>,
-    settings: ImageSource<'static>,
+    pick: ImageSource<'static>,
+    reject: ImageSource<'static>,
+    unmark: ImageSource<'static>,
+    undo: ImageSource<'static>,
+    zoom: ImageSource<'static>,
     info: ImageSource<'static>,
+    histogram: ImageSource<'static>,
+    closeup: ImageSource<'static>,
+    settings: ImageSource<'static>,
 }
 
 impl Icons {
@@ -81,11 +110,23 @@ impl Icons {
         Self {
             folder: brand_icon!("folder"),
             import: brand_icon!("import"),
-            compare: brand_icon!("compare"),
-            survey: brand_icon!("survey"),
-            identify: brand_icon!("identify"),
-            settings: brand_icon!("settings"),
+            pick: brand_icon!("pick"),
+            reject: brand_icon!("reject"),
+            unmark: brand_icon!("unmark"),
+            undo: brand_icon!("undo"),
+            zoom: brand_icon!("search"),
             info: brand_icon!("info"),
+            histogram: brand_icon!("histogram"),
+            closeup: brand_icon!("close-up"),
+            settings: brand_icon!("settings"),
+        }
+    }
+
+    fn panel(&self, name: &str) -> ImageSource<'static> {
+        match name {
+            "histogram" => self.histogram.clone(),
+            "close-up" => self.closeup.clone(),
+            _ => self.info.clone(),
         }
     }
 }
@@ -95,38 +136,78 @@ impl Icons {
 #[allow(clippy::struct_excessive_bools)]
 pub struct ImaiApp {
     icons: Icons,
-    theme_pref: ThemePreference,
     motion_pref: MotionPref,
     os_reduced_motion: bool,
-    show_shortcuts: bool,
+    show_cheatsheet: bool,
     show_toolbar: bool,
     show_status_bar: bool,
-    show_preferences: bool,
+    show_settings: bool,
     show_about: bool,
     show_licences: bool,
+    show_skipped: bool,
+    skipped_shown_for: Option<PathBuf>,
     fullscreen: bool,
     status: String,
+    /// Saved settings (theme, cache, panels…).
+    pub settings: Settings,
+    settings_saved: Settings,
+    store: Store,
+    available_memory: u64,
+    /// The open folder, once listed.
+    pub viewer: Option<Viewer>,
+    opening: Option<Opening>,
+    picker: Option<Picker>,
+    save: Option<SaveTask>,
+    summary: Option<Summary>,
+    /// Keepers left by an interrupted save: (output folder, jobs).
+    resume: Option<(PathBuf, Vec<(String, imai_cull::Job)>)>,
+    banner_dismissed: bool,
+    last_session_save: Instant,
 }
 
 impl ImaiApp {
-    /// Builds the app: installs the theme and the SVG loader on the egui context.
+    /// Builds the app: installs the theme and the SVG loader, and reads the settings (a small
+    /// file, before the first frame).
     pub fn new(ctx: &egui::Context, options: AppOptions) -> Self {
         theme::install(ctx, options.reduced_motion);
         egui_extras::install_image_loaders(ctx);
-        Self {
+        let store = Store::new(options.settings_dir.clone());
+        let settings = store
+            .load(None, crate::settings::FILE)
+            .map(|b| Settings::from_json(&b))
+            .unwrap_or_default();
+        ctx.set_theme(settings.theme.pref());
+        let mut app = Self {
             icons: Icons::load(),
-            theme_pref: ThemePreference::System,
             motion_pref: MotionPref::System,
             os_reduced_motion: options.reduced_motion,
-            show_shortcuts: true,
+            show_cheatsheet: false,
             show_toolbar: true,
             show_status_bar: true,
-            show_preferences: false,
+            show_settings: false,
             show_about: false,
             show_licences: false,
+            show_skipped: false,
+            skipped_shown_for: None,
             fullscreen: false,
             status: "No folder open".to_owned(),
+            settings_saved: settings.clone(),
+            settings,
+            store,
+            available_memory: options.available_memory,
+            viewer: None,
+            opening: None,
+            picker: None,
+            save: None,
+            summary: None,
+            resume: None,
+            banner_dismissed: false,
+            last_session_save: Instant::now(),
+        };
+        if let Some(dir) = options.open {
+            app.open_path(dir);
         }
+        app
     }
 
     /// Whether motion is currently reduced, from the preference and the OS setting.
@@ -135,6 +216,119 @@ impl ImaiApp {
             MotionPref::System => self.os_reduced_motion,
             MotionPref::Reduce => true,
             MotionPref::Full => false,
+        }
+    }
+
+    /// Opens `dir` (listing on a worker; the viewer appears when it is done).
+    pub fn open_path(&mut self, dir: PathBuf) {
+        tracing::info!(op = "open_folder", "opening a folder");
+        self.save_session(true);
+        self.viewer = None;
+        self.summary = None;
+        self.resume = None;
+        self.banner_dismissed = false;
+        self.status = format!("Opening {}…", dir.display());
+        self.settings.last_input = Some(dir.to_string_lossy().into_owned());
+        self.opening = Some(Opening::start(
+            dir,
+            self.settings.recursive,
+            self.settings.standalone_jpegs,
+        ));
+    }
+
+    /// True while a folder is being listed.
+    pub fn is_opening(&self) -> bool {
+        self.opening.is_some()
+    }
+
+    fn poll_work(&mut self, ctx: &egui::Context) {
+        if let Some(op) = &self.opening
+            && let Some(result) = op.poll()
+        {
+            let root = op.root.clone();
+            self.opening = None;
+            match result {
+                Ok(opened) => {
+                    let saved = self
+                        .store
+                        .load(Some("sessions"), &session::record_name(&root));
+                    let session = Session::new(&root, saved.as_deref());
+                    let viewer = Viewer::new(
+                        ctx,
+                        opened,
+                        session,
+                        self.settings.cache_bytes(self.available_memory),
+                        usize::from(self.settings.read_ahead),
+                        self.settings.standalone_jpegs,
+                    );
+                    self.status = if viewer.is_empty() && viewer.ready {
+                        "No photos in this folder.".to_owned()
+                    } else {
+                        String::new()
+                    };
+                    self.viewer = Some(viewer);
+                }
+                Err(e) => {
+                    self.status = format!("{} could not be opened: {e}", root.display());
+                }
+            }
+        }
+        let (closeup, histogram) = (
+            self.panel_visible("close-up"),
+            self.panel_visible("histogram"),
+        );
+        if let Some(v) = &mut self.viewer {
+            v.update(ctx, closeup, histogram);
+            if v.ready
+                && !v.lib.skipped.is_empty()
+                && self.skipped_shown_for.as_ref() != Some(&v.lib.root)
+            {
+                self.skipped_shown_for = Some(v.lib.root.clone());
+                self.show_skipped = true;
+            }
+        }
+        if let Some(task) = &self.save
+            && let Some(outcome) = task.poll()
+        {
+            self.save = None;
+            self.finish_save(outcome);
+        }
+        if let Some(p) = &mut self.picker
+            && p.poll()
+        {
+            ctx.request_repaint();
+        }
+        if self.save.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    fn panel_visible(&self, name: &str) -> bool {
+        self.viewer.is_some() && self.settings.panel(name).open
+    }
+
+    /// Writes the session record if it changed (throttled unless `now`), on the store's thread.
+    fn save_session(&mut self, now: bool) {
+        let Some(v) = &mut self.viewer else { return };
+        if v.session.dirty && (now || self.last_session_save.elapsed() > Duration::from_millis(500))
+        {
+            self.store.save(
+                Some("sessions"),
+                &session::record_name(&v.lib.root),
+                v.session.to_json(),
+            );
+            v.session.dirty = false;
+            self.last_session_save = Instant::now();
+        }
+    }
+
+    /// Writes the settings if they changed and no drag is in progress, on the store's thread.
+    fn save_settings(&mut self, ctx: &egui::Context) {
+        let dragging = ctx.input(|i| i.pointer.any_down());
+        if self.settings != self.settings_saved && !dragging {
+            self.store
+                .save(None, crate::settings::FILE, self.settings.to_json());
+            self.settings_saved = self.settings.clone();
         }
     }
 
@@ -147,43 +341,129 @@ impl ImaiApp {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // one flat list of shortcuts reads best
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let [open, import, quit, prefs, help, full] = ctx.input_mut(|i| {
-            [OPEN, IMPORT, QUIT, PREFERENCES, HELP, FULLSCREEN].map(|s| i.consume_shortcut(&s))
+        // An open menu or a text field takes the keyboard first.
+        if egui::Popup::is_any_open(ctx) {
+            return;
+        }
+        let typing = ctx.egui_wants_keyboard_input();
+        let [open, import, save, quit, prefs, help, full] = ctx.input_mut(|i| {
+            [OPEN, IMPORT, SAVE, QUIT, PREFERENCES, HELP, FULLSCREEN]
+                .map(|s| i.consume_shortcut(&s))
         });
         if open {
-            self.open_folder();
+            self.choose(Purpose::Open);
         }
         if import {
-            self.import_card();
+            self.choose(Purpose::Card);
+        }
+        if save {
+            self.start_save_dialog();
         }
         if quit {
             Self::quit(ctx);
         }
         if prefs {
-            self.show_preferences = true;
+            self.show_settings = true;
         }
         if help {
-            self.show_shortcuts = !self.show_shortcuts;
+            self.show_cheatsheet = !self.show_cheatsheet;
         }
         if full {
             self.toggle_fullscreen(ctx);
         }
-        // Escape closes the front window (Licences, About, then Preferences). An open menu
-        // takes Escape first, so it closes the menu only.
-        let dialog_open = self.show_licences || self.show_about || self.show_preferences;
-        if dialog_open
-            && !egui::Popup::is_any_open(ctx)
-            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
-        {
-            if self.show_licences {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if self.picker.is_some() {
+                self.picker = None;
+            } else if self.show_cheatsheet {
+                self.show_cheatsheet = false;
+            } else if self.show_licences {
                 self.show_licences = false;
             } else if self.show_about {
                 self.show_about = false;
-            } else {
-                self.show_preferences = false;
+            } else if self.show_settings {
+                self.show_settings = false;
+            } else if self.show_skipped {
+                self.show_skipped = false;
+            } else if self.summary.is_some() {
+                self.summary = None;
+            } else if let Some(v) = &mut self.viewer {
+                v.fit();
             }
         }
+        if typing || self.picker.is_some() {
+            return;
+        }
+        if ctx.input_mut(|i| {
+            i.consume_key(Modifiers::NONE, Key::Questionmark)
+                || i.consume_key(Modifiers::SHIFT, Key::Questionmark)
+                || i.consume_key(Modifiers::SHIFT, Key::Slash)
+        }) {
+            self.show_cheatsheet = !self.show_cheatsheet;
+        }
+        for (key, name) in [
+            (Key::I, "info"),
+            (Key::H, "histogram"),
+            (Key::C, "close-up"),
+        ] {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+                self.toggle_panel(name);
+            }
+        }
+        let advance = self.settings.auto_advance;
+        let Some(v) = &mut self.viewer else { return };
+        let k = |key: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        if k(Key::ArrowRight) || k(Key::ArrowDown) {
+            v.next();
+        }
+        if k(Key::ArrowLeft) || k(Key::ArrowUp) {
+            v.prev();
+        }
+        if k(Key::Home) {
+            v.go(0);
+        }
+        if k(Key::End) {
+            v.go(usize::MAX);
+        }
+        if k(Key::P) {
+            v.decide(Some(Decision::Pick), advance);
+        }
+        if k(Key::X) {
+            v.decide(Some(Decision::Reject), advance);
+        }
+        if k(Key::U) {
+            v.decide(None, false);
+        }
+        if k(Key::Z) {
+            v.toggle_zoom();
+        }
+        if k(Key::F) {
+            v.show_focus = !v.show_focus;
+        }
+        let [undo, zin, zin2, zout, zfit] = ctx.input_mut(|i| {
+            [UNDO, ZOOM_IN, ZOOM_IN_EQ, ZOOM_OUT, ZOOM_FIT].map(|s| i.consume_shortcut(&s))
+        });
+        if undo {
+            v.undo();
+        }
+        if zin || zin2 {
+            v.zoom_step(true);
+        }
+        if zout {
+            v.zoom_step(false);
+        }
+        if zfit {
+            v.fit();
+        }
+        // Hold Space to peek at 100 % at the focus point.
+        v.peeking = ctx.input(|i| i.key_down(Key::Space));
+    }
+
+    fn toggle_panel(&mut self, name: &str) {
+        let mut s = self.settings.panel(name);
+        s.open = !s.open;
+        self.settings.panels.insert(name.to_owned(), s);
     }
 
     fn quit(ctx: &egui::Context) {
@@ -196,14 +476,165 @@ impl ImaiApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
     }
 
-    fn set_theme(&mut self, ctx: &egui::Context, pref: ThemePreference) {
-        self.theme_pref = pref;
-        ctx.set_theme(pref);
+    fn set_theme(&mut self, ctx: &egui::Context, pref: ThemeSetting) {
+        self.settings.theme = pref;
+        ctx.set_theme(pref.pref());
     }
 
     fn set_motion(&mut self, ctx: &egui::Context, pref: MotionPref) {
         self.motion_pref = pref;
         theme::install(ctx, self.reduced_motion());
+    }
+
+    fn choose(&mut self, purpose: Purpose) {
+        let start = match purpose {
+            Purpose::Save => self.settings.last_output.clone(),
+            Purpose::Open | Purpose::Card => self.settings.last_input.clone(),
+        }
+        .map(PathBuf::from);
+        self.picker = Some(Picker::new(purpose, start, self.settings.recursive));
+    }
+
+    fn start_save_dialog(&mut self) {
+        let Some(v) = &self.viewer else {
+            "Open a folder first.".clone_into(&mut self.status);
+            return;
+        };
+        if self.save.is_some() {
+            return;
+        }
+        let (picks, _) = v.session.counts(&v.lib.photos);
+        if picks == 0 {
+            "No picks to save yet: press P to pick a photo.".clone_into(&mut self.status);
+            return;
+        }
+        self.choose(Purpose::Save);
+    }
+
+    /// Saves the picks to `output` on a worker.
+    pub fn start_save(&mut self, ctx: &egui::Context, output: PathBuf) {
+        let Some(v) = &self.viewer else { return };
+        let jobs = session::jobs_for(&v.lib.photos, &v.session);
+        self.start_jobs(ctx, output, jobs);
+    }
+
+    fn start_jobs(
+        &mut self,
+        ctx: &egui::Context,
+        output: PathBuf,
+        jobs: Vec<(String, imai_cull::Job)>,
+    ) {
+        let Some(v) = &self.viewer else { return };
+        self.settings.last_output = Some(output.to_string_lossy().into_owned());
+        let c = ctx.clone();
+        tracing::info!(op = "save_keepers", files = jobs.len(), "saving keepers");
+        self.summary = None;
+        self.resume = None;
+        self.save = Some(SaveTask::start(
+            v.lib.root.clone(),
+            output,
+            jobs,
+            Arc::new(move || c.request_repaint()),
+        ));
+    }
+
+    /// True while keepers are being saved.
+    pub fn is_saving(&self) -> bool {
+        self.save.is_some()
+    }
+
+    /// The last save's summary.
+    pub fn summary(&self) -> Option<&Summary> {
+        self.summary.as_ref()
+    }
+
+    fn finish_save(&mut self, outcome: session::SaveOutcome) {
+        let session::SaveOutcome {
+            output,
+            report,
+            owners,
+        } = outcome;
+        let Some(v) = &mut self.viewer else { return };
+        let total_files = v.lib.photos.len()
+            + v.lib.hidden.len()
+            + v.lib.photos.iter().filter(|p| p.sidecar.is_some()).count()
+            + v.lib.skipped.len();
+        let mut summary = Summary {
+            output: output.clone(),
+            copied: 0,
+            already: 0,
+            only_on_input: total_files,
+            card: v.removable,
+            cache_verified: Vec::new(),
+            not_copied: Vec::new(),
+            conflicts: Vec::new(),
+            error: None,
+        };
+        match report {
+            Err(e) => summary.error = Some(e),
+            Ok(r) => {
+                let owner_of = |path: &std::path::Path| {
+                    owners
+                        .iter()
+                        .find(|(_, j)| output.join(&j.dest) == path || j.dest == path)
+                        .map(|(rel, _)| rel.clone())
+                };
+                let mut saved = Vec::new();
+                for rc in r.copied.iter().chain(&r.already_saved) {
+                    if let Some(rel) = owner_of(&rc.final_path) {
+                        saved.push((rel, rc.clone()));
+                    }
+                }
+                v.session.record_saved(&output, &saved);
+                summary.copied = r.copied.len();
+                summary.already = r.already_saved.len();
+                summary.only_on_input =
+                    total_files.saturating_sub(summary.copied + summary.already);
+                summary.cache_verified = r
+                    .cache_verified()
+                    .iter()
+                    .map(|rc| rc.final_path.display().to_string())
+                    .collect();
+                let mut left = Vec::new();
+                if let Some((job, e)) = &r.failed {
+                    summary
+                        .not_copied
+                        .push((job.dest.display().to_string(), e.to_string()));
+                    left.push(job.clone());
+                }
+                for job in &r.not_attempted {
+                    summary.not_copied.push((
+                        job.dest.display().to_string(),
+                        "not attempted: the save stopped".to_owned(),
+                    ));
+                    left.push(job.clone());
+                }
+                summary.conflicts.clone_from(&r.conflicts);
+                if let Some(e) = &r.checksum_error {
+                    summary
+                        .not_copied
+                        .push(("imai-checksums.csv".into(), e.to_string()));
+                }
+                if !left.is_empty() {
+                    let jobs: Vec<(String, imai_cull::Job)> = owners
+                        .iter()
+                        .filter(|(_, j)| left.contains(j))
+                        .cloned()
+                        .collect();
+                    self.resume = Some((output.clone(), jobs));
+                }
+            }
+        }
+        tracing::info!(
+            op = "save_keepers",
+            copied = summary.copied,
+            already = summary.already,
+            not_copied = summary.not_copied.len(),
+            conflicts = summary.conflicts.len(),
+            "save finished"
+        );
+        self.summary = Some(summary);
+        self.save_session(true);
     }
 
     /// The menu bar: File, Options, Preferences, About.
@@ -243,13 +674,31 @@ impl ImaiApp {
             .add(menu_item(ctx, "Open folder…", Some(&OPEN)))
             .clicked()
         {
-            self.open_folder();
+            self.choose(Purpose::Open);
         }
         if ui
             .add(menu_item(ctx, "Import card…", Some(&IMPORT)))
             .clicked()
         {
-            self.import_card();
+            self.choose(Purpose::Card);
+        }
+        ui.separator();
+        let has = self.viewer.is_some();
+        if ui
+            .add_enabled(has, menu_item(ctx, "Save keepers…", Some(&SAVE)))
+            .clicked()
+        {
+            self.start_save_dialog();
+        }
+        let skipped = self.viewer.as_ref().map_or(0, |v| v.lib.skipped.len());
+        if ui
+            .add_enabled(
+                skipped > 0,
+                Button::new(format!("Skipped files ({skipped})")),
+            )
+            .clicked()
+        {
+            self.show_skipped = true;
         }
         ui.separator();
         if ui.add(menu_item(ctx, "Quit", Some(&QUIT))).clicked() {
@@ -258,7 +707,24 @@ impl ImaiApp {
     }
 
     fn options_menu(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        ui.checkbox(&mut self.show_shortcuts, "Shortcuts panel  (F1)");
+        for (name, title) in PANELS {
+            let key = match name {
+                "info" => "I",
+                "histogram" => "H",
+                _ => "C",
+            };
+            let mut open = self.settings.panel(name).open;
+            if ui
+                .checkbox(&mut open, format!("{title} panel  ({key})"))
+                .changed()
+            {
+                self.toggle_panel(name);
+            }
+        }
+        if let Some(v) = &mut self.viewer {
+            ui.checkbox(&mut v.show_focus, "Focus point  (F)");
+        }
+        ui.separator();
         ui.checkbox(&mut self.show_toolbar, "Toolbar");
         ui.checkbox(&mut self.show_status_bar, "Status bar");
         ui.separator();
@@ -275,7 +741,7 @@ impl ImaiApp {
                 .color(theme::current(ctx).text2),
         );
         for (pref, label) in THEMES {
-            if ui.radio(self.theme_pref == pref, label).clicked() {
+            if ui.radio(self.settings.theme == pref, label).clicked() {
                 self.set_theme(ctx, pref);
             }
         }
@@ -292,10 +758,10 @@ impl ImaiApp {
         }
         ui.separator();
         if ui
-            .add(menu_item(ctx, "All preferences…", Some(&PREFERENCES)))
+            .add(menu_item(ctx, "Settings…", Some(&PREFERENCES)))
             .clicked()
         {
-            self.show_preferences = true;
+            self.show_settings = true;
         }
     }
 
@@ -303,78 +769,156 @@ impl ImaiApp {
         if ui.button("About Imai").clicked() {
             self.show_about = true;
         }
-        let ctx = ui.ctx().clone();
         if ui
-            .add(menu_item(&ctx, "Keyboard shortcuts", Some(&HELP)))
+            .add(Button::new("Keyboard shortcuts").shortcut_text("?"))
             .clicked()
         {
-            self.show_shortcuts = true;
+            self.show_cheatsheet = true;
         }
         if ui.button("Licences and credits").clicked() {
             self.show_licences = true;
         }
     }
 
-    fn open_folder(&mut self) {
-        tracing::info!("open folder requested");
-        "Opening folders is coming in the next update.".clone_into(&mut self.status);
-    }
-
-    fn import_card(&mut self) {
-        tracing::info!("card import requested");
-        "Card import is coming in the next update.".clone_into(&mut self.status);
-    }
-
+    /// The slim toolbar: open, import | pick, reject, unmark, undo | zoom | panels, settings.
+    #[allow(clippy::too_many_lines)] // one row of buttons, left to right
     fn toolbar(&mut self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
         let frame = Frame::new()
             .fill(p.surface)
             .inner_margin(Margin::symmetric(grid(2), grid(1) / 2));
+        let has = self.viewer.as_ref().is_some_and(|v| !v.is_empty());
+        let advance = self.settings.auto_advance;
         egui::Panel::top("toolbar")
             .frame(frame)
             .exact_size(5.0 * UNIT)
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    // Names carry the platform's shortcut text (Cmd on macOS), like the menus.
-                    let import_tip = format!("Import card ({})", shortcut_text(ui.ctx(), &IMPORT));
-                    let prefs_tip =
-                        format!("Preferences ({})", shortcut_text(ui.ctx(), &PREFERENCES));
-                    let import = Self::icon_button(ui, &self.icons.import, &import_tip, true);
-                    if import.clicked() {
-                        self.import_card();
+                    let ctx = ui.ctx().clone();
+                    let tip =
+                        |s: &str, k: &KeyboardShortcut| format!("{s} ({})", shortcut_text(&ctx, k));
+                    if Self::icon_button(
+                        ui,
+                        &self.icons.folder,
+                        &tip("Open folder", &OPEN),
+                        true,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        self.choose(Purpose::Open);
                     }
-                    for (src, tip) in [
-                        (self.icons.compare.clone(), "Compare (C)"),
-                        (self.icons.survey.clone(), "Survey (V)"),
-                        (self.icons.identify.clone(), "Identify species"),
-                    ] {
-                        Self::icon_button(ui, &src, tip, false);
+                    if Self::icon_button(
+                        ui,
+                        &self.icons.import,
+                        &tip("Import card", &IMPORT),
+                        true,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        self.choose(Purpose::Card);
+                    }
+                    ui.separator();
+                    let decision = self
+                        .viewer
+                        .as_ref()
+                        .and_then(|v| v.current().and_then(|ph| v.session.decision(ph)));
+                    let mut act: Option<Option<Decision>> = None;
+                    if Self::icon_button(
+                        ui,
+                        &self.icons.pick,
+                        "Pick (P)",
+                        has,
+                        decision == Some(Decision::Pick),
+                    )
+                    .clicked()
+                    {
+                        act = Some(Some(Decision::Pick));
+                    }
+                    if Self::icon_button(
+                        ui,
+                        &self.icons.reject,
+                        "Reject (X)",
+                        has,
+                        decision == Some(Decision::Reject),
+                    )
+                    .clicked()
+                    {
+                        act = Some(Some(Decision::Reject));
+                    }
+                    if Self::icon_button(ui, &self.icons.unmark, "Clear decision (U)", has, false)
+                        .clicked()
+                    {
+                        act = Some(None);
+                    }
+                    let undo =
+                        Self::icon_button(ui, &self.icons.undo, &tip("Undo", &UNDO), has, false)
+                            .clicked();
+                    ui.separator();
+                    let zoomed = self.viewer.as_ref().is_some_and(|v| v.zoom.scale.is_some());
+                    let zoom =
+                        Self::icon_button(ui, &self.icons.zoom, "Zoom to 100 % (Z)", has, zoomed)
+                            .clicked();
+                    if let Some(v) = &mut self.viewer {
+                        if let Some(d) = act {
+                            v.decide(d, advance);
+                        }
+                        if undo {
+                            v.undo();
+                        }
+                        if zoom {
+                            v.toggle_zoom();
+                        }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if Self::icon_button(ui, &self.icons.settings, &prefs_tip, true).clicked() {
-                            self.show_preferences = true;
-                        }
-                        if Self::icon_button(ui, &self.icons.info, "Shortcuts (F1)", true).clicked()
+                        if Self::icon_button(
+                            ui,
+                            &self.icons.settings,
+                            &tip("Settings", &PREFERENCES),
+                            true,
+                            false,
+                        )
+                        .clicked()
                         {
-                            self.show_shortcuts = !self.show_shortcuts;
+                            self.show_settings = true;
+                        }
+                        ui.separator();
+                        for (name, title) in PANELS.iter().rev() {
+                            let key = match *name {
+                                "info" => "I",
+                                "histogram" => "H",
+                                _ => "C",
+                            };
+                            let on = self.settings.panel(name).open;
+                            let src = self.icons.panel(name);
+                            if Self::icon_button(ui, &src, &format!("{title} ({key})"), true, on)
+                                .clicked()
+                            {
+                                self.toggle_panel(name);
+                            }
                         }
                     });
                 });
             });
     }
 
-    /// A 32 × 32 icon button. Disabled buttons explain that a folder is needed.
+    /// A 32 × 32 icon button. Disabled buttons explain that a folder is needed; `on` shows a
+    /// toggled or active state.
     fn icon_button(
         ui: &mut Ui,
         src: &ImageSource<'static>,
         tip: &str,
         enabled: bool,
+        on: bool,
     ) -> egui::Response {
         let p = theme::current(ui.ctx());
-        let tint = if enabled {
-            p.text
-        } else {
+        let tint = if !enabled {
             p.text2.gamma_multiply(0.6)
+        } else if on {
+            p.accent
+        } else {
+            p.text
         };
         let img = Image::new(src.clone())
             .fit_to_exact_size(Vec2::splat(2.5 * UNIT))
@@ -382,8 +926,12 @@ impl ImaiApp {
         let button = Button::image(img)
             .frame(enabled)
             .min_size(Vec2::splat(4.0 * UNIT));
-        let button = if enabled {
+        let button = if enabled && !on {
             button.fill(Color32::TRANSPARENT).stroke(Stroke::NONE)
+        } else if on {
+            button
+                .fill(p.accent.gamma_multiply(0.15))
+                .stroke(Stroke::NONE)
         } else {
             button
         };
@@ -392,17 +940,56 @@ impl ImaiApp {
             .on_disabled_hover_text(format!("{tip}: open a folder first"))
     }
 
+    fn status_text(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(v) = &self.viewer {
+            if !v.is_empty() {
+                parts.push(format!("Photo {} of {}", v.cur + 1, v.len()));
+                let (picks, rejects) = v.session.counts(&v.lib.photos);
+                parts.push(format!("{picks} picks · {rejects} rejects"));
+            }
+            if !v.lib.skipped.is_empty() {
+                parts.push(format!("{} skipped", v.lib.skipped.len()));
+            }
+            if !v.ready {
+                let (d, t) = v.meta_progress();
+                parts.push(format!("reading {d} of {t}"));
+            }
+            if v.card_gone {
+                parts.push(crate::decoder::CARD_REMOVED.to_owned());
+            }
+        }
+        if let Some(s) = &self.save {
+            parts.push(format!(
+                "saving {} of {} files",
+                s.done
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .min(s.total),
+                s.total
+            ));
+        }
+        if !self.status.is_empty() {
+            parts.push(self.status.clone());
+        }
+        if parts.is_empty() {
+            "No folder open".to_owned()
+        } else {
+            parts.join("  ·  ")
+        }
+    }
+
     fn status_bar(&self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
         let frame = Frame::new()
             .fill(p.surface)
             .inner_margin(Margin::symmetric(grid(2), 0));
+        let text = self.status_text();
         egui::Panel::bottom("status-bar")
             .frame(frame)
             .exact_size(4.0 * UNIT)
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new(&self.status).small().color(p.text2));
+                    ui.label(RichText::new(text).small().color(p.text2));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(concat!("Imai ", env!("CARGO_PKG_VERSION")))
@@ -411,6 +998,92 @@ impl ImaiApp {
                         );
                     });
                 });
+            });
+    }
+
+    fn filmstrip(&mut self, ui: &mut Ui) {
+        let p = theme::current(ui.ctx());
+        let reduced = self.reduced_motion();
+        let Some(v) = &mut self.viewer else { return };
+        egui::Panel::bottom("filmstrip")
+            .frame(Frame::new().fill(p.surface))
+            .exact_size(13.0 * UNIT)
+            .show(ui, |ui| {
+                if let Some(i) = v.filmstrip(ui, reduced) {
+                    v.go(i);
+                }
+            });
+    }
+
+    /// Banners above the loupe: the card is not backed up, the card was removed, a save that
+    /// can be resumed.
+    fn banners(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let p = theme::current(ctx);
+        let Some(v) = &self.viewer else { return };
+        let card_gone = v.card_gone;
+        let removable = v.removable;
+        if card_gone {
+            banner(ui, &p, tokens::REJECT, crate::decoder::CARD_REMOVED, None);
+        }
+        if removable
+            && !self.banner_dismissed
+            && !card_gone
+            && banner(ui, &p, p.text2, CARD_BANNER, Some("Dismiss"))
+        {
+            self.banner_dismissed = true;
+        }
+        if let Some((out, jobs)) = &self.resume
+            && !card_gone
+            && self.save.is_none()
+        {
+            let text = format!(
+                "Saving stopped: {} keeper {} not copied to {}.",
+                jobs.len(),
+                if jobs.len() == 1 { "file" } else { "files" },
+                out.display()
+            );
+            if banner(ui, &p, tokens::SUGGEST, &text, Some("Resume saving")) {
+                let (out, jobs) = (out.clone(), jobs.clone());
+                self.start_jobs(ctx, out, jobs);
+            }
+        }
+    }
+
+    fn central(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let p = theme::current(ctx);
+        if self.viewer.is_none() {
+            if let Some(op) = &self.opening {
+                let root = op.root.display().to_string();
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(p.bg))
+                    .show(ui, |ui| {
+                        ui.centered_and_justified(|ui| {
+                            ui.label(RichText::new(format!("Opening {root}…")).color(p.text2));
+                        });
+                    });
+                return;
+            }
+            self.empty_state(ui);
+            return;
+        }
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(p.bg))
+            .show(ui, |ui| {
+                self.banners(ui, ctx);
+                if let Some(v) = &mut self.viewer {
+                    if v.is_empty() {
+                        ui.centered_and_justified(|ui| {
+                            let msg = if v.ready {
+                                "No photos in this folder."
+                            } else {
+                                "Reading…"
+                            };
+                            ui.label(RichText::new(msg).color(p.text2));
+                        });
+                    } else {
+                        v.loupe(ui);
+                    }
+                }
             });
     }
 
@@ -449,8 +1122,9 @@ impl ImaiApp {
                         ui.add_space(UNIT);
                         ui.label(
                             RichText::new(
-                                "Imai only reads your photos. Picks and rejects are copied to a \
-                             folder you choose; the originals are never changed.",
+                                "Imai only reads your photos. Picks are copied to a folder you \
+                                 choose and checked against the original; the originals are \
+                                 never changed.",
                             )
                             .color(p.text2),
                         );
@@ -471,7 +1145,7 @@ impl ImaiApp {
                             .stroke(Stroke::NONE)
                             .min_size(Vec2::new(22.0 * UNIT, 5.0 * UNIT));
                             if ui.add(primary).clicked() {
-                                self.open_folder();
+                                self.choose(Purpose::Open);
                             }
                             let secondary = Button::new("Import card…")
                                 .shortcut_text(
@@ -481,93 +1155,600 @@ impl ImaiApp {
                                 )
                                 .min_size(Vec2::new(22.0 * UNIT, 5.0 * UNIT));
                             if ui.add(secondary).clicked() {
-                                self.import_card();
+                                self.choose(Purpose::Card);
                             }
                         });
+                        ui.add_space(2.0 * UNIT);
+                        ui.label(
+                            RichText::new("Press ? for keyboard shortcuts.")
+                                .small()
+                                .color(p.text2),
+                        );
                     });
                 });
             });
     }
 
-    fn shortcuts_panel(&mut self, ctx: &egui::Context) {
+    /// Draws one panel's contents.
+    fn panel_body(&mut self, ui: &mut Ui, name: &str) {
+        let p = theme::current(ui.ctx());
+        let Some(v) = &mut self.viewer else { return };
+        match name {
+            "info" => {
+                egui::Grid::new("info-grid")
+                    .num_columns(2)
+                    .spacing(Vec2::new(2.0 * UNIT, UNIT / 2.0))
+                    .show(ui, |ui| {
+                        for (k, val) in v.info_rows() {
+                            ui.label(RichText::new(k).small().color(p.text2));
+                            ui.label(RichText::new(val).small());
+                            ui.end_row();
+                        }
+                    });
+            }
+            "histogram" => v.histogram_panel(ui),
+            _ => v.closeup_panel(ui),
+        }
+    }
+
+    /// The Info, Histogram and Close-up panels: floating windows (movable, collapsible,
+    /// positions saved) or docked to the right edge.
+    fn panels(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        if self.viewer.is_none() {
+            return;
+        }
         let p = theme::current(ctx);
-        let anchor = (Align2::RIGHT_TOP, Vec2::new(-3.0 * UNIT, 12.0 * UNIT));
-        let info = self.icons.info.clone();
-        self.show_shortcuts = floating(ctx, "Shortcuts", &info, anchor, |ui| {
-            egui::Grid::new("shortcuts")
-                .num_columns(3)
-                .spacing(Vec2::new(2.0 * UNIT, UNIT))
+        let docked: Vec<(&str, &str)> = PANELS
+            .iter()
+            .copied()
+            .filter(|(n, _)| {
+                let s = self.settings.panel(n);
+                s.open && s.docked
+            })
+            .collect();
+        if !docked.is_empty() {
+            egui::Panel::right("dock")
+                .frame(
+                    Frame::new()
+                        .fill(p.surface)
+                        .inner_margin(Margin::same(grid(1))),
+                )
+                .exact_size(36.0 * UNIT)
                 .show(ui, |ui| {
-                    let rows: [(String, &str, Option<Color32>); 8] = [
-                        ("P".to_owned(), "Pick", Some(tokens::PICK)),
-                        ("X".to_owned(), "Reject", Some(tokens::REJECT)),
-                        ("U".to_owned(), "Clear decision", None),
-                        (shortcut_text(ctx, &OPEN), "Open folder", None),
-                        (shortcut_text(ctx, &IMPORT), "Import card", None),
-                        (shortcut_text(ctx, &PREFERENCES), "Preferences", None),
-                        ("F11".to_owned(), "Full screen", None),
-                        ("F1".to_owned(), "Show or hide this panel", None),
-                    ];
-                    for (key, action, colour) in rows {
-                        keycap(ui, &key, &p);
-                        ui.label(action);
-                        state_dot(ui, colour);
-                        ui.end_row();
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for (name, title) in docked {
+                            let mut state = self.settings.panel(name);
+                            let icon = self.icons.panel(name);
+                            let action = panel_header(ui, &p, title, &icon, &state);
+                            apply(&mut state, action);
+                            if !state.collapsed && state.open && state.docked {
+                                self.panel_body(ui, name);
+                            }
+                            ui.separator();
+                            self.settings.panels.insert(name.to_owned(), state);
+                        }
+                    });
+                });
+        }
+        for (name, title) in PANELS.iter().copied() {
+            let mut state = self.settings.panel(name);
+            if !state.open || state.docked {
+                continue;
+            }
+            let screen = ctx.content_rect();
+            // Spread out so none covers another or the middle of the photo, where the subject
+            // usually is: Histogram top left, Close-up bottom left, Info bottom right.
+            let default = match name {
+                "info" => egui::pos2(
+                    screen.max.x - 45.0 * UNIT,
+                    (screen.max.y - 56.0 * UNIT).max(11.0 * UNIT),
+                ),
+                "histogram" => egui::pos2(2.0 * UNIT, 11.0 * UNIT),
+                _ => egui::pos2(2.0 * UNIT, (screen.max.y - 61.0 * UNIT).max(40.0 * UNIT)),
+            };
+            let pos = state.pos.map_or(default, |[x, y]| egui::pos2(x, y));
+            let icon = self.icons.panel(name);
+            let mut action = PanelAction::None;
+            let shown = egui::Window::new(title)
+                .id(egui::Id::unique(("panel", name)))
+                .title_bar(false)
+                .default_pos(pos)
+                .movable(true)
+                .resizable(false)
+                .constrain(true)
+                .show(ctx, |ui| {
+                    action = panel_header(ui, &p, title, &icon, &state);
+                    if !state.collapsed {
+                        self.panel_body(ui, name);
                     }
                 });
+            if let Some(r) = shown {
+                let min = r.response.rect.min;
+                let moved = state
+                    .pos
+                    .is_none_or(|[x, y]| (x - min.x).abs() > 0.5 || (y - min.y).abs() > 0.5);
+                if moved && (state.pos.is_some() || r.response.rect.min != pos) {
+                    state.pos = Some([min.x.round(), min.y.round()]);
+                }
+            }
+            apply(&mut state, action);
+            self.settings.panels.insert(name.to_owned(), state);
+        }
+    }
+
+    /// Where a floating panel is on screen now (tests).
+    pub fn panel_rect(&self, ctx: &egui::Context, name: &str) -> Option<egui::Rect> {
+        ctx.memory(|m| m.area_rect(egui::Id::unique(("panel", name))))
+    }
+
+    /// The shortcuts sheet: every key in one overlay (? or F1).
+    fn cheatsheet(&mut self, ctx: &egui::Context) {
+        let p = theme::current(ctx);
+        let rows: Vec<(String, &str)> = vec![
+            ("← →".into(), "Previous / next photo"),
+            ("Home  End".into(), "First / last photo"),
+            ("P".into(), "Pick"),
+            ("X".into(), "Reject"),
+            ("U".into(), "Clear decision"),
+            (shortcut_text(ctx, &UNDO), "Undo"),
+            ("Z".into(), "Fit ↔ 100 % at the focus point"),
+            ("Space (hold)".into(), "Peek at 100 % at the focus point"),
+            (
+                format!(
+                    "{}  {}",
+                    shortcut_text(ctx, &ZOOM_IN),
+                    shortcut_text(ctx, &ZOOM_OUT)
+                ),
+                "Zoom in / out (fit, 100 %, 200 %)",
+            ),
+            (shortcut_text(ctx, &ZOOM_FIT), "Fit"),
+            ("Double-click".into(), "Fit ↔ 100 % at the cursor"),
+            ("F".into(), "Show or hide the focus point"),
+            ("I  H  C".into(), "Info, Histogram, Close-up panels"),
+            (shortcut_text(ctx, &OPEN), "Open folder"),
+            (shortcut_text(ctx, &IMPORT), "Import card"),
+            (shortcut_text(ctx, &SAVE), "Save keepers"),
+            (shortcut_text(ctx, &PREFERENCES), "Settings"),
+            ("F11".into(), "Full screen"),
+            ("?  F1".into(), "Show or hide this sheet"),
+            ("Esc".into(), "Close the front window, or fit"),
+        ];
+        let icon = self.icons.info.clone();
+        let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
+        self.show_cheatsheet = floating(ctx, "Keyboard shortcuts", &icon, anchor, |ui| {
+            let half = rows.len().div_ceil(2);
+            ui.horizontal_top(|ui| {
+                for (c, chunk) in rows.chunks(half).enumerate() {
+                    egui::Grid::new(("cheatsheet", c))
+                        .num_columns(2)
+                        .spacing(Vec2::new(2.0 * UNIT, UNIT / 2.0))
+                        .show(ui, |ui| {
+                            for (key, action) in chunk {
+                                keycap(ui, key, &p);
+                                ui.label(*action);
+                                ui.end_row();
+                            }
+                        });
+                    ui.add_space(2.0 * UNIT);
+                }
+            });
             ui.add_space(UNIT);
-            ui.label(
-                RichText::new("Assist suggestions show in amber; you always decide.")
-                    .small()
-                    .color(p.text2),
-            );
+            ui.horizontal(|ui| {
+                state_dot(ui, Some(tokens::PICK));
+                ui.label(RichText::new("Pick").small().color(p.text2));
+                state_dot(ui, Some(tokens::REJECT));
+                ui.label(RichText::new("Reject").small().color(p.text2));
+                state_dot(ui, Some(tokens::SUGGEST));
+                ui.label(RichText::new("Pre-capture frame").small().color(p.text2));
+            });
         });
     }
 
-    fn preferences_window(&mut self, ctx: &egui::Context) {
+    #[allow(clippy::too_many_lines)] // one form
+    fn settings_window(&mut self, ctx: &egui::Context) {
         let p = theme::current(ctx);
         let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
         let icon = self.icons.settings.clone();
-        let (mut theme_pref, mut motion_pref) = (self.theme_pref, self.motion_pref);
-        self.show_preferences = floating(ctx, "Preferences", &icon, anchor, |ui| {
+        let mut s = self.settings.clone();
+        let mut motion = self.motion_pref;
+        let mut reset_panels = false;
+        let used = self.viewer.as_ref().map(|_| ());
+        self.show_settings = floating(ctx, "Settings", &icon, anchor, |ui| {
             section(ui, &p, "Appearance");
-            egui::Grid::new("prefs-appearance")
+            egui::Grid::new("settings-appearance")
                 .num_columns(2)
                 .spacing(Vec2::new(3.0 * UNIT, UNIT))
                 .show(ui, |ui| {
                     ui.label("Theme");
                     ui.horizontal(|ui| {
                         for (pref, label) in THEMES {
-                            ui.selectable_value(&mut theme_pref, pref, label);
+                            ui.selectable_value(&mut s.theme, pref, label);
                         }
                     });
                     ui.end_row();
                     ui.label("Motion");
                     ui.horizontal(|ui| {
                         for (pref, label) in MOTIONS {
-                            ui.selectable_value(&mut motion_pref, pref, label);
+                            ui.selectable_value(&mut motion, pref, label);
                         }
                     });
                     ui.end_row();
                 });
+            section(ui, &p, "Photos");
+            egui::Grid::new("settings-photos")
+                .num_columns(2)
+                .spacing(Vec2::new(3.0 * UNIT, UNIT))
+                .show(ui, |ui| {
+                    ui.label("Standalone JPEGs");
+                    ui.horizontal(|ui| {
+                        for v in [
+                            StandaloneJpegs::All,
+                            StandaloneJpegs::PreCaptureOnly,
+                            StandaloneJpegs::Off,
+                        ] {
+                            ui.selectable_value(&mut s.standalone_jpegs, v, v.label());
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("");
+                    ui.checkbox(&mut s.recursive, "Include subfolders when opening a folder");
+                    ui.end_row();
+                    ui.label("");
+                    ui.checkbox(
+                        &mut s.auto_advance,
+                        "Move to the next photo after a decision",
+                    );
+                    ui.end_row();
+                });
+            section(ui, &p, "Speed and memory");
+            egui::Grid::new("settings-cache")
+                .num_columns(2)
+                .spacing(Vec2::new(3.0 * UNIT, UNIT))
+                .show(ui, |ui| {
+                    let cache_label = ui.label("Image cache");
+                    ui.horizontal(|ui| {
+                        let mut auto = s.cache_mb == 0;
+                        if ui.checkbox(&mut auto, "Automatic").changed() {
+                            s.cache_mb = if auto { 0 } else { 1024 };
+                        }
+                        if !auto {
+                            ui.add(
+                                egui::Slider::new(&mut s.cache_mb, 256..=16_384)
+                                    .suffix(" MB")
+                                    .logarithmic(true),
+                            )
+                            .labelled_by(cache_label.id);
+                        }
+                    });
+                    ui.end_row();
+                    let ahead_label = ui.label("Read ahead");
+                    ui.add(egui::Slider::new(&mut s.read_ahead, 1..=8).suffix(" photos"))
+                        .labelled_by(ahead_label.id);
+                    ui.end_row();
+                });
+            if used.is_some() || s.cache_mb == 0 {
+                let mb = s.cache_bytes(self.available_memory) >> 20;
+                ui.label(
+                    RichText::new(format!(
+                        "{mb} MB in use for decoded photos at most. Read ahead decodes the next \
+                         photos (and keeps the previous one) so moving on is instant."
+                    ))
+                    .small()
+                    .color(p.text2),
+                );
+            }
+            section(ui, &p, "Panels");
+            ui.horizontal(|ui| {
+                ui.label("New panels");
+                ui.selectable_value(&mut s.panel_defaults_docked, false, "Floating");
+                ui.selectable_value(&mut s.panel_defaults_docked, true, "Docked right");
+            });
+            if ui.button("Reset panel positions").clicked() {
+                reset_panels = true;
+            }
+            ui.add_space(UNIT);
+            ui.label(
+                RichText::new("Settings are saved as you change them.")
+                    .small()
+                    .color(p.text2),
+            );
+        });
+        if reset_panels {
+            s.panels.clear();
+        }
+        if s.theme != self.settings.theme {
+            self.set_theme(ctx, s.theme);
+        }
+        if motion != self.motion_pref {
+            self.set_motion(ctx, motion);
+        }
+        if let Some(v) = &mut self.viewer {
+            if s.standalone_jpegs != self.settings.standalone_jpegs && v.ready {
+                v.set_standalone(s.standalone_jpegs);
+            }
+            if s.cache_mb != self.settings.cache_mb {
+                v.set_cache_bytes(s.cache_bytes(self.available_memory));
+            }
+            v.read_ahead = usize::from(s.read_ahead);
+        }
+        self.settings = s;
+    }
+
+    /// Imai's folder chooser.
+    #[allow(clippy::too_many_lines)] // one window's layout, top to bottom
+    fn picker_window(&mut self, ctx: &egui::Context) {
+        let p = theme::current(ctx);
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        let mut open = true;
+        let mut chosen: Option<(PathBuf, bool)> = None;
+        egui::Window::new(picker.purpose.title())
+            .id(egui::Id::unique("picker"))
+            .title_bar(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .resizable(false)
+            .collapsible(false)
+            .fixed_size(Vec2::new(72.0 * UNIT, 54.0 * UNIT))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(picker.purpose.title())
+                            .font(theme::semibold(tokens::SIZE_BODY)),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if close_button(ui, &p).on_hover_text("Close (Esc)").clicked() {
+                            open = false;
+                        }
+                    });
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Up")
+                        .on_hover_text("Parent folder (Backspace)")
+                        .clicked()
+                    {
+                        picker.up();
+                    }
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut picker.typed)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Type a folder path and press Enter"),
+                    );
+                    if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        let path = PathBuf::from(picker.typed.trim());
+                        picker.go(path);
+                    }
+                });
+                ui.add_space(UNIT / 2.0);
+                ui.horizontal_top(|ui| {
+                    // Places.
+                    ui.vertical(|ui| {
+                        ui.set_width(20.0 * UNIT);
+                        ui.label(RichText::new("Places").small().color(p.text2));
+                        let places = picker.places.clone();
+                        for place in places {
+                            let label = if place.removable {
+                                format!("Card: {}", place.label)
+                            } else {
+                                place.label.clone()
+                            };
+                            let item = egui::Button::selectable(picker.dir == place.path, label)
+                                .truncate();
+                            if ui
+                                .add(item)
+                                .on_hover_text(place.path.display().to_string())
+                                .clicked()
+                            {
+                                picker.go(place.path);
+                            }
+                        }
+                    });
+                    ui.separator();
+                    // Subfolders.
+                    ui.vertical(|ui| {
+                        let (subdirs, photos, error) = picker.listing.as_ref().map_or_else(
+                            || (Vec::new(), 0, None),
+                            |l| (l.subdirs.clone(), l.photos, l.error.clone()),
+                        );
+                        if let Some(e) = error {
+                            ui.label(RichText::new(e).color(tokens::REJECT));
+                        } else if picker.listing.is_none() {
+                            ui.label(RichText::new("Listing…").color(p.text2));
+                        }
+                        egui::ScrollArea::vertical()
+                            .max_height(34.0 * UNIT)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for (i, d) in subdirs.iter().enumerate() {
+                                    let r = ui.selectable_label(picker.selected == i, d);
+                                    if r.clicked() {
+                                        picker.selected = i;
+                                    }
+                                    if r.double_clicked() {
+                                        picker.selected = i;
+                                        picker.enter_selected();
+                                    }
+                                }
+                            });
+                        ui.label(
+                            RichText::new(format!(
+                                "{photos} {} directly in this folder",
+                                if photos == 1 { "photo" } else { "photos" }
+                            ))
+                            .small()
+                            .color(p.text2),
+                        );
+                    });
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if picker.purpose != Purpose::Save {
+                        ui.checkbox(&mut picker.recursive, "Include subfolders");
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let go = Button::new(
+                            RichText::new(picker.purpose.action()).color(theme::on_accent(&p)),
+                        )
+                        .fill(p.accent)
+                        .stroke(Stroke::NONE);
+                        if ui.add(go).clicked() {
+                            chosen = Some((picker.dir.clone(), picker.recursive));
+                        }
+                        if ui.button("Cancel").clicked() {
+                            open = false;
+                        }
+                    });
+                });
+                // Keyboard: arrows move, Enter opens the selected folder, Backspace goes up.
+                if !ui.ctx().egui_wants_keyboard_input() {
+                    let n = picker.listing.as_ref().map_or(0, |l| l.subdirs.len());
+                    ui.input_mut(|i| {
+                        if i.consume_key(Modifiers::NONE, Key::ArrowDown) && n > 0 {
+                            picker.selected = (picker.selected + 1).min(n - 1);
+                        }
+                        if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                            picker.selected = picker.selected.saturating_sub(1);
+                        }
+                        if i.consume_key(Modifiers::NONE, Key::Backspace) {
+                            picker.up();
+                        }
+                        if i.consume_key(Modifiers::NONE, Key::Enter) && n > 0 {
+                            picker.enter_selected();
+                        }
+                        if i.consume_key(Modifiers::COMMAND, Key::Enter) {
+                            chosen = Some((picker.dir.clone(), picker.recursive));
+                        }
+                    });
+                }
+            });
+        let purpose = picker.purpose;
+        if !open {
+            self.picker = None;
+        }
+        if let Some((dir, recursive)) = chosen {
+            self.picker = None;
+            match purpose {
+                Purpose::Open | Purpose::Card => {
+                    self.settings.recursive = recursive;
+                    self.open_path(dir);
+                }
+                Purpose::Save => self.start_save(ctx, dir),
+            }
+        }
+    }
+
+    /// The save summary (addendum B.8): what is safe and what is only on the card.
+    fn summary_window(&mut self, ctx: &egui::Context) {
+        let p = theme::current(ctx);
+        let Some(summary) = self.summary.clone() else {
+            return;
+        };
+        let icon = self.icons.pick.clone();
+        let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
+        let mut action: Option<bool> = None; // Some(true): save conflicts numbered; Some(false): skip
+        let open = floating(ctx, "Keepers saved", &icon, anchor, |ui| {
+            ui.set_max_width(56.0 * UNIT);
+            ui.label(summary.headline());
+            if !summary.cache_verified.is_empty() {
+                section(ui, &p, "Verified from the cache, not the drive");
+                for f in &summary.cache_verified {
+                    ui.label(RichText::new(f).small());
+                }
+            }
+            if !summary.not_copied.is_empty() {
+                section(ui, &p, "Not copied");
+                for (f, why) in &summary.not_copied {
+                    ui.label(
+                        RichText::new(format!("{f}: {why}"))
+                            .small()
+                            .color(tokens::REJECT),
+                    );
+                }
+            }
+            if !summary.conflicts.is_empty() {
+                section(ui, &p, "A different file already has this name");
+                for j in &summary.conflicts {
+                    ui.label(RichText::new(j.dest.display().to_string()).small());
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Skip them").clicked() {
+                        action = Some(false);
+                    }
+                    if ui.button("Save under numbered names").clicked() {
+                        action = Some(true);
+                    }
+                });
+            }
             ui.add_space(UNIT);
             ui.label(
                 RichText::new(
-                    "Changes apply at once. Keeping them between sessions arrives with \
-                     Imai's settings file in a later part.",
+                    "Each keeper was read back and compared with the original before it was \
+                     named. The list is in imai-checksums.csv in the output folder.",
                 )
                 .small()
                 .color(p.text2),
             );
         });
-        if theme_pref != self.theme_pref {
-            self.set_theme(ctx, theme_pref);
+        if !open {
+            self.summary = None;
         }
-        if motion_pref != self.motion_pref {
-            self.set_motion(ctx, motion_pref);
+        match action {
+            Some(true) => {
+                let jobs: Vec<(String, imai_cull::Job)> = summary
+                    .conflicts
+                    .iter()
+                    .map(|j| {
+                        (
+                            String::new(),
+                            imai_cull::Job {
+                                src: j.src.clone(),
+                                dest: session::numbered(&j.dest, 2),
+                            },
+                        )
+                    })
+                    .collect();
+                self.start_jobs(ctx, summary.output.clone(), jobs);
+            }
+            Some(false) => {
+                if let Some(s) = &mut self.summary {
+                    s.conflicts.clear();
+                }
+            }
+            None => {}
         }
     }
 
+    /// The skipped-files pop-up.
+    fn skipped_window(&mut self, ctx: &egui::Context) {
+        let p = theme::current(ctx);
+        let Some(v) = &self.viewer else { return };
+        let skipped = v.lib.skipped.clone();
+        let icon = self.icons.info.clone();
+        let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
+        let n = skipped.len();
+        let title = format!(
+            "{} {} skipped",
+            session::thousands(n),
+            if n == 1 { "file was" } else { "files were" }
+        );
+        self.show_skipped = floating(ctx, &title, &icon, anchor, |ui| {
+            ui.label(
+                RichText::new("These are not photos Imai can show, or could not be read. They are left as they are.")
+                    .color(p.text2),
+            );
+            ui.add_space(UNIT / 2.0);
+            let row = ui.text_style_height(&egui::TextStyle::Small);
+            egui::ScrollArea::vertical()
+                .max_height(30.0 * UNIT)
+                .show_rows(ui, row, skipped.len(), |ui, range| {
+                    for s in &skipped[range] {
+                        ui.label(RichText::new(format!("{}: {}", s.rel, s.reason)).small());
+                    }
+                });
+        });
+    }
     fn about_window(&mut self, ctx: &egui::Context) {
         let p = theme::current(ctx);
         let mut open_licences = false;
@@ -658,10 +1839,10 @@ impl ImaiApp {
     }
 }
 
-const THEMES: [(ThemePreference, &str); 3] = [
-    (ThemePreference::System, "Follow system"),
-    (ThemePreference::Dark, "Dark"),
-    (ThemePreference::Light, "Light"),
+const THEMES: [(ThemeSetting, &str); 3] = [
+    (ThemeSetting::System, "Follow system"),
+    (ThemeSetting::Dark, "Dark"),
+    (ThemeSetting::Light, "Light"),
 ];
 
 const MOTIONS: [(MotionPref, &str); 3] = [
@@ -745,7 +1926,11 @@ fn floating(
                         .fit_to_exact_size(Vec2::splat(2.0 * UNIT))
                         .tint(p.text2),
                 );
-                ui.label(RichText::new(title).font(theme::semibold(tokens::SIZE_BODY)));
+                // Not selectable: dragging the title moves the window.
+                ui.add(
+                    egui::Label::new(RichText::new(title).font(theme::semibold(tokens::SIZE_BODY)))
+                        .selectable(false),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if close_button(ui, &p).on_hover_text("Close").clicked() {
                         open = false;
@@ -808,10 +1993,174 @@ fn grid(n: i8) -> i8 {
     n.saturating_mul(unit)
 }
 
+/// A one-line banner with an optional button; returns true when the button is clicked.
+fn banner(
+    ui: &mut Ui,
+    p: &theme::Palette,
+    colour: Color32,
+    text: &str,
+    button: Option<&str>,
+) -> bool {
+    let mut clicked = false;
+    Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(tokens::HAIRLINE, colour.gamma_multiply(0.6)))
+        .corner_radius(CornerRadius::same(tokens::RADIUS))
+        .inner_margin(Margin::symmetric(grid(2), grid(1)))
+        .outer_margin(Margin::symmetric(grid(1), grid(1) / 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                state_dot(ui, Some(colour));
+                ui.label(text);
+                if let Some(b) = button {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button(b).clicked() {
+                            clicked = true;
+                        }
+                    });
+                }
+            });
+        });
+    clicked
+}
+
+/// What a panel header's buttons asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PanelAction {
+    None,
+    Close,
+    ToggleCollapse,
+    ToggleDock,
+}
+
+fn apply(state: &mut PanelState, action: PanelAction) {
+    match action {
+        PanelAction::None => {}
+        PanelAction::Close => state.open = false,
+        PanelAction::ToggleCollapse => state.collapsed = !state.collapsed,
+        PanelAction::ToggleDock => state.docked = !state.docked,
+    }
+}
+
+/// A panel header: icon, title, and collapse, dock and close buttons (painted, so no glyphs).
+fn panel_header(
+    ui: &mut Ui,
+    p: &theme::Palette,
+    title: &str,
+    icon: &ImageSource<'static>,
+    state: &PanelState,
+) -> PanelAction {
+    let mut action = PanelAction::None;
+    ui.horizontal(|ui| {
+        ui.add(
+            Image::new(icon.clone())
+                .fit_to_exact_size(Vec2::splat(2.0 * UNIT))
+                .tint(p.text2),
+        );
+        // Not selectable: dragging the title moves the window.
+        ui.add(
+            egui::Label::new(RichText::new(title).font(theme::semibold(tokens::SIZE_BODY)))
+                .selectable(false),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if close_button(ui, p).on_hover_text("Close").clicked() {
+                action = PanelAction::Close;
+            }
+            let dock_tip = if state.docked {
+                "Float"
+            } else {
+                "Dock to the right edge"
+            };
+            if glyph_button(
+                ui,
+                p,
+                if state.docked {
+                    Glyph::Float
+                } else {
+                    Glyph::Dock
+                },
+                dock_tip,
+            )
+            .clicked()
+            {
+                action = PanelAction::ToggleDock;
+            }
+            let fold_tip = if state.collapsed {
+                "Expand"
+            } else {
+                "Collapse"
+            };
+            let g = if state.collapsed {
+                Glyph::Expand
+            } else {
+                Glyph::Collapse
+            };
+            if glyph_button(ui, p, g, fold_tip).clicked() {
+                action = PanelAction::ToggleCollapse;
+            }
+        });
+    });
+    if !state.collapsed {
+        ui.separator();
+    }
+    action
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Glyph {
+    Collapse,
+    Expand,
+    Dock,
+    Float,
+}
+
+/// A 24-pt button with a painted glyph, labelled for screen readers.
+fn glyph_button(ui: &mut Ui, p: &theme::Palette, g: Glyph, label: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(3.0 * UNIT), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(tokens::RADIUS / 2), p.border);
+    }
+    let r = egui::Rect::from_center_size(rect.center(), Vec2::splat(UNIT));
+    let stroke = Stroke::new(1.5, if response.hovered() { p.text } else { p.text2 });
+    let painter = ui.painter();
+    match g {
+        Glyph::Collapse => {
+            painter.line_segment([r.left_center(), r.right_center()], stroke);
+        }
+        Glyph::Expand => {
+            painter.line_segment([r.left_center(), r.right_center()], stroke);
+            painter.line_segment([r.center_top(), r.center_bottom()], stroke);
+        }
+        Glyph::Dock => {
+            painter.rect_stroke(r, CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
+            painter.line_segment(
+                [
+                    r.right_top() - Vec2::new(3.0, 0.0),
+                    r.right_bottom() - Vec2::new(3.0, 0.0),
+                ],
+                stroke,
+            );
+        }
+        Glyph::Float => {
+            painter.rect_stroke(
+                r.shrink(1.0),
+                CornerRadius::same(1),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    response
+}
+
 impl eframe::App for ImaiApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.sync_fullscreen(&ctx);
+        self.poll_work(&ctx);
         self.handle_shortcuts(&ctx);
         self.menu_bar(ui);
         if self.show_toolbar {
@@ -820,12 +2169,16 @@ impl eframe::App for ImaiApp {
         if self.show_status_bar {
             self.status_bar(ui);
         }
-        self.empty_state(ui);
-        if self.show_shortcuts {
-            self.shortcuts_panel(&ctx);
+        if self.viewer.is_some() {
+            self.filmstrip(ui);
         }
-        if self.show_preferences {
-            self.preferences_window(&ctx);
+        self.panels(ui, &ctx);
+        self.central(ui, &ctx);
+        if self.show_cheatsheet {
+            self.cheatsheet(&ctx);
+        }
+        if self.show_settings {
+            self.settings_window(&ctx);
         }
         if self.show_about {
             self.about_window(&ctx);
@@ -833,5 +2186,33 @@ impl eframe::App for ImaiApp {
         if self.show_licences {
             self.licences_window(&ctx);
         }
+        if self.show_skipped {
+            self.skipped_window(&ctx);
+        }
+        if self.summary.is_some() {
+            self.summary_window(&ctx);
+        }
+        if self.picker.is_some() {
+            self.picker_window(&ctx);
+        }
+        self.save_session(false);
+        self.save_settings(&ctx);
+    }
+
+    fn on_exit(&mut self) {
+        self.finish();
+    }
+}
+
+impl ImaiApp {
+    /// Saves the session record and settings and waits for the writes (on exit, and tests).
+    pub fn finish(&mut self) {
+        self.save_session(true);
+        if self.settings != self.settings_saved {
+            self.store
+                .save(None, crate::settings::FILE, self.settings.to_json());
+            self.settings_saved = self.settings.clone();
+        }
+        self.store.flush();
     }
 }
