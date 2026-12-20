@@ -1,0 +1,219 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Imai's own files: settings and session records. The one helper outside `GuardedWriter`
+//! allowed to write (CLAUDE.md rule 2), reviewed and listed in SECURITY.md.
+//!
+//! - Writes only inside Imai's settings folder and its `sessions` subfolder, to file names it
+//!   builds itself (plain ASCII, no separators).
+//! - Each write goes to a temporary name in the same folder, is flushed with `fsync`, then
+//!   renamed over the previous version of the same file. Replacing is allowed here, and only
+//!   here, because these are Imai's own files, never photos.
+//! - Writes run on a background thread ([`Store::save`] only queues), never the UI thread.
+//!
+//! Folders:
+//! - Windows: `%APPDATA%\Imai`
+//! - Linux: `$XDG_CONFIG_HOME/imai`, else `~/.config/imai`
+//! - macOS (set aside): `~/Library/Application Support/Imai`
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+
+/// Imai's settings folder, if one can be determined (absolute paths only, as for logs).
+pub fn settings_dir() -> Option<PathBuf> {
+    let abs = |v: Option<OsString>| v.map(PathBuf::from).filter(|p| p.is_absolute());
+    #[cfg(windows)]
+    {
+        abs(std::env::var_os("APPDATA")).map(|p| p.join("Imai"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        abs(std::env::var_os("HOME")).map(|p| p.join("Library/Application Support/Imai"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        abs(std::env::var_os("XDG_CONFIG_HOME"))
+            .map(|p| p.join("imai"))
+            .or_else(|| abs(std::env::var_os("HOME")).map(|p| p.join(".config/imai")))
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = abs;
+        None
+    }
+}
+
+/// True if `name` is a file name this helper may write: ASCII letters, digits, `-`, `_` and one
+/// `.json` extension.
+fn allowed_name(name: &str) -> bool {
+    name.strip_suffix(".json").is_some_and(|stem| {
+        !stem.is_empty()
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })
+}
+
+enum Msg {
+    Write {
+        sub: Option<&'static str>,
+        name: String,
+        bytes: Vec<u8>,
+    },
+    Flush(mpsc::Sender<()>),
+}
+
+/// Reads and writes Imai's own JSON files in one folder.
+pub struct Store {
+    dir: Option<PathBuf>,
+    tx: Option<mpsc::Sender<Msg>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Store {
+    /// A store in `dir` (`None`: nothing is read or written, as in tests that do not ask).
+    pub fn new(dir: Option<PathBuf>) -> Self {
+        let Some(root) = dir.clone() else {
+            return Self {
+                dir: None,
+                tx: None,
+                thread: None,
+            };
+        };
+        let (tx, rx) = mpsc::channel::<Msg>();
+        let thread = std::thread::Builder::new()
+            .name("imai-store".into())
+            .spawn(move || {
+                for msg in rx {
+                    match msg {
+                        Msg::Write { sub, name, bytes } => {
+                            let dir = sub.map_or_else(|| root.clone(), |s| root.join(s));
+                            if let Err(e) = write_atomic(&dir, &name, &bytes) {
+                                tracing::error!(
+                                    op = "save_settings",
+                                    file = %name,
+                                    error = %e,
+                                    "settings could not be saved"
+                                );
+                            }
+                        }
+                        Msg::Flush(done) => {
+                            let _ = done.send(());
+                        }
+                    }
+                }
+            })
+            .map_err(
+                |e| tracing::error!(op = "start_store", error = %e, "settings writer not started"),
+            )
+            .ok();
+        Self {
+            dir,
+            tx: thread.as_ref().map(|_| tx),
+            thread,
+        }
+    }
+
+    /// Reads `name` (in `sub`, if given). Small files only; called before the window opens or
+    /// when a folder is opened on a worker.
+    pub fn load(&self, sub: Option<&str>, name: &str) -> Option<Vec<u8>> {
+        let dir = self.dir.as_ref()?;
+        if !allowed_name(name) {
+            return None;
+        }
+        let path = sub.map_or_else(|| dir.join(name), |s| dir.join(s).join(name));
+        std::fs::read(path).ok()
+    }
+
+    /// Queues `bytes` to be written to `name` (in `sub`, if given) on the store's thread.
+    pub fn save(&self, sub: Option<&'static str>, name: &str, bytes: Vec<u8>) {
+        if !allowed_name(name) || sub.is_some_and(|s| !allowed_name(&format!("{s}.json"))) {
+            tracing::error!(op = "save_settings", file = %name, "refused: not an Imai file name");
+            return;
+        }
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Msg::Write {
+                sub,
+                name: name.to_owned(),
+                bytes,
+            });
+        }
+    }
+
+    /// Waits until queued writes are done (on exit, and in tests).
+    pub fn flush(&self) {
+        if let Some(tx) = &self.tx {
+            let (done, wait) = mpsc::channel();
+            if tx.send(Msg::Flush(done)).is_ok() {
+                let _ = wait.recv();
+            }
+        }
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        self.tx = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Writes `bytes` to `dir/name` through a flushed temporary file and a rename.
+fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, dir.join(name))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_only_imai_names_and_round_trips() {
+        assert!(allowed_name("settings.json"));
+        assert!(allowed_name("session-0a1b.json"));
+        for bad in [
+            "../x.json",
+            "a/b.json",
+            ".json",
+            "x.txt",
+            "x.json.json",
+            "é.json",
+        ] {
+            assert!(!allowed_name(bad), "{bad}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::new(Some(dir.path().to_path_buf()));
+        s.save(None, "settings.json", b"{\"a\":1}".to_vec());
+        s.save(Some("sessions"), "s1.json", b"{}".to_vec());
+        s.save(None, "../escape.json", b"x".to_vec());
+        s.flush();
+        assert_eq!(s.load(None, "settings.json").unwrap(), b"{\"a\":1}");
+        assert_eq!(s.load(Some("sessions"), "s1.json").unwrap(), b"{}");
+        assert!(!dir.path().parent().unwrap().join("escape.json").exists());
+        // Replacing keeps one file and no temporary names.
+        s.save(None, "settings.json", b"{\"a\":2}".to_vec());
+        s.flush();
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(names.iter().all(|n| !n.contains(".tmp-")), "{names:?}");
+        assert_eq!(s.load(None, "settings.json").unwrap(), b"{\"a\":2}");
+    }
+}

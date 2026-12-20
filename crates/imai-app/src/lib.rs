@@ -6,10 +6,18 @@
 #![forbid(unsafe_code)]
 
 pub mod app;
+pub mod decoder;
+pub mod library;
 pub mod licences;
 pub mod logging;
 pub mod motion;
+pub mod picker;
+pub mod pipeline;
+pub mod session;
+pub mod settings;
+pub mod storage;
 pub mod theme;
+pub mod viewer;
 
 pub use app::{AppOptions, ImaiApp};
 

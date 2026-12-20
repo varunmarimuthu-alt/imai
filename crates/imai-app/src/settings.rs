@@ -1,0 +1,162 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The settings Imai keeps between sessions, saved as `settings.json` through [`crate::storage`].
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::library::StandaloneJpegs;
+
+/// Light, dark or follow the system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ThemeSetting {
+    /// Follow the operating system.
+    #[default]
+    System,
+    /// Always dark.
+    Dark,
+    /// Always light.
+    Light,
+}
+
+impl ThemeSetting {
+    /// As egui's preference.
+    pub fn pref(self) -> egui::ThemePreference {
+        match self {
+            Self::System => egui::ThemePreference::System,
+            Self::Dark => egui::ThemePreference::Dark,
+            Self::Light => egui::ThemePreference::Light,
+        }
+    }
+}
+
+/// Where a floating panel is and how it looks.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PanelState {
+    /// Shown.
+    pub open: bool,
+    /// Folded to its header.
+    pub collapsed: bool,
+    /// Docked to the right edge instead of floating.
+    pub docked: bool,
+    /// Top-left corner when floating, in points; `None` until moved.
+    pub pos: Option<[f32; 2]>,
+}
+
+/// Every panel's default: open, floating, at its default place.
+impl Default for PanelState {
+    fn default() -> Self {
+        Self {
+            open: true,
+            collapsed: false,
+            docked: false,
+            pos: None,
+        }
+    }
+}
+
+/// The saved settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Theme.
+    pub theme: ThemeSetting,
+    /// Total image cache in megabytes; `0` means automatic (a quarter of free memory).
+    pub cache_mb: u32,
+    /// Photos decoded ahead of the current one (the previous one is always kept).
+    pub read_ahead: u8,
+    /// Which standalone JPEGs show in the filmstrip.
+    pub standalone_jpegs: StandaloneJpegs,
+    /// Include subfolders when opening a folder.
+    pub recursive: bool,
+    /// Move to the next photo after a decision.
+    pub auto_advance: bool,
+    /// Panels by name ("info", "histogram", "close-up"), positions included.
+    pub panels: BTreeMap<String, PanelState>,
+    /// The panels' defaults, restored by Settings → Reset panels.
+    pub panel_defaults_docked: bool,
+    /// The last folder saved to, offered first next time.
+    pub last_output: Option<String>,
+    /// The last folder opened.
+    pub last_input: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeSetting::System,
+            cache_mb: 0,
+            read_ahead: 3,
+            standalone_jpegs: StandaloneJpegs::All,
+            recursive: false,
+            auto_advance: true,
+            panels: BTreeMap::new(),
+            panel_defaults_docked: false,
+            last_output: None,
+            last_input: None,
+        }
+    }
+}
+
+/// The settings file's name.
+pub const FILE: &str = "settings.json";
+
+impl Settings {
+    /// Parses saved settings; anything missing or unreadable falls back to the defaults.
+    pub fn from_json(bytes: &[u8]) -> Self {
+        serde_json::from_slice(bytes).unwrap_or_else(|e| {
+            tracing::warn!(op = "load_settings", error = %e, "settings unreadable; using defaults");
+            Self::default()
+        })
+    }
+
+    /// As JSON.
+    pub fn to_json(&self) -> Vec<u8> {
+        serde_json::to_vec_pretty(self).unwrap_or_default()
+    }
+
+    /// A panel's state (default if never saved).
+    pub fn panel(&self, name: &str) -> PanelState {
+        self.panels.get(name).copied().unwrap_or(PanelState {
+            docked: self.panel_defaults_docked,
+            ..PanelState::default()
+        })
+    }
+
+    /// The cache size in bytes, given the memory available now.
+    pub fn cache_bytes(&self, available: u64) -> usize {
+        if self.cache_mb == 0 {
+            crate::pipeline::default_cache_bytes(available)
+        } else {
+            usize::try_from(self.cache_mb)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(1 << 20)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_and_defaults_for_missing_fields() {
+        let mut s = Settings::default();
+        s.panels.insert(
+            "info".into(),
+            PanelState {
+                pos: Some([12.0, 34.0]),
+                ..PanelState::default()
+            },
+        );
+        s.read_ahead = 5;
+        let back = Settings::from_json(&s.to_json());
+        assert_eq!(back, s);
+        let partial = Settings::from_json(br#"{"read_ahead": 2}"#);
+        assert_eq!(partial.read_ahead, 2);
+        assert!(partial.auto_advance);
+        assert_eq!(Settings::from_json(b"not json"), Settings::default());
+    }
+}

@@ -18,6 +18,7 @@ fn harness(theme: egui::Theme) -> Harness<'static, ImaiApp> {
                 &cc.egui_ctx,
                 AppOptions {
                     reduced_motion: true,
+                    ..AppOptions::default()
                 },
             )
         })
@@ -29,7 +30,7 @@ fn empty_state_shows_in_both_themes() {
         let mut h = harness(theme);
         h.run();
         h.get_by_label(EMPTY_TITLE);
-        h.get_by_label("Show or hide this panel");
+        h.get_by_label("Press ? for keyboard shortcuts.");
         assert_eq!(h.ctx.theme(), theme);
     }
 }
@@ -40,17 +41,37 @@ fn open_shortcut_is_handled_without_blocking() {
     h.run();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
     h.run();
-    h.get_by_label("Opening folders is coming in the next update.");
+    // Imai's folder chooser opens; listing happens on a worker.
+    h.get_by_role_and_label(Role::Button, "Open");
+    h.get_by_label("Include subfolders");
 }
 
 #[test]
-fn f1_toggles_the_shortcuts_panel() {
+fn f1_and_question_mark_toggle_the_shortcuts_sheet() {
     let mut h = harness(egui::Theme::Dark);
     h.run();
-    assert!(h.query_by_label("Pick").is_some());
+    assert!(
+        h.query_by_label("Peek at 100 % at the focus point")
+            .is_none()
+    );
     h.key_press(egui::Key::F1);
     h.run();
-    assert!(h.query_by_label("Pick").is_none());
+    assert!(
+        h.query_by_label("Peek at 100 % at the focus point")
+            .is_some()
+    );
+    h.key_press(egui::Key::F1);
+    h.run();
+    assert!(
+        h.query_by_label("Peek at 100 % at the focus point")
+            .is_none()
+    );
+    h.key_press(egui::Key::Questionmark);
+    h.run();
+    assert!(
+        h.query_by_label("Peek at 100 % at the focus point")
+            .is_some()
+    );
 }
 
 #[test]
@@ -60,16 +81,24 @@ fn open_button_is_reachable_by_role() {
     let by = egui_kittest::kittest::by()
         .role(Role::Button)
         .label_contains("Open folder");
-    assert!(h.query(by).is_some(), "an 'Open folder' button exists");
+    assert!(
+        h.query_all(by).count() >= 1,
+        "an 'Open folder' button exists"
+    );
 }
 
 #[test]
-fn close_button_hides_the_shortcuts_panel() {
+fn close_button_hides_the_shortcuts_sheet() {
     let mut h = harness(egui::Theme::Light);
+    h.run();
+    h.key_press(egui::Key::F1);
     h.run();
     h.get_by_role_and_label(Role::Button, "Close").click();
     h.run();
-    assert!(h.query_by_label("Pick").is_none());
+    assert!(
+        h.query_by_label("Peek at 100 % at the focus point")
+            .is_none()
+    );
 }
 
 #[test]
@@ -79,12 +108,17 @@ fn toolbar_icon_buttons_have_accessible_names() {
     let mut h = harness(egui::Theme::Dark);
     h.run();
     for name in [
+        "Open folder (Ctrl+O)",
         "Import card (Ctrl+I)",
-        "Compare (C)",
-        "Survey (V)",
-        "Identify species",
-        "Preferences (Ctrl+,)",
-        "Shortcuts (F1)",
+        "Pick (P)",
+        "Reject (X)",
+        "Clear decision (U)",
+        "Undo (Ctrl+Z)",
+        "Zoom to 100 % (Z)",
+        "Info (I)",
+        "Histogram (H)",
+        "Close-up (C)",
+        "Settings (Ctrl+,)",
     ] {
         let by = egui_kittest::kittest::by().role(Role::Button).label(name);
         assert!(h.query(by).is_some(), "no button named {name:?}");
@@ -103,7 +137,8 @@ fn menu_bar_has_file_options_preferences_about() {
             .role(Role::Button)
             .label_contains("Open folder")
     };
-    assert_eq!(h.query_all(open_buttons()).count(), 1, "empty state only");
+    // The empty state's button and the toolbar's "Open folder (Ctrl+O)".
+    assert_eq!(h.query_all(open_buttons()).count(), 2);
     h.get_by_role_and_label(Role::Button, "File").click();
     h.run();
     // The menu adds a second "Open folder" button; pick it by where it is (the menu drops
@@ -111,15 +146,18 @@ fn menu_bar_has_file_options_preferences_about() {
     // pass by clicking the empty-state button instead.
     let entry = h
         .query_all(open_buttons())
-        .find(|n| n.rect().top() < 10.0 * imai_app::theme::UNIT)
+        .find(|n| {
+            n.rect().top() < 10.0 * imai_app::theme::UNIT
+                && n.rect().top() > 4.0 * imai_app::theme::UNIT
+                && n.rect().width() > 8.0 * imai_app::theme::UNIT
+        })
         .expect("an Open folder entry in the File menu");
     entry.click();
     h.run();
-    h.get_by_label("Opening folders is coming in the next update.");
-    assert_eq!(
-        h.query_all(open_buttons()).count(),
-        1,
-        "the menu closes after a click"
+    h.get_by_label("Include subfolders");
+    assert!(
+        h.query_by_label_contains("Import card…").is_some(),
+        "the empty state's own button is still there"
     );
 }
 
@@ -199,6 +237,8 @@ fn options_menu_hides_the_status_bar() {
 fn shortcuts_are_spelled_out() {
     let mut h = harness(egui::Theme::Dark);
     h.run();
+    h.key_press(egui::Key::F1);
+    h.run();
     h.get_by_label("Ctrl+,");
     assert!(h.query_by_label("Ctrl+Comma").is_none());
 }
@@ -253,10 +293,12 @@ fn shortcuts_read_cmd_on_macos_everywhere() {
     h.ctx.set_os(egui::os::OperatingSystem::Mac);
     h.run();
     // Toolbar names, the Shortcuts panel and the empty state all follow the platform.
-    for name in ["Import card (Cmd+I)", "Preferences (Cmd+,)"] {
+    for name in ["Import card (Cmd+I)", "Settings (Cmd+,)"] {
         let by = egui_kittest::kittest::by().role(Role::Button).label(name);
         assert!(h.query(by).is_some(), "no button named {name:?}");
     }
+    h.key_press(egui::Key::F1);
+    h.run();
     h.get_by_label("Cmd+,");
     assert!(h.query_by_label_contains("Ctrl").is_none());
 }

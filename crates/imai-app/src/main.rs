@@ -14,9 +14,21 @@ fn main() -> anyhow::Result<()> {
     let _log_guards = imai_app::logging::init();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Imai starting");
 
-    // Decided before the window exists, so the OS query never runs on the UI thread.
+    // Decided before the window exists, so these OS queries never run on the UI thread.
+    let available_memory = sysinfo::System::new().map_or(0, |mut s| {
+        s.refresh_memory();
+        s.available_memory()
+    });
     let options = AppOptions {
         reduced_motion: imai_app::motion::prefers_reduced_motion(),
+        settings_dir: imai_app::storage::settings_dir(),
+        available_memory,
+        // `imai <folder>` opens it at once.
+        open: std::env::args_os()
+            .nth(1)
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute() || p.exists())
+            .map(|p| std::path::absolute(&p).unwrap_or(p)),
     };
 
     let mut viewport = egui::ViewportBuilder::default()
@@ -36,7 +48,7 @@ fn main() -> anyhow::Result<()> {
     eframe::run_native(
         "Imai",
         native,
-        Box::new(move |cc| Ok(Box::new(ImaiApp::new(&cc.egui_ctx, options)))),
+        Box::new(move |cc| Ok(Box::new(ImaiApp::new(&cc.egui_ctx, options.clone())))),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
     .context("the Imai window could not start")?;

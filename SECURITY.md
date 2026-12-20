@@ -17,11 +17,16 @@ than a public issue. Include the Imai version, your operating system and the ste
 
 ## What Imai writes, and where
 
-Nothing is ever written into the folder or card you are culling.
+Nothing is ever written into the folder or card you are culling. The viewer reads the folder
+(listing, metadata, embedded previews and, for the RAW histogram, the raw data through
+`rawler`) on worker threads; files on a removable card are copied into memory first. It asks the
+system for free memory (to size the image cache) and the list of drives (for the folder
+chooser) through `sysinfo`, which reads system information only.
 
 | What | Where | Code |
 | --- | --- | --- |
 | Verified keeper copies, sidecars (from a later part) and `imai-checksums.csv` (path, size, xxHash3-128, how it was verified, UTC time; appended, never rewritten) | the output folder you choose | `imai_cull::GuardedWriter` |
+| Settings (`settings.json`: theme, cache size, panel positions, last folders) and session records (`sessions/session-<hash>.json`: each photo's decision by its relative path and size, and the receipts of saved keepers) | `%APPDATA%\Imai` (Windows), `$XDG_CONFIG_HOME/imai` or `~/.config/imai` (Linux) | `imai_app::storage`: Imai-built ASCII names only, temporary file + `fsync` + rename, on its own thread |
 | Logs: `imai.*.log` (rolling daily, last 14 kept) and the error log `errors.*.jsonl` (warnings and errors as JSON lines, last 90 kept; file names only, never full paths or GPS; see docs/LOGGING.md) | `%LOCALAPPDATA%\Imai\logs` (Windows), `~/Library/Logs/Imai` (macOS), `$XDG_STATE_HOME/imai/logs` or `~/.local/state/imai/logs` (Linux and other Unix) | `imai_app::logging` |
 
 Developer tools that are not shipped also write, only to paths given on their command line:

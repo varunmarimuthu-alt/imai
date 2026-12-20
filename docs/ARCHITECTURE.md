@@ -48,9 +48,25 @@ targets live in `crates/imai-raw/fuzz`.
 ## Threads
 
 - **UI thread** (eframe's): handles input, reads state and paints. It never does disk, decode,
-  analysis or network work.
-- **Workers** (from Part 2): decoding, analysis and copying run on background threads and send
-  results back over channels; the UI asks for a repaint when a result arrives.
+  analysis or network work. The only file reads before the window opens are the settings file
+  and the OS queries in `main.rs` (reduced motion, free memory).
+- **Folder listing** (`imai-open`): lists the opened folder and asks whether it is on a card.
+- **Metadata** (`imai-meta-N`, up to 4): read every photo's metadata once; the filmstrip is then
+  sorted by capture time.
+- **Decoding** (`imai-decode-N`, cores − 1, 2–6): the image pipeline (`imai_app::pipeline`).
+  Each frame the UI states what it wants, most urgent first: the current photo's screen
+  preview, its thumbnail, read-ahead (next 3, previous 1), the full preview when zoomed or for
+  the Close-up, then the visible thumbnails. Workers take the most urgent job; anything no
+  longer wanted is dropped or cancelled. Results wait in least-recently-used caches per level
+  (thumb 15 %, screen 55 %, full 30 % of the cache size) until the UI uploads them, a few per
+  frame, current photo first.
+- **RAW histogram** (`imai-raw-histogram`): one at a time, for the photo shown for 300 ms.
+- **Card watcher** (`imai-watch-card`): for a card, checks once a second that its folder is
+  still there.
+- **Saving** (`imai-save`): `imai_cull::save_keepers`, which itself verifies keeper *k* on a
+  second thread while keeper *k + 1* is written.
+- **Folder chooser** (`imai-list`, `imai-places`): folder listings and the list of drives.
+- **Settings and session writer** (`imai-store`): `imai_app::storage`.
 - **Log writer**: `tracing_appender::non_blocking` writes log lines on its own thread.
 
 ## Data flow (target)

@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Renders the window headless with wgpu and saves PNGs of both themes.
+//! Renders the window headless with wgpu and saves PNGs of both themes: the empty window, the
+//! menus and windows, and the viewer on a generated folder (loupe, filmstrip, panels, zoom,
+//! shortcuts sheet, folder chooser, a 1,000-photo filmstrip, docked panels, save summary).
 //!
 //! Needs a GPU or a software renderer (Mesa lavapipe on Linux, WARP on Windows), so it is
 //! ignored by default. CI's screenshot job runs it:
@@ -12,11 +14,29 @@
 //!
 //! PNGs go to `$IMAI_SCREENSHOT_DIR`, or `target/screenshots`.
 
-use std::path::PathBuf;
+// Test helpers: unwrap and expect panic the test, println! names the saved files, and the
+// drawing casts small pixel numbers.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::print_stdout,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::many_single_char_names,
+    clippy::too_many_lines
+)]
+
+mod common;
+
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
+use imai_app::session::Decision;
 use imai_app::{AppOptions, ImaiApp};
 
 fn out_dir() -> PathBuf {
@@ -26,72 +46,223 @@ fn out_dir() -> PathBuf {
     )
 }
 
+fn build(
+    theme: egui::Theme,
+    open: Option<&Path>,
+    settings: Option<&Path>,
+) -> Harness<'static, ImaiApp> {
+    let options = AppOptions {
+        reduced_motion: true,
+        settings_dir: settings.map(Path::to_path_buf),
+        available_memory: 2 << 30,
+        open: open.map(Path::to_path_buf),
+    };
+    Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_pixels_per_point(1.0)
+        .with_theme(theme)
+        .wgpu()
+        .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()))
+}
+
+fn save(h: &mut Harness<'_, ImaiApp>, file: &str) {
+    for _ in 0..3 {
+        h.step();
+    }
+    let image = h.render().expect("render with wgpu");
+    let path = out_dir().join(file);
+    image.save(&path).unwrap();
+    println!("saved {}", path.display());
+}
+
+/// A photo-like JPEG: a soft sky, a branch and a bird where the fixture's focus point is
+/// (75 %, 25 %), carrying the Nikon Z 8 EXIF of `fixtures::nikon_jpeg`.
+fn bird_jpeg(hue: f32, pre: bool) -> Vec<u8> {
+    let (w, h) = (1200u32, 800u32);
+    let mut img = image::RgbImage::new(w, h);
+    let (bx, by) = (0.75 * w as f32, 0.25 * h as f32);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let (fx, fy) = (x as f32 / w as f32, y as f32 / h as f32);
+        let sky = [
+            (110.0 + 60.0 * fy + 40.0 * hue) as u8,
+            (150.0 + 40.0 * fy) as u8,
+            (190.0 - 30.0 * fy - 50.0 * hue) as u8,
+        ];
+        let mut c = sky;
+        // A branch.
+        let branch_y = 0.30 * h as f32 + (fx - 0.5) * 60.0;
+        if (y as f32 - branch_y).abs() < 9.0 && fx > 0.35 {
+            c = [70, 52, 38];
+        }
+        // The bird: body and head.
+        let dx = (x as f32 - bx) / 70.0;
+        let dy = (y as f32 - by) / 42.0;
+        let hx = (x as f32 - bx - 55.0) / 26.0;
+        let hy = (y as f32 - by + 30.0) / 24.0;
+        if dx * dx + dy * dy < 1.0 || hx * hx + hy * hy < 1.0 {
+            c = [(60.0 + 120.0 * hue) as u8, 90, (150.0 - 80.0 * hue) as u8];
+        }
+        if ((x as f32 - bx - 62.0).powi(2) + (y as f32 - by + 34.0).powi(2)) < 16.0 {
+            c = [20, 20, 20];
+        }
+        *p = image::Rgb(c);
+    }
+    let mut body = Vec::new();
+    let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(Cursor::new(&mut body), 88);
+    img.write_with_encoder(enc).unwrap();
+    // Splice the Nikon EXIF segment (right after SOI) in front of the new image.
+    let donor = imai_raw::fixtures::nikon_jpeg(pre);
+    let seg_len = usize::from(u16::from_be_bytes([donor[4], donor[5]])) + 2;
+    let mut out = donor[..2 + seg_len].to_vec();
+    out.extend_from_slice(&body[2..]);
+    out
+}
+
+/// A folder of bird photos (standalone JPEGs, every fourth a pre-capture frame), with a few
+/// decided, plus a video so the skipped list is not empty.
+fn bird_folder(n: usize) -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Kingfisher 2026-12-20");
+    std::fs::create_dir_all(&root).unwrap();
+    for i in 0..n {
+        let hue = (i % 9) as f32 / 8.0;
+        std::fs::write(
+            root.join(format!("DSC_{:04}.JPG", 8100 + i)),
+            bird_jpeg(hue, i % 4 == 0),
+        )
+        .unwrap();
+    }
+    (tmp, root)
+}
+
+fn wait(h: &mut Harness<'_, ImaiApp>) {
+    let t = Instant::now();
+    loop {
+        h.step();
+        let ready = h
+            .state_mut()
+            .viewer
+            .as_mut()
+            .is_some_and(|v| v.ready && v.busy() == 0 && v.current_screen_ready());
+        if ready {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_mins(1), "viewer not ready");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for _ in 0..4 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 #[ignore = "needs a GPU or software renderer; run by the CI screenshot job"]
 fn screenshots_of_both_themes() {
-    let dir = out_dir();
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(out_dir()).unwrap();
+    let (_birds, birds) = bird_folder(24);
+    let big = common::make_folder(1000);
     for (theme, name) in [
         (egui::Theme::Dark, "imai-dark"),
         (egui::Theme::Light, "imai-light"),
     ] {
-        let mut h = Harness::builder()
-            .with_size([1280.0, 800.0])
-            .with_pixels_per_point(1.0)
-            .with_theme(theme)
-            .wgpu()
-            .build_eframe(|cc| {
-                ImaiApp::new(
-                    &cc.egui_ctx,
-                    AppOptions {
-                        reduced_motion: true,
-                    },
-                )
-            });
-        // A few frames so the SVG icons finish loading.
+        // Before: the empty window, menus and windows.
+        let mut h = build(theme, None, None);
         for _ in 0..4 {
             h.run();
         }
-        let save = |h: &mut Harness<'_, ImaiApp>, file: String| {
-            let image = h.render().expect("render with wgpu");
-            let path = dir.join(file);
-            image.save(&path).unwrap();
-            println!("saved {}", path.display());
-        };
-        save(&mut h, format!("{name}.png"));
-
-        // The File menu open.
+        save(&mut h, &format!("{name}.png"));
         h.get_by_role_and_label(Role::Button, "File").click();
-        for _ in 0..3 {
-            h.run();
-        }
-        save(&mut h, format!("{name}-file-menu.png"));
+        h.run();
+        save(&mut h, &format!("{name}-file-menu.png"));
         h.key_press(egui::Key::Escape);
         h.run();
-
-        // Preferences, then About.
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
-        for _ in 0..3 {
-            h.run();
-        }
-        save(&mut h, format!("{name}-preferences.png"));
+        h.run();
+        save(&mut h, &format!("{name}-settings.png"));
         h.key_press(egui::Key::Escape);
         h.run();
         h.get_by_role_and_label(Role::Button, "About").click();
         h.run();
         h.get_by_label("About Imai").click();
-        for _ in 0..3 {
-            h.run();
-        }
-        save(&mut h, format!("{name}-about.png"));
+        h.run();
+        save(&mut h, &format!("{name}-about.png"));
         h.key_press(egui::Key::Escape);
         h.run();
         h.get_by_role_and_label(Role::Button, "About").click();
         h.run();
         h.get_by_label("Licences and credits").click();
-        for _ in 0..3 {
-            h.run();
+        h.run();
+        save(&mut h, &format!("{name}-licences.png"));
+        h.key_press(egui::Key::Escape);
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
+        h.step();
+        std::thread::sleep(Duration::from_millis(200));
+        save(&mut h, &format!("{name}-folder-chooser.png"));
+        drop(h);
+
+        // After: the viewer.
+        let settings = tempfile::tempdir().unwrap();
+        let mut h = build(theme, Some(&birds), Some(settings.path()));
+        wait(&mut h);
+        h.key_press(egui::Key::Escape); // the skipped pop-up, if any
+        {
+            let v = h.state_mut().viewer.as_mut().unwrap();
+            for (i, d) in [
+                (0, Decision::Pick),
+                (1, Decision::Reject),
+                (2, Decision::Pick),
+                (4, Decision::Reject),
+            ] {
+                v.go(i);
+                v.decide(Some(d), false);
+            }
+            v.go(3);
         }
-        save(&mut h, format!("{name}-licences.png"));
+        wait(&mut h);
+        save(&mut h, &format!("{name}-viewer.png"));
+
+        h.key_press(egui::Key::Z);
+        wait(&mut h);
+        save(&mut h, &format!("{name}-zoom-100.png"));
+        h.key_press(egui::Key::Z);
+        h.step();
+
+        h.key_press(egui::Key::F1);
+        h.step();
+        save(&mut h, &format!("{name}-shortcuts.png"));
+        h.key_press(egui::Key::F1);
+        h.step();
+
+        // Panels docked to the right edge.
+        for panel in ["info", "histogram", "close-up"] {
+            let mut s = h.state().settings.panel(panel);
+            s.docked = true;
+            h.state_mut().settings.panels.insert(panel.to_owned(), s);
+        }
+        wait(&mut h);
+        save(&mut h, &format!("{name}-docked.png"));
+
+        // Saving the picks: the summary.
+        let out = tempfile::tempdir().unwrap();
+        let ctx = h.ctx.clone();
+        h.state_mut().start_save(&ctx, out.path().join("Keepers"));
+        let t = Instant::now();
+        while h.state().summary().is_none() {
+            h.step();
+            assert!(t.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        save(&mut h, &format!("{name}-save-summary.png"));
+        drop(h);
+
+        // A thousand photos, deep in the filmstrip.
+        let mut h = build(theme, Some(&big.root), None);
+        wait(&mut h);
+        h.key_press(egui::Key::Escape);
+        h.state_mut().viewer.as_mut().unwrap().go(640);
+        wait(&mut h);
+        save(&mut h, &format!("{name}-1000-photos.png"));
     }
 }
