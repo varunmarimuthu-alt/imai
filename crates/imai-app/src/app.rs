@@ -228,6 +228,15 @@ impl ImaiApp {
 
     /// Opens `dir` (listing on a worker; the viewer appears when it is done).
     pub fn open_path(&mut self, dir: PathBuf) {
+        // The save in progress belongs to the open folder: its receipts and summary are
+        // recorded against the viewer when it finishes, so the folder must stay open until
+        // then (another folder's photos with the same names would get its receipts).
+        if self.save.is_some() {
+            tracing::warn!(op = "open_folder", "refused: keepers are being saved");
+            "Wait for the save to finish before opening another folder."
+                .clone_into(&mut self.status);
+            return;
+        }
         tracing::info!(op = "open_folder", "opening a folder");
         self.save_session(true);
         self.viewer = None;

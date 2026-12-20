@@ -508,3 +508,31 @@ fn ctrl_plus_without_a_folder_does_not_scale_the_interface() {
     h.step();
     assert!((h.ctx.zoom_factor() - 1.0).abs() < f32::EPSILON);
 }
+
+#[test]
+fn another_folder_does_not_open_while_keepers_are_being_saved() {
+    // Regression: opening a folder mid-save replaced the viewer, and when the save finished
+    // its receipts and summary were recorded against the new folder's photos.
+    let _serial = serial();
+    let f = make_folder(10);
+    let other = make_folder(5);
+    let out = tempfile::tempdir().unwrap();
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.state_mut()
+        .viewer
+        .as_mut()
+        .unwrap()
+        .decide(Some(Decision::Pick), false);
+    let ctx = h.ctx.clone();
+    h.state_mut().start_save(&ctx, out.path().to_path_buf());
+    assert!(h.state().is_saving());
+    h.state_mut().open_path(other.root.clone());
+    assert!(!h.state().is_opening(), "refused while saving");
+    assert_eq!(h.state().viewer.as_ref().unwrap().lib.root, f.root);
+    pump(&mut h, |h| {
+        !h.state().is_saving() && h.state().summary().is_some()
+    });
+    h.state_mut().open_path(other.root.clone());
+    assert!(h.state().is_opening(), "opens once the save is done");
+}
