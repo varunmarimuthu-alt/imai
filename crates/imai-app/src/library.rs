@@ -274,7 +274,7 @@ pub fn read_metadata(path: &Path, mode: imai_raw::ReadMode) -> PhotoMeta {
             }
         }
         Err(e) => PhotoMeta {
-            error: Some(e.to_string()),
+            error: Some(crate::decoder::describe(&e)),
             ..PhotoMeta::default()
         },
     }

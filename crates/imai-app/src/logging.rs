@@ -134,7 +134,7 @@ pub fn init_in(dir: Option<PathBuf>) -> Vec<WorkerGuard> {
         ))
     });
 
-    if let Some((dir, (main, main_guard), (errors, errors_guard))) = files {
+    if let Some((_dir, (main, main_guard), (errors, errors_guard))) = files {
         let file_layer = tracing_subscriber::fmt::layer()
             .with_ansi(false)
             .with_writer(main)
@@ -144,7 +144,8 @@ pub fn init_in(dir: Option<PathBuf>) -> Vec<WorkerGuard> {
             .with(file_layer)
             .with(error_layer(errors))
             .try_init();
-        tracing::info!(dir = %dir.display(), "logging to folder");
+        // Not the folder itself: its path names the user (docs/LOGGING.md).
+        tracing::info!("logging to the app log folder");
         log_session_start();
         vec![main_guard, errors_guard]
     } else {
