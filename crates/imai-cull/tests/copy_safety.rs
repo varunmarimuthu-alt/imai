@@ -228,7 +228,8 @@ fn an_interrupted_save_stops_after_the_current_file_and_resumes() {
     let report = save_keepers(&s.w, &jobs, || false);
     hooks::clear();
     assert_eq!(report.copied.len(), 2);
-    assert_eq!(report.failed.as_ref().unwrap().0, jobs[2]);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].0, jobs[2]);
     assert_eq!(report.not_attempted, vec![jobs[3].clone()]);
     assert_eq!(report.not_copied().len(), 2);
     assert_nothing_published(&s.out, "Picks/DSC_2.NEF");

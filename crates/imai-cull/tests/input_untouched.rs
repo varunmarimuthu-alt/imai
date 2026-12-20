@@ -376,7 +376,7 @@ fn saving_resuming_and_the_checksum_list_leave_the_input_byte_identical() {
     // Resume: the two already there count as saved, the other three are copied.
     let second = save_keepers(&w, &jobs, || false);
     assert_eq!((second.already_saved.len(), second.copied.len()), (2, 3));
-    assert!(second.failed.is_none() && second.conflicts.is_empty());
+    assert!(second.failed.is_empty() && second.conflicts.is_empty());
     let list = fs::read_to_string(f.output.join("imai-checksums.csv")).unwrap();
     assert_eq!(list.lines().count(), 1 + 5, "{list}");
     assert!(list.starts_with("path,bytes,xxh3_128,verified,written_utc\n"));

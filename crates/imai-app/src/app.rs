@@ -596,7 +596,7 @@ impl ImaiApp {
                     .map(|rc| rc.final_path.display().to_string())
                     .collect();
                 let mut left = Vec::new();
-                if let Some((job, e)) = &r.failed {
+                for (job, e) in &r.failed {
                     summary
                         .not_copied
                         .push((job.dest.display().to_string(), e.to_string()));

@@ -42,8 +42,10 @@ pub struct SaveReport {
     /// A different file was under the keeper's name; left untouched. The user chooses: skip, or
     /// save under a numbered name.
     pub conflicts: Vec<Job>,
-    /// The job that stopped the save, and why.
-    pub failed: Option<(Job, CullError)>,
+    /// The keepers that failed, and why. The first stopped the save; more than one is possible
+    /// because the keeper being written and the one being verified can both fail (an output
+    /// drive pulled out, for example).
+    pub failed: Vec<(Job, CullError)>,
     /// Keepers not attempted because the save stopped.
     pub not_attempted: Vec<Job>,
     /// The checksum-list error, if writing it failed (the copies themselves are verified).
@@ -56,8 +58,8 @@ impl SaveReport {
         self.copied.len() + self.already_saved.len()
     }
 
-    /// Keepers that are **not** in the output folder: the failed one, the ones never tried, and
-    /// conflicts.
+    /// Keepers that are **not** in the output folder: the failed ones, the ones never tried,
+    /// and conflicts.
     pub fn not_copied(&self) -> Vec<&Job> {
         self.failed
             .iter()
@@ -101,7 +103,9 @@ pub fn save_keepers(
             // complete and verify on their own.
             for (i, copy) in pending {
                 let r = copy.finish();
-                if r.is_err() {
+                // A file that appeared under the name meanwhile is a conflict, like one found
+                // before copying: it does not stop the save.
+                if matches!(&r, Err(e) if !matches!(e, CullError::Exists(_))) {
                     failed_ref.store(true, Ordering::SeqCst);
                 }
                 let _ = verifier_tx.send((i, r));
@@ -134,13 +138,27 @@ pub fn save_keepers(
         drop(done_tx);
         results = done.iter().collect();
     });
-    results.sort_by_key(|(i, _)| *i);
+    let mut report = assemble(jobs, results);
+    if !report.copied.is_empty()
+        && let Err(e) = writer.append_checksums(&report.copied)
+    {
+        tracing::error!(op = "checksum_list", error = %e, "checksum list not written");
+        report.checksum_error = Some(e);
+    }
+    report
+}
 
+/// Builds the report from each attempted job's result, in job order. Every job ends up in
+/// exactly one list: copied, already saved, conflicts, failed, or not attempted.
+fn assemble(jobs: &[Job], mut results: Vec<(usize, Result<CopyReceipt, CullError>)>) -> SaveReport {
+    results.sort_by_key(|(i, _)| *i);
     let mut report = SaveReport::default();
     let mut handled = vec![false; jobs.len()];
     for (i, r) in results {
-        handled[i] = true;
-        let job = &jobs[i];
+        let (Some(job), Some(seen)) = (jobs.get(i), handled.get_mut(i)) else {
+            continue;
+        };
+        *seen = true;
         match r {
             Ok(r) if r.status == CopyStatus::AlreadySaved => report.already_saved.push(r),
             Ok(r) => report.copied.push(r),
@@ -152,9 +170,7 @@ pub fn save_keepers(
                     error = %e,
                     "keeper not saved; stopping the save"
                 );
-                if report.failed.is_none() {
-                    report.failed = Some((job.clone(), e));
-                }
+                report.failed.push((job.clone(), e));
             }
         }
     }
@@ -164,12 +180,6 @@ pub fn save_keepers(
         .filter(|(_, h)| !**h)
         .map(|(j, _)| j.clone())
         .collect();
-    if !report.copied.is_empty()
-        && let Err(e) = writer.append_checksums(&report.copied)
-    {
-        tracing::error!(op = "checksum_list", error = %e, "checksum list not written");
-        report.checksum_error = Some(e);
-    }
     report
 }
 
@@ -177,4 +187,60 @@ fn file_name(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::writer::Verified;
+    use std::io;
+
+    fn job(i: usize) -> Job {
+        Job {
+            src: PathBuf::from(format!("/card/DSC_{i}.NEF")),
+            dest: PathBuf::from(format!("Picks/DSC_{i}.NEF")),
+        }
+    }
+
+    fn io_fail(i: usize) -> CullError {
+        CullError::Io {
+            op: "write",
+            path: PathBuf::from(format!("/out/.imai-tmp-{i}")),
+            source: io::Error::other("drive removed"),
+        }
+    }
+
+    /// Regression: when the keeper being verified and the one being written both failed (an
+    /// output drive pulled out), only the first was reported; the second was in no list, so the
+    /// summary did not name it and *Resume saving* did not retry it.
+    #[test]
+    fn every_failure_is_reported_and_every_job_is_in_one_list() {
+        let jobs: Vec<Job> = (0..5).map(job).collect();
+        let receipt = CopyReceipt {
+            final_path: PathBuf::from("/out/Picks/DSC_0.NEF"),
+            bytes: 1,
+            xxh3_128: 7,
+            verified: Verified::FromDisk,
+            status: CopyStatus::Copied,
+        };
+        // Results arrive out of order from the two threads.
+        let results = vec![
+            (2, Err(io_fail(2))),
+            (0, Ok(receipt)),
+            (
+                1,
+                Err(CullError::VerifyMismatch {
+                    src: jobs[1].src.clone(),
+                    dest: jobs[1].dest.clone(),
+                }),
+            ),
+        ];
+        let r = assemble(&jobs, results);
+        assert_eq!(r.copied.len(), 1);
+        let failed: Vec<&Job> = r.failed.iter().map(|(j, _)| j).collect();
+        assert_eq!(failed, vec![&jobs[1], &jobs[2]], "in job order");
+        assert_eq!(r.not_attempted, vec![jobs[3].clone(), jobs[4].clone()]);
+        assert_eq!(r.not_copied().len(), 4);
+        assert_eq!(r.saved() + r.not_copied().len(), jobs.len());
+    }
 }
