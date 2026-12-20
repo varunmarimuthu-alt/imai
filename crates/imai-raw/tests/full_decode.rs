@@ -87,3 +87,20 @@ fn non_raw_files_skip_rawler() {
     assert!(imai_raw::has_raw_extension(std::path::Path::new("a.KDC")));
     assert!(!imai_raw::has_raw_extension(std::path::Path::new("a.mp4")));
 }
+
+/// HE* raw data cannot be decoded: the histogram comes from the embedded JPEG and says why.
+#[test]
+fn histogram_falls_back_to_the_embedded_jpeg_for_he_star() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("he.nef");
+    std::fs::write(&p, fixtures::nef(1, 14)).unwrap();
+    let h = RawFile::open(&p).unwrap().histogram().unwrap();
+    match &h.source {
+        imai_raw::HistogramSource::EmbeddedJpeg { reason } => {
+            assert!(reason.contains("High Efficiency*"), "{reason}");
+        }
+        imai_raw::HistogramSource::Raw => panic!("HE* must not be decoded"),
+    }
+    assert_eq!(h.red.len(), 256);
+    assert!(h.red.iter().sum::<u64>() > 0);
+}

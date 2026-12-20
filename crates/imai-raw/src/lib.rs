@@ -33,6 +33,7 @@ pub mod exif;
 pub mod fixtures;
 #[cfg(feature = "full-decode")]
 pub mod full;
+pub mod histogram;
 pub mod inspect;
 pub mod jpeg;
 pub mod makernote;
@@ -47,6 +48,7 @@ pub mod x3f;
 use std::path::{Path, PathBuf};
 
 pub use decode::RgbImage;
+pub use histogram::{Histogram, HistogramSource};
 pub use inspect::{Inspection, inspect};
 pub use mmap::MappedFile;
 pub use model::{
