@@ -408,3 +408,37 @@ fn saving_resuming_and_the_checksum_list_leave_the_input_byte_identical() {
 
     assert_eq!(snapshot(&f.input), before);
 }
+
+/// The checksum list is appended in place, so a link at its name would change the linked file:
+/// a symlink or a hard link to a card file is refused and the card stays byte-identical.
+#[cfg(unix)]
+#[test]
+fn the_checksum_list_never_appends_through_a_link() {
+    use imai_cull::{Job, save_keepers};
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    let card_file = f.input.join("DCIM/100NZ8__/DSC_0001.NEF");
+    let list = f.output.join("imai-checksums.csv");
+    let job = Job {
+        src: f.input.join("DCIM/100NZ8__/DSC_0000.NEF"),
+        dest: PathBuf::from("Picks/DSC_0000.NEF"),
+    };
+
+    std::os::unix::fs::symlink(&card_file, &list).unwrap();
+    let r = save_keepers(&w, std::slice::from_ref(&job), || false);
+    assert_eq!(r.copied.len(), 1);
+    assert!(
+        matches!(r.checksum_error, Some(CullError::Escapes(_))),
+        "{:?}",
+        r.checksum_error
+    );
+    assert_eq!(snapshot(&f.input), before);
+    fs::remove_file(&list).unwrap();
+
+    // Same file system in this test, so a hard link is possible.
+    fs::hard_link(&card_file, &list).unwrap();
+    let err = w.append_checksums(&r.copied).unwrap_err();
+    assert!(matches!(err, CullError::Escapes(_)), "{err}");
+    assert_eq!(snapshot(&f.input), before);
+}

@@ -259,3 +259,36 @@ fn a_copy_in_memory_is_marked_verified_from_cache() {
         .unwrap();
     assert_eq!(r.verified, Verified::CachedRead);
 }
+
+/// Regression: a checksum list whose last write was cut short (power lost, drive full) got the
+/// next save's first row glued onto its partial line. The new rows now start on a line of their
+/// own, and an empty list gets its header.
+#[test]
+fn the_checksum_list_starts_new_rows_on_a_new_line() {
+    let s = setup();
+    let list = s.out.join("imai-checksums.csv");
+    s.w.write_bytes(
+        Path::new("imai-checksums.csv"),
+        b"path,bytes,xxh3_128,verified,written_utc\nPicks/x.NEF,12",
+    )
+    .unwrap();
+    s.w.copy_file(&s.src, Path::new("Picks/a.NEF")).unwrap();
+    let r = s.w.copy_file(&s.src, Path::new("Picks/b.NEF")).unwrap();
+    s.w.append_checksums(std::slice::from_ref(&r)).unwrap();
+    let text = fs::read_to_string(&list).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert_eq!(lines[1], "Picks/x.NEF,12");
+    assert!(lines[2].starts_with("Picks/b.NEF,3145728,"), "{text}");
+
+    // An empty list (created, then the write was lost) gets the header.
+    fs::remove_file(&list).unwrap();
+    s.w.write_bytes(Path::new("imai-checksums.csv"), b"")
+        .unwrap();
+    s.w.append_checksums(std::slice::from_ref(&r)).unwrap();
+    let text = fs::read_to_string(&list).unwrap();
+    assert!(
+        text.starts_with("path,bytes,xxh3_128,verified,written_utc\nPicks/b.NEF,"),
+        "{text}"
+    );
+}

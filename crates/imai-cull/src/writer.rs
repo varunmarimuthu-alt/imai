@@ -397,11 +397,13 @@ impl GuardedWriter {
     /// `imai-checksums.csv` is not a plain file inside the output folder.
     pub fn append_checksums(&self, receipts: &[CopyReceipt]) -> Result<PathBuf, CullError> {
         let path = self.output.join(CHECKSUM_FILE);
-        match fs::symlink_metadata(&path) {
+        let before = match fs::symlink_metadata(&path) {
             Ok(m) if !m.file_type().is_file() => return Err(CullError::Escapes(path)),
-            Ok(_) | Err(_) => {}
-        }
-        let mut text = String::new();
+            Ok(m) => Some(m),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(io_err("inspect", &path)(e)),
+        };
+        let mut rows = String::new();
         let written = utc_now();
         for r in receipts {
             let rel = r
@@ -415,7 +417,7 @@ impl GuardedWriter {
                 .join("/");
             // Writing to a String cannot fail.
             let _ = writeln!(
-                text,
+                rows,
                 "{},{},{},{},{written}",
                 csv_field(&rel),
                 r.bytes,
@@ -423,16 +425,29 @@ impl GuardedWriter {
                 r.verified.as_str()
             );
         }
-        let new = fs::symlink_metadata(&path).is_err();
-        if new {
-            text.insert_str(0, "path,bytes,xxh3_128,verified,written_utc\n");
-        }
+        let new = before.is_none();
+        // `create_new` refuses a name that appeared meanwhile, symlinks included.
         let mut file = OpenOptions::new()
+            .read(true)
             .append(true)
-            .create(new)
             .create_new(new)
             .open(&path)
             .map_err(io_err("open", &path))?;
+        let opened = file.metadata().map_err(io_err("inspect", &path))?;
+        if !opened.file_type().is_file() || !same_plain_file(before.as_ref(), &opened) {
+            // Swapped for a link after the check, or a hard link that also has another name
+            // (perhaps in the input, or in a backup): appending would change that file too.
+            return Err(CullError::Escapes(path));
+        }
+        let mut text = String::new();
+        if opened.len() == 0 {
+            text.push_str("path,bytes,xxh3_128,verified,written_utc\n");
+        } else if !ends_with_newline(&mut file, opened.len()).map_err(io_err("read", &path))? {
+            // An earlier write was cut short (power lost, drive full): end that line so the
+            // new rows stay whole. The partial line itself is left as it is.
+            text.push('\n');
+        }
+        text.push_str(&rows);
         // One write, so a crash leaves at worst one incomplete last line.
         file.write_all(text.as_bytes())
             .and_then(|()| file.sync_all())
@@ -755,6 +770,30 @@ fn already_saved(src: &Path, target: &Path) -> Result<CopyReceipt, CullError> {
         verified,
         status: CopyStatus::AlreadySaved,
     })
+}
+
+/// True if the file's last byte is a line break.
+fn ends_with_newline(file: &mut File, len: u64) -> io::Result<bool> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    file.seek(SeekFrom::Start(len - 1))?;
+    let mut last = [0u8; 1];
+    file.read_exact(&mut last)?;
+    Ok(last[0] == b'\n')
+}
+
+/// The opened checksum list is the plain file that was checked (`before`, if it existed) and
+/// has no other name. Unix compares device and inode and counts links. On Windows a symbolic
+/// link at the name is refused by the check before opening, but stable Rust cannot count hard
+/// links there, so only the file type is checked.
+#[cfg(unix)]
+fn same_plain_file(before: Option<&fs::Metadata>, opened: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    opened.nlink() == 1 && before.is_none_or(|b| (b.dev(), b.ino()) == (opened.dev(), opened.ino()))
+}
+
+#[cfg(not(unix))]
+fn same_plain_file(_before: Option<&fs::Metadata>, _opened: &fs::Metadata) -> bool {
+    true
 }
 
 /// A CSV field, quoted when it holds a comma, quote or line break.
