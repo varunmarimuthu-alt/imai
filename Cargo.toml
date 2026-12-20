@@ -32,7 +32,7 @@ imai-raw = { path = "crates/imai-raw" }
 anyhow = "1.0.100"
 thiserror = "2.0.17"
 tracing = "0.1.41"
-tracing-subscriber = { version = "0.3.20", default-features = false, features = ["fmt", "env-filter", "ansi"] }
+tracing-subscriber = { version = "0.3.20", default-features = false, features = ["fmt", "env-filter", "ansi", "json"] }
 tracing-appender = "0.2.3"
 memmap2 = "0.9.8"
 serde = { version = "1.0.228", features = ["derive"] }

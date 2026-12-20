@@ -7,15 +7,23 @@
 //! - macOS: `~/Library/Logs/Imai`
 //! - Linux: `$XDG_STATE_HOME/imai/logs`, else `~/.local/state/imai/logs`
 //!
-//! Files roll daily and the last 14 are kept. Writing happens on a background thread
-//! (`tracing_appender::non_blocking`), never on the UI thread. `IMAI_LOG` sets the filter
-//! (default `info`).
+//! Two logs, both rolling daily, written on a background thread
+//! (`tracing_appender::non_blocking`), never on the UI thread:
+//!
+//! - `imai.YYYY-MM-DD.log`: everything at the `IMAI_LOG` level (default `info`), for reading.
+//!   The last 14 days are kept.
+//! - `errors.YYYY-MM-DD.jsonl`: warnings and errors only, one JSON object per line, plus a
+//!   start line per run with the version and system. Meant for improving Imai: each line says
+//!   what failed and on what (see docs/LOGGING.md for the fields). The last 90 days are kept.
+//!
+//! Neither log leaves the computer. File names appear, never full paths or GPS positions.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::Layer;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
@@ -60,42 +68,101 @@ fn absolute(var: Option<OsString>) -> Option<PathBuf> {
     var.map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
-/// Starts logging. Keep the returned guard alive until exit so buffered lines are flushed.
-/// If the log folder cannot be used, logs go to standard error only.
-pub fn init() -> Option<WorkerGuard> {
-    let filter = || EnvFilter::try_from_env("IMAI_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
-    let stderr = || tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
+/// Targets kept in the error log at `info` level: the start line of each run.
+pub const SESSION_TARGET: &str = "imai::session";
 
-    let file = log_dir().and_then(|dir| {
-        tracing_appender::rolling::Builder::new()
-            .rotation(tracing_appender::rolling::Rotation::DAILY)
-            .filename_prefix("imai")
-            .filename_suffix("log")
-            .max_log_files(14)
-            .build(&dir)
-            .ok()
-            .map(|appender| (dir, tracing_appender::non_blocking(appender)))
+/// The error log's filter: warnings and errors from Imai and its libraries, and the session
+/// start line.
+fn error_filter() -> EnvFilter {
+    EnvFilter::new(format!("warn,{SESSION_TARGET}=info"))
+}
+
+/// A JSON-lines layer for the error log, writing to `writer`.
+pub fn error_layer<S, W>(writer: W) -> impl Layer<S>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    W: for<'w> tracing_subscriber::fmt::MakeWriter<'w> + Send + Sync + 'static,
+{
+    tracing_subscriber::fmt::layer()
+        .json()
+        .flatten_event(true)
+        .with_current_span(false)
+        .with_span_list(false)
+        .with_thread_names(true)
+        .with_writer(writer)
+        .with_filter(error_filter())
+}
+
+fn rolling(
+    dir: &std::path::Path,
+    prefix: &str,
+    suffix: &str,
+    keep: usize,
+) -> Option<tracing_appender::rolling::RollingFileAppender> {
+    tracing_appender::rolling::Builder::new()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix(prefix)
+        .filename_suffix(suffix)
+        .max_log_files(keep)
+        .build(dir)
+        .ok()
+}
+
+/// Starts logging in the app log folder ([`log_dir`]). Keep the returned guards alive until
+/// exit so buffered lines are flushed. If the log folder cannot be used, logs go to standard
+/// error only.
+pub fn init() -> Vec<WorkerGuard> {
+    init_in(log_dir())
+}
+
+/// [`init`] with the folder given: `None` logs to standard error only.
+pub fn init_in(dir: Option<PathBuf>) -> Vec<WorkerGuard> {
+    let filter = || EnvFilter::try_from_env("IMAI_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    let stderr = || {
+        tracing_subscriber::fmt::layer()
+            .with_writer(std::io::stderr)
+            .with_filter(filter())
+    };
+
+    let files = dir.and_then(|dir| {
+        let main = rolling(&dir, "imai", "log", 14)?;
+        let errors = rolling(&dir, "errors", "jsonl", 90)?;
+        Some((
+            dir,
+            tracing_appender::non_blocking(main),
+            tracing_appender::non_blocking(errors),
+        ))
     });
 
-    if let Some((dir, (writer, guard))) = file {
+    if let Some((dir, (main, main_guard), (errors, errors_guard))) = files {
         let file_layer = tracing_subscriber::fmt::layer()
             .with_ansi(false)
-            .with_writer(writer);
+            .with_writer(main)
+            .with_filter(filter());
         let _ = tracing_subscriber::registry()
-            .with(filter())
             .with(stderr())
             .with(file_layer)
+            .with(error_layer(errors))
             .try_init();
         tracing::info!(dir = %dir.display(), "logging to folder");
-        Some(guard)
+        log_session_start();
+        vec![main_guard, errors_guard]
     } else {
-        let _ = tracing_subscriber::registry()
-            .with(filter())
-            .with(stderr())
-            .try_init();
+        let _ = tracing_subscriber::registry().with(stderr()).try_init();
         tracing::warn!("no usable log folder; logging to standard error only");
-        None
+        Vec::new()
     }
+}
+
+/// The first line of each run in the error log: what is running, where.
+pub fn log_session_start() {
+    tracing::info!(
+        target: SESSION_TARGET,
+        version = env!("CARGO_PKG_VERSION"),
+        os = std::env::consts::OS,
+        arch = std::env::consts::ARCH,
+        "Imai started"
+    );
 }
 
 #[cfg(test)]
@@ -138,5 +205,50 @@ mod tests {
             log_dir_unix(os("rel"), os("/h")),
             Some(PathBuf::from("/h/.local/state/imai/logs"))
         );
+    }
+
+    /// The error log keeps warnings, errors and the start line, as JSON with their fields,
+    /// and drops ordinary info lines.
+    #[test]
+    fn error_log_is_json_lines_with_fields() {
+        use std::sync::{Arc, Mutex};
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buf = Buf::default();
+        let out = buf.clone();
+        let subscriber = tracing_subscriber::registry().with(error_layer(move || buf.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            log_session_start();
+            tracing::info!("an ordinary line");
+            tracing::error!(
+                op = "decode_preview",
+                file = "DSC_8172.NEF",
+                format = "Nef",
+                camera = "NIKON Z 8",
+                error = "bad Huffman table",
+                "preview could not be decoded"
+            );
+        });
+        let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert_eq!(lines[0]["message"], "Imai started");
+        assert_eq!(lines[0]["os"], std::env::consts::OS);
+        assert_eq!(lines[1]["level"], "ERROR");
+        assert_eq!(lines[1]["op"], "decode_preview");
+        assert_eq!(lines[1]["camera"], "NIKON Z 8");
+        assert!(lines[1]["timestamp"].is_string());
     }
 }

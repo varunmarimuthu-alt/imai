@@ -43,6 +43,8 @@ winresource = "0.1.23"
 [dev-dependencies]
 egui_kittest.workspace = true
 image.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -22,7 +22,7 @@ Nothing is ever written into the folder or card you are culling.
 | What | Where | Code |
 | --- | --- | --- |
 | Copies and sidecars (from a later part) | the output folder you choose | `imai_cull::GuardedWriter` |
-| Logs (rolling daily, last 14 kept) | `%LOCALAPPDATA%\Imai\logs` (Windows), `~/Library/Logs/Imai` (macOS), `$XDG_STATE_HOME/imai/logs` or `~/.local/state/imai/logs` (Linux and other Unix) | `imai_app::logging` |
+| Logs: `imai.*.log` (rolling daily, last 14 kept) and the error log `errors.*.jsonl` (warnings and errors as JSON lines, last 90 kept; file names only, never full paths or GPS; see docs/LOGGING.md) | `%LOCALAPPDATA%\Imai\logs` (Windows), `~/Library/Logs/Imai` (macOS), `$XDG_STATE_HOME/imai/logs` or `~/.local/state/imai/logs` (Linux and other Unix) | `imai_app::logging` |
 
 Developer tools that are not shipped also write, only to paths given on their command line:
 `imai-raw`'s `gen_fixtures` example (synthetic test files into the folder named) and its
