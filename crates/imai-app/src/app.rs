@@ -1431,17 +1431,26 @@ impl ImaiApp {
                         }
                         if !auto {
                             ui.add(
-                                egui::Slider::new(&mut s.cache_mb, 256..=16_384)
-                                    .suffix(" MB")
-                                    .logarithmic(true),
+                                egui::Slider::new(
+                                    &mut s.cache_mb,
+                                    crate::settings::CACHE_MB.0..=crate::settings::CACHE_MB.1,
+                                )
+                                .suffix(" MB")
+                                .logarithmic(true),
                             )
                             .labelled_by(cache_label.id);
                         }
                     });
                     ui.end_row();
                     let ahead_label = ui.label("Read ahead");
-                    ui.add(egui::Slider::new(&mut s.read_ahead, 1..=8).suffix(" photos"))
-                        .labelled_by(ahead_label.id);
+                    ui.add(
+                        egui::Slider::new(
+                            &mut s.read_ahead,
+                            crate::settings::READ_AHEAD.0..=crate::settings::READ_AHEAD.1,
+                        )
+                        .suffix(" photos"),
+                    )
+                    .labelled_by(ahead_label.id);
                     ui.end_row();
                 });
             if used.is_some() || s.cache_mb == 0 {

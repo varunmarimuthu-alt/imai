@@ -103,13 +103,27 @@ impl Default for Settings {
 /// The settings file's name.
 pub const FILE: &str = "settings.json";
 
+/// Read-ahead choices in Settings (photos).
+pub const READ_AHEAD: (u8, u8) = (1, 8);
+
+/// Image cache choices in Settings when not automatic (MB).
+pub const CACHE_MB: (u32, u32) = (256, 16_384);
+
 impl Settings {
     /// Parses saved settings; anything missing or unreadable falls back to the defaults.
     pub fn from_json(bytes: &[u8]) -> Self {
-        serde_json::from_slice(bytes).unwrap_or_else(|e| {
+        let mut s: Self = serde_json::from_slice(bytes).unwrap_or_else(|e| {
             tracing::warn!(op = "load_settings", error = %e, "settings unreadable; using defaults");
             Self::default()
-        })
+        });
+        // Keep hand-edited or damaged values within what Settings offers: the photos the UI
+        // wants are never evicted from the cache, so a huge read-ahead would hold that many
+        // screen previews in memory whatever the cache size.
+        s.read_ahead = s.read_ahead.clamp(READ_AHEAD.0, READ_AHEAD.1);
+        if s.cache_mb != 0 {
+            s.cache_mb = s.cache_mb.clamp(CACHE_MB.0, CACHE_MB.1);
+        }
+        s
     }
 
     /// As JSON.
@@ -158,5 +172,10 @@ mod tests {
         assert_eq!(partial.read_ahead, 2);
         assert!(partial.auto_advance);
         assert_eq!(Settings::from_json(b"not json"), Settings::default());
+        // Out-of-range values (hand-edited or damaged) come back within Settings' choices.
+        let wild = Settings::from_json(br#"{"read_ahead": 255, "cache_mb": 1}"#);
+        assert_eq!((wild.read_ahead, wild.cache_mb), (8, 256));
+        assert_eq!(Settings::from_json(br#"{"read_ahead": 0}"#).read_ahead, 1);
+        assert_eq!(Settings::from_json(br#"{"cache_mb": 0}"#).cache_mb, 0);
     }
 }
