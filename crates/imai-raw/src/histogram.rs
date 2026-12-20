@@ -61,7 +61,7 @@ impl Histogram {
 #[must_use]
 pub fn of_rgb(img: &RgbImage, source: HistogramSource) -> Histogram {
     let mut h = [vec![0u64; BINS], vec![0u64; BINS], vec![0u64; BINS]];
-    for px in img.pixels.chunks_exact(3) {
+    for px in img.pixels.as_chunks::<3>().0 {
         for (c, &v) in px.iter().enumerate() {
             h[c][usize::from(v)] += 1;
         }
