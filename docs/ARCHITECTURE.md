@@ -76,3 +76,6 @@ off when the OS asks for reduced motion.
 
 `legacy/` holds Imai 1.x (Python, PySide6) unchanged and building. `tools/build_model_pack.py`
 still builds the bird-ID model pack from it.
+
+The user-facing culling workflow, from opening a card to the session scorecard, is in
+[WORKFLOW.md](WORKFLOW.md).

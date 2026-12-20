@@ -6,6 +6,12 @@ All notable changes. Versions follow `major.minor.patch`.
 
 ## Unreleased — 2.0.0-alpha.2 RAW engine
 
+- Every photo now has a histogram: from the raw sensor data where it can be decoded, otherwise
+  from the camera's JPEG (for example Nikon HE and HE*, whose licensed codec has no open
+  decoder), labelled so you always know which you are looking at. The RAW histogram is also
+  several times faster.
+- The AF-area mode (for example Single, 3D-tracking or Auto) is now read for Nikon, Canon and
+  Sony, ready for the session scorecard.
 - Nikon Z 8 files now show their compression (Lossless, High Efficiency or High
   Efficiency*) correctly; newer Z bodies store it in a different place from older cameras.
 - Imai 2 reads every common RAW format without decoding it: NEF (including HE and HE*), NRW,
