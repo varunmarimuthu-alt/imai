@@ -290,7 +290,12 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
 
 /// Fills in metadata for one photo (on a worker thread).
 pub fn read_metadata(path: &Path, mode: imai_raw::ReadMode) -> PhotoMeta {
-    match imai_raw::RawFile::open_with(path, mode) {
+    metadata_of(imai_raw::RawFile::open_with(path, mode))
+}
+
+/// Metadata from an opened file (or why it could not be opened).
+pub fn metadata_of(opened: Result<imai_raw::RawFile, imai_raw::RawError>) -> PhotoMeta {
+    match opened {
         Ok(f) => {
             let i = f.inspection().clone();
             PhotoMeta {

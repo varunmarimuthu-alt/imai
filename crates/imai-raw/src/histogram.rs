@@ -95,19 +95,20 @@ impl RawFile {
     /// Only if neither the raw data nor any embedded image can be decoded.
     pub fn histogram(&self) -> Result<Histogram, RawError> {
         #[cfg(feature = "full-decode")]
-        let reason = match crate::full::raw_histogram(self.path(), self.inspection()) {
-            Ok(r) => {
-                return Ok(Histogram {
-                    source: HistogramSource::Raw,
-                    red: r.red,
-                    green: r.green,
-                    blue: r.blue,
-                    clipped: r.clipped,
-                });
-            }
-            Err(RawError::Unsupported(why)) => why,
-            Err(e) => format!("the raw data could not be decoded ({e})"),
-        };
+        let reason =
+            match crate::full::raw_histogram(self.path(), self.held_bytes(), self.inspection()) {
+                Ok(r) => {
+                    return Ok(Histogram {
+                        source: HistogramSource::Raw,
+                        red: r.red,
+                        green: r.green,
+                        blue: r.blue,
+                        clipped: r.clipped,
+                    });
+                }
+                Err(RawError::Unsupported(why)) => why,
+                Err(e) => format!("the raw data could not be decoded ({e})"),
+            };
         #[cfg(not(feature = "full-decode"))]
         let reason = "this build reads embedded previews only".to_owned();
         let fit = (JPEG_HISTOGRAM_SIZE, JPEG_HISTOGRAM_SIZE);

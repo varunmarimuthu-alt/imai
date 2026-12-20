@@ -4,8 +4,9 @@
 //! The real decoder behind the pipeline: imai-raw's embedded previews, oriented, scaled and
 //! turned into RGBA on a worker thread.
 
-use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use imai_raw::{RawFile, ReadMode, RgbImage};
 
@@ -25,8 +26,116 @@ pub const FULL_PX: u32 = 8192;
 /// The message shown when the card has gone.
 pub const CARD_REMOVED: &str = "Card removed. Put it back to continue.";
 
+/// Card files read into memory, shared by everything that reads them: metadata, every preview
+/// size and the RAW histogram all use one read of each file while it stays here. Two threads
+/// asking for the same file wait for one read. Only used for removable media; files on fixed
+/// disks are mapped, which costs no read.
+pub struct CardBytes {
+    state: Mutex<CardState>,
+    ready: Condvar,
+    budget: usize,
+    /// Files read from the card so far (for tests and the log).
+    pub reads: std::sync::atomic::AtomicUsize,
+}
+
+#[derive(Default)]
+struct CardState {
+    map: HashMap<PathBuf, (Arc<[u8]>, u64)>,
+    reading: HashSet<PathBuf>,
+    bytes: usize,
+    tick: u64,
+}
+
+impl CardBytes {
+    /// A cache holding up to `budget` bytes of card files.
+    pub fn new(budget: usize) -> Self {
+        Self {
+            state: Mutex::new(CardState::default()),
+            ready: Condvar::new(),
+            budget,
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Opens a photo: from the shared bytes when copying from a card, mapped otherwise.
+    ///
+    /// # Errors
+    /// As [`RawFile::open_with`].
+    pub fn open(&self, path: &Path, mode: ReadMode) -> Result<RawFile, imai_raw::RawError> {
+        if mode != ReadMode::Copied {
+            return RawFile::open_with(path, mode);
+        }
+        let bytes = self.bytes(path)?;
+        RawFile::from_shared(path, bytes)
+    }
+
+    fn bytes(&self, path: &Path) -> Result<Arc<[u8]>, imai_raw::RawError> {
+        {
+            let Ok(mut st) = self.state.lock() else {
+                return imai_raw::MappedFile::read_shared(path);
+            };
+            loop {
+                st.tick += 1;
+                let tick = st.tick;
+                if let Some((b, used)) = st.map.get_mut(path) {
+                    *used = tick;
+                    return Ok(Arc::clone(b));
+                }
+                if !st.reading.contains(path) {
+                    st.reading.insert(path.to_path_buf());
+                    break;
+                }
+                st = match self.ready.wait(st) {
+                    Ok(g) => g,
+                    Err(_) => return imai_raw::MappedFile::read_shared(path),
+                };
+            }
+        }
+        let read = imai_raw::MappedFile::read_shared(path);
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut st) = self.state.lock() {
+            st.reading.remove(path);
+            if let Ok(b) = &read
+                && b.len() <= self.budget
+            {
+                st.tick += 1;
+                let tick = st.tick;
+                st.bytes += b.len();
+                if let Some((old, _)) = st.map.insert(path.to_path_buf(), (Arc::clone(b), tick)) {
+                    st.bytes -= old.len();
+                }
+                while st.bytes > self.budget {
+                    let Some(oldest) = st
+                        .map
+                        .iter()
+                        .min_by_key(|(_, (_, t))| *t)
+                        .map(|(k, _)| k.clone())
+                    else {
+                        break;
+                    };
+                    if let Some((b, _)) = st.map.remove(&oldest) {
+                        st.bytes -= b.len();
+                    }
+                }
+            }
+        }
+        self.ready.notify_all();
+        read
+    }
+
+    /// Forgets every file (the card was pulled out, or the folder closed).
+    pub fn clear(&self) {
+        if let Ok(mut st) = self.state.lock() {
+            st.map.clear();
+            st.bytes = 0;
+        }
+    }
+}
+
 /// Decodes photos by id from imai-raw.
 pub struct RawDecoder {
+    bytes: Arc<CardBytes>,
     paths: Arc<RwLock<Vec<PathBuf>>>,
     root: PathBuf,
     mode: ReadMode,
@@ -35,8 +144,18 @@ pub struct RawDecoder {
 impl RawDecoder {
     /// A decoder for the photos at `paths` (index = photo id) under `root`, read with `mode`
     /// (copied into memory from a card, mapped from a fixed disk).
-    pub fn new(paths: Arc<RwLock<Vec<PathBuf>>>, root: PathBuf, mode: ReadMode) -> Self {
-        Self { paths, root, mode }
+    pub fn new(
+        paths: Arc<RwLock<Vec<PathBuf>>>,
+        root: PathBuf,
+        mode: ReadMode,
+        bytes: Arc<CardBytes>,
+    ) -> Self {
+        Self {
+            bytes,
+            paths,
+            root,
+            mode,
+        }
     }
 }
 
@@ -54,7 +173,10 @@ impl Decode for RawDecoder {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let result = (|| {
-            let file = RawFile::open_with(&path, self.mode).map_err(|e| describe(&e))?;
+            let file = self
+                .bytes
+                .open(&path, self.mode)
+                .map_err(|e| describe(&e))?;
             if cancel.is_cancelled() {
                 return Err("cancelled".to_owned());
             }
@@ -140,6 +262,7 @@ mod tests {
             Arc::new(RwLock::new(vec![p])),
             dir.path().to_path_buf(),
             ReadMode::Mapped,
+            Arc::new(CardBytes::new(1 << 20)),
         );
         for level in Level::ALL {
             let img = d.decode(0, level, &Cancel::default()).unwrap();
@@ -165,6 +288,7 @@ mod tests {
             Arc::new(RwLock::new(vec![p])),
             dir.path().to_path_buf(),
             ReadMode::Mapped,
+            Arc::new(CardBytes::new(1 << 20)),
         );
         let img = d.decode(0, Level::Full, &Cancel::default()).unwrap();
         assert!(img.size[0] <= FULL_PX as usize, "{:?}", img.size);
@@ -178,6 +302,7 @@ mod tests {
             Arc::new(RwLock::new(vec![p])),
             dir.path().to_path_buf(),
             ReadMode::Mapped,
+            Arc::new(CardBytes::new(1 << 20)),
         );
         let e = d.decode(0, Level::Screen, &Cancel::default()).unwrap_err();
         assert!(!e.contains("private-folder"), "{e}");
@@ -195,9 +320,40 @@ mod tests {
             Arc::new(RwLock::new(vec![p])),
             root.clone(),
             ReadMode::Copied,
+            Arc::new(CardBytes::new(1 << 20)),
         );
         std::fs::remove_dir_all(&root).unwrap();
         let e = d.decode(0, Level::Screen, &Cancel::default()).unwrap_err();
         assert_eq!(e, CARD_REMOVED);
+    }
+
+    #[test]
+    fn a_card_file_is_read_once_for_every_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.nef");
+        std::fs::write(&p, imai_raw::fixtures::nef(1, 0)).unwrap();
+        let bytes = Arc::new(CardBytes::new(64 << 20));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let (b, p) = (Arc::clone(&bytes), p.clone());
+                std::thread::spawn(move || b.open(&p, ReadMode::Copied).is_ok())
+            })
+            .collect();
+        for t in threads {
+            assert!(t.join().unwrap());
+        }
+        let d = RawDecoder::new(
+            Arc::new(RwLock::new(vec![p.clone()])),
+            dir.path().to_path_buf(),
+            ReadMode::Copied,
+            Arc::clone(&bytes),
+        );
+        let cancel = Cancel::default();
+        assert!(d.decode(0, Level::Thumb, &cancel).is_ok());
+        assert!(d.decode(0, Level::Screen, &cancel).is_ok());
+        assert_eq!(bytes.reads.load(std::sync::atomic::Ordering::Relaxed), 1);
+        // Mapped files are not copied at all.
+        let _ = bytes.open(&p, ReadMode::Mapped).unwrap();
+        assert_eq!(bytes.reads.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 }

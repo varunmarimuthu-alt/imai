@@ -55,14 +55,32 @@ pub fn check_supported(i: &Inspection) -> Result<(), RawError> {
     Ok(())
 }
 
-/// Decodes the raw data of `path` and measures its histogram.
+/// rawler's view of a file: its bytes if Imai already holds them (a card file read once), so
+/// rawler does not read the card again; otherwise the path.
+fn source(path: &Path, bytes: Option<&[u8]>) -> Result<rawler::rawsource::RawSource, RawError> {
+    match bytes {
+        Some(b) => Ok(rawler::rawsource::RawSource::new_from_slice(b).with_path(path)),
+        None => rawler::rawsource::RawSource::new(path).map_err(|source| RawError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Decodes the raw data of `path` (from `bytes` if given) and measures its histogram.
 ///
 /// # Errors
 /// [`RawError::Unsupported`] if rawler does not support the file, [`RawError::Decode`] if it
 /// fails.
-pub fn raw_histogram(path: &Path, inspection: &Inspection) -> Result<RawHistogram, RawError> {
+pub fn raw_histogram(
+    path: &Path,
+    bytes: Option<&[u8]>,
+    inspection: &Inspection,
+) -> Result<RawHistogram, RawError> {
     check_supported(inspection)?;
-    let img = match std::panic::catch_unwind(|| rawler::decode_file(path)) {
+    let src = source(path, bytes)?;
+    let params = rawler::decoders::RawDecodeParams::default();
+    let img = match std::panic::catch_unwind(|| rawler::decode(&src, &params)) {
         Ok(Ok(img)) => img,
         Ok(Err(rawler::RawlerError::Unsupported { what, model, .. })) => {
             return Err(RawError::Unsupported(format!("{model}: {what}")));
@@ -190,12 +208,9 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, RawError>) -> Result<T, RawError> {
 ///
 /// # Errors
 /// [`RawError::NotRecognised`] if rawler does not know it either.
-pub fn probe(path: &Path) -> Result<Inspection, RawError> {
+pub fn probe(path: &Path, bytes: Option<&[u8]>) -> Result<Inspection, RawError> {
     guarded(|| {
-        let src = rawler::rawsource::RawSource::new(path).map_err(|source| RawError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let src = source(path, bytes)?;
         let dec = rawler::get_decoder(&src).map_err(|_| RawError::NotRecognised)?;
         let md = dec
             .raw_metadata(&src, &rawler::decoders::RawDecodeParams::default())
@@ -252,15 +267,13 @@ pub fn probe(path: &Path) -> Result<Inspection, RawError> {
 /// [`RawError::Unsupported`] or [`RawError::Decode`].
 pub fn developed_preview(
     path: &Path,
+    bytes: Option<&[u8]>,
     inspection: &Inspection,
     fit: Option<(u32, u32)>,
 ) -> Result<RgbImage, RawError> {
     check_supported(inspection)?;
     let dynamic = guarded(|| {
-        let src = rawler::rawsource::RawSource::new(path).map_err(|source| RawError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let src = source(path, bytes)?;
         let dec = rawler::get_decoder(&src).map_err(|e| RawError::Unsupported(e.to_string()))?;
         let params = rawler::decoders::RawDecodeParams::default();
         if let Ok(Some(img)) = dec

@@ -16,7 +16,7 @@ use egui::epaint::{CornerRadius, Stroke};
 use egui::{Color32, Pos2, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui, Vec2};
 use imai_raw::ReadMode;
 
-use crate::decoder::{CARD_REMOVED, RawDecoder};
+use crate::decoder::{CARD_REMOVED, CardBytes, RawDecoder};
 use crate::library::{self, Kind, Library, PhotoMeta, StandaloneJpegs};
 use crate::pipeline::{self, Decode, Key, Level, Pipeline};
 use crate::session::{self, Cull, Decision, Filter, Pointer};
@@ -161,6 +161,9 @@ enum MetaMsg {
     Done,
 }
 
+/// How long a photo is shown before the Close-up decodes its full preview.
+pub const CLOSEUP_DWELL: Duration = Duration::from_millis(250);
+
 /// RAW histograms kept in memory before the oldest are forgotten.
 const RAW_HISTOGRAMS_KEPT: usize = 256;
 
@@ -207,6 +210,8 @@ pub struct Viewer {
     pub card_gone: bool,
     /// Read-ahead depth.
     pub read_ahead: usize,
+    /// Card files read once and shared by metadata, previews and the histogram.
+    pub card_bytes: Arc<CardBytes>,
     paths: Arc<RwLock<Vec<PathBuf>>>,
     pipeline: Pipeline,
     textures: Textures,
@@ -249,8 +254,14 @@ impl Viewer {
             ReadMode::Mapped
         };
         let paths = Arc::new(RwLock::new(lib.paths_by_id()));
-        let decoder: Arc<dyn Decode> =
-            Arc::new(RawDecoder::new(Arc::clone(&paths), lib.root.clone(), mode));
+        // A quarter of the image cache, at least enough for a few large RAWs.
+        let card_bytes = Arc::new(CardBytes::new((cache_bytes / 4).max(512 << 20)));
+        let decoder: Arc<dyn Decode> = Arc::new(RawDecoder::new(
+            Arc::clone(&paths),
+            lib.root.clone(),
+            mode,
+            Arc::clone(&card_bytes),
+        ));
         let repaint_ctx = ctx.clone();
         let on_ready: Arc<dyn Fn() + Send + Sync> = Arc::new(move || repaint_ctx.request_repaint());
         let threads = std::thread::available_parallelism()
@@ -273,12 +284,13 @@ impl Viewer {
         let workers = threads.min(4);
         let left = Arc::new(AtomicUsize::new(workers));
         for n in 0..workers {
-            let (work, next, tx, left, ctx) = (
+            let (work, next, tx, left, ctx, bytes) = (
                 Arc::clone(&work),
                 Arc::clone(&next),
                 tx.clone(),
                 Arc::clone(&left),
                 ctx.clone(),
+                Arc::clone(&card_bytes),
             );
             std::thread::Builder::new()
                 .name(format!("imai-meta-{n}"))
@@ -286,7 +298,7 @@ impl Viewer {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some((id, path)) = work.get(i) else { break };
-                        let meta = library::read_metadata(path, mode);
+                        let meta = library::metadata_of(bytes.open(path, mode));
                         if tx.send(MetaMsg::One(*id, meta)).is_err() {
                             return;
                         }
@@ -330,6 +342,7 @@ impl Viewer {
             meta_done: 0,
             card_gone: false,
             read_ahead,
+            card_bytes,
             paths,
             pipeline,
             textures: Textures::default(),
@@ -673,6 +686,10 @@ impl Viewer {
         // The card.
         if let Some(rx) = &self.watch_rx {
             while let Ok(present) = rx.try_recv() {
+                if !present {
+                    // A card put back may hold other files under the same names.
+                    self.card_bytes.clear();
+                }
                 if present && self.card_gone {
                     tracing::info!("card is back");
                     self.pipeline.retry_failed();
@@ -709,10 +726,12 @@ impl Viewer {
             let (id, path, mode) = (p.id, p.path.clone(), self.mode);
             let (tx, rx) = mpsc::channel();
             let ctx2 = ctx.clone();
+            let bytes = Arc::clone(&self.card_bytes);
             if std::thread::Builder::new()
                 .name("imai-raw-histogram".into())
                 .spawn(move || {
-                    let r = imai_raw::RawFile::open_with(&path, mode)
+                    let r = bytes
+                        .open(&path, mode)
                         .and_then(|f| f.histogram())
                         .map_err(|e| e.to_string());
                     let _ = tx.send((id, r));
@@ -728,7 +747,13 @@ impl Viewer {
 
         // What to decode, most urgent first (pipeline keys are photo ids).
         let n = self.lib.photos.len();
-        let full = self.zoom.scale.is_some() || self.peeking || closeup_open;
+        // The close-up wants the full preview only once the photo has been looked at for a
+        // moment, so moving through photos with it open does not decode every full preview.
+        let dwelt = self.cur_since.elapsed() >= CLOSEUP_DWELL;
+        if closeup_open && !dwelt {
+            ctx.request_repaint_after(CLOSEUP_DWELL);
+        }
+        let full = self.zoom.scale.is_some() || self.peeking || (closeup_open && dwelt);
         let wanted: Vec<Key> =
             pipeline::wanted_for(self.cur, n, self.read_ahead, full, self.visible.clone())
                 .into_iter()

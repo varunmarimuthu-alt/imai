@@ -363,6 +363,10 @@ pub struct Cull {
     pub summary: Option<Summary>,
     /// Bumped on every change of marks (to redo the filter).
     pub generation: u64,
+    /// Writes reported this session: (copied, XMP written, removed).
+    pub totals: (usize, usize, usize),
+    /// Commands sent to the writer and not yet finished.
+    pending: usize,
 }
 
 /// Status lines kept.
@@ -389,6 +393,8 @@ impl Cull {
             saving: None,
             summary: None,
             generation: 0,
+            totals: (0, 0, 0),
+            pending: 0,
         }
     }
 
@@ -483,14 +489,36 @@ impl Cull {
 
     /// Waits until the writer has handled everything sent so far (tests).
     pub fn wait_idle(&mut self, timeout: std::time::Duration) {
-        let reports = self
-            .worker
-            .as_ref()
-            .map(|w| w.wait_idle(timeout))
-            .unwrap_or_default();
-        for r in reports {
-            self.report(r);
+        let end = Instant::now() + timeout;
+        while self.pending > 0 {
+            let Some(left) = end.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let reports = self
+                .worker
+                .as_ref()
+                .map(|w| w.wait_idle(left))
+                .unwrap_or_default();
+            if reports.is_empty() {
+                break;
+            }
+            for r in reports {
+                self.report(r);
+            }
         }
+    }
+
+    /// Commands the writer has not finished yet.
+    pub fn pending(&self) -> usize {
+        self.pending
+    }
+
+    fn send(&mut self, c: Command) -> bool {
+        let ok = self.worker.as_ref().is_some_and(|w| w.send(c));
+        if ok {
+            self.pending += 1;
+        }
+        ok
     }
 
     /// Applies edits as one undoable action. Returns whether anything changed.
@@ -537,7 +565,9 @@ impl Cull {
 
     /// Sends unsent marks to the writer.
     fn flush(&mut self, photos: &[Photo]) {
-        let Some(w) = &self.worker else { return };
+        if self.worker.is_none() {
+            return;
+        }
         let mut items = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for rel in std::mem::take(&mut self.unsent) {
@@ -551,7 +581,7 @@ impl Cull {
                 None => self.unsent.push(rel),
             }
         }
-        if !items.is_empty() && !w.send(Command::Marks(items)) {
+        if !items.is_empty() && !self.send(Command::Marks(items)) {
             self.failure("the writer stopped; marks are kept and will be saved next time");
         }
     }
@@ -573,7 +603,7 @@ impl Cull {
             card,
             ..Summary::default()
         });
-        if !w.send(Command::SaveAll(sources)) {
+        if !self.send(Command::SaveAll(sources)) {
             self.failure("the writer stopped");
         }
     }
@@ -601,9 +631,7 @@ impl Cull {
         self.mode = mode;
         self.copy_rejects = copy_rejects;
         let settings = self.settings();
-        if let Some(w) = &self.worker {
-            w.send(Command::Settings(mode, settings));
-        }
+        self.send(Command::Settings(mode, settings));
         if changed_rejects && mode == SaveMode::Live {
             // Rejects are copied in or taken out now.
             let rejects: Vec<String> = photos
@@ -636,19 +664,26 @@ impl Cull {
                 if let Some(s) = &mut self.saving {
                     s.add(&e);
                 }
+                match e {
+                    Event::Copied { .. } => self.totals.0 += 1,
+                    Event::Xmp { .. } => self.totals.1 += 1,
+                    Event::Removed { .. } => self.totals.2 += 1,
+                    // Saving the session follows every change; not news on the status line.
+                    Event::SessionSaved => return,
+                    _ => {}
+                }
                 let line = describe(&e);
                 if line.failure {
                     self.failures.push(line.text.clone());
                 }
-                if !matches!(e, Event::SessionSaved) {
-                    self.last_write = Some(Instant::now());
-                }
+                self.last_write = Some(Instant::now());
                 self.status.push_back(line);
                 while self.status.len() > STATUS_KEPT {
                     self.status.pop_front();
                 }
             }
             Report::Idle => {
+                self.pending = self.pending.saturating_sub(1);
                 if let Some(w) = &self.worker
                     && self.saving.is_some()
                     && w.progress.done.load(Ordering::Relaxed)
