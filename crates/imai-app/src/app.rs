@@ -547,6 +547,7 @@ impl ImaiApp {
         jobs: Vec<(String, imai_cull::Job)>,
     ) {
         let Some(v) = &self.viewer else { return };
+        let identity = session::identity_of(v.lib.photos.iter().chain(&v.lib.hidden), &jobs);
         self.settings.last_output = Some(output.to_string_lossy().into_owned());
         let c = ctx.clone();
         tracing::info!(op = "save_keepers", files = jobs.len(), "saving keepers");
@@ -556,6 +557,7 @@ impl ImaiApp {
             v.lib.root.clone(),
             output,
             jobs,
+            identity,
             Arc::new(move || c.request_repaint()),
         ));
     }
@@ -573,8 +575,10 @@ impl ImaiApp {
     fn finish_save(&mut self, outcome: session::SaveOutcome) {
         let session::SaveOutcome {
             output,
+            root,
             report,
             owners,
+            changed,
         } = outcome;
         let Some(v) = &mut self.viewer else { return };
         let total_files = v.lib.photos.len()
@@ -595,30 +599,36 @@ impl ImaiApp {
         match report {
             Err(e) => summary.error = Some(e),
             Ok(r) => {
-                let owner_of = |path: &std::path::Path| {
-                    owners
-                        .iter()
-                        .find(|(_, j)| output.join(&j.dest) == path || j.dest == path)
-                        .map(|(rel, _)| rel.clone())
-                };
+                let root = root.unwrap_or_else(|| output.clone());
                 let mut saved = Vec::new();
                 for rc in r.copied.iter().chain(&r.already_saved) {
-                    if let Some(rel) = owner_of(&rc.final_path) {
-                        saved.push((rel, rc.clone()));
+                    if let Some(rel) = session::owner_of(&owners, &root, &rc.final_path) {
+                        saved.push((rel.to_owned(), rc.clone()));
                     }
                 }
-                v.session.record_saved(&output, &saved);
+                v.session.record_saved(&output, &root, &saved);
                 summary.copied = r.copied.len();
                 summary.already = r.already_saved.len();
-                summary.only_on_input =
-                    total_files.saturating_sub(summary.copied + summary.already);
+                // Everything saved to this folder so far, not only by this save: after a resume
+                // or a numbered save, the keepers saved earlier are not "only on the card".
+                let saved_here = v
+                    .session
+                    .saved_files(v.lib.photos.iter().chain(&v.lib.hidden), &output);
+                summary.only_on_input = total_files.saturating_sub(saved_here);
                 summary.cache_verified = r
                     .cache_verified()
                     .iter()
-                    .map(|rc| rc.final_path.display().to_string())
+                    .map(|rc| session::rel_to(&root, &rc.final_path))
                     .collect();
                 let mut left = Vec::new();
-                if let Some((job, e)) = &r.failed {
+                for (_, job) in &changed {
+                    summary.not_copied.push((
+                        job.dest.display().to_string(),
+                        "the file there now is missing or different (is this the same card?)"
+                            .to_owned(),
+                    ));
+                }
+                for (job, e) in &r.failed {
                     summary
                         .not_copied
                         .push((job.dest.display().to_string(), e.to_string()));
@@ -631,17 +641,22 @@ impl ImaiApp {
                     ));
                     left.push(job.clone());
                 }
-                summary.conflicts.clone_from(&r.conflicts);
+                summary.conflicts = r
+                    .conflicts
+                    .iter()
+                    .filter_map(|c| owners.iter().find(|(_, j)| j == c).cloned())
+                    .collect();
                 if let Some(e) = &r.checksum_error {
                     summary
                         .not_copied
                         .push(("imai-checksums.csv".into(), e.to_string()));
                 }
-                if !left.is_empty() {
+                if !left.is_empty() || !changed.is_empty() {
                     let jobs: Vec<(String, imai_cull::Job)> = owners
                         .iter()
                         .filter(|(_, j)| left.contains(j))
                         .cloned()
+                        .chain(changed)
                         .collect();
                     self.resume = Some((output.clone(), jobs));
                 }
@@ -1710,7 +1725,7 @@ impl ImaiApp {
             }
             if !summary.conflicts.is_empty() {
                 section(ui, &p, "A different file already has this name");
-                for j in &summary.conflicts {
+                for (_, j) in &summary.conflicts {
                     ui.label(RichText::new(j.dest.display().to_string()).small());
                 }
                 ui.horizontal(|ui| {
@@ -1740,9 +1755,9 @@ impl ImaiApp {
                 let jobs: Vec<(String, imai_cull::Job)> = summary
                     .conflicts
                     .iter()
-                    .map(|j| {
+                    .map(|(owner, j)| {
                         (
-                            String::new(),
+                            owner.clone(),
                             imai_cull::Job {
                                 src: j.src.clone(),
                                 dest: session::numbered(&j.dest, 2),

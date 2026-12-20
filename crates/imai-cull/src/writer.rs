@@ -75,6 +75,44 @@ pub enum CullError {
     },
 }
 
+impl CullError {
+    /// The error for the log: like its `Display`, but with file names instead of full paths,
+    /// which name the user's folders (docs/LOGGING.md, *Never in a log*).
+    pub fn log_text(&self) -> String {
+        match self {
+            Self::Overlap { .. } => "the output folder overlaps the input folder".to_owned(),
+            Self::BadDestination(p) => {
+                format!(
+                    "refusing destination {}: not a plain relative path",
+                    name(p)
+                )
+            }
+            Self::Escapes(p) => format!(
+                "refusing to write {}: it resolves outside the output folder or into the input",
+                name(p)
+            ),
+            Self::Exists(p) => format!("{} already exists; Imai never overwrites", name(p)),
+            Self::VerifyMismatch { src, .. } => format!(
+                "the copy of {} did not match the source; it was not saved",
+                name(src)
+            ),
+            Self::SourceChanged(p) => format!(
+                "{} changed or disappeared while it was being copied; it was not saved",
+                name(p)
+            ),
+            Self::Io { op, path, source } => format!("{op} {}: {source}", name(path)),
+        }
+    }
+}
+
+/// A path's last component, for logs and messages that must not show full paths.
+fn name(p: &Path) -> String {
+    p.file_name().map_or_else(
+        || "(no name)".to_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
 /// How a copy's read-back reached the data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verified {
@@ -288,7 +326,7 @@ impl GuardedWriter {
         if is_within(&output, &input)? || is_within(&input, &output)? {
             return Err(overlap());
         }
-        tracing::debug!(input = %input.display(), output = %output.display(), "guarded writer ready");
+        tracing::debug!(output = %name(&output), "guarded writer ready");
         Ok(Self { input, output })
     }
 
@@ -336,7 +374,8 @@ impl GuardedWriter {
             drop(reader);
             return already_saved(src, &target).map(Begun::Done);
         }
-        let src_len = reader.metadata().map_err(io_err("inspect", src))?.len();
+        let src_meta = reader.metadata().map_err(io_err("inspect", src))?;
+        let (src_len, src_modified) = (src_meta.len(), src_meta.modified().ok());
         let (tmp, mut file) = new_temp(&dir)?;
         // Owns the temporary file from here: dropped on any error, it removes it.
         let mut pending = PendingCopy {
@@ -369,9 +408,11 @@ impl GuardedWriter {
             pending.bytes += n as u64;
         }
         pending.xxh3_128 = hasher.digest128();
-        // A card pulled out, or a file changed by another program while it was read.
-        let now = fs::metadata(src).map(|m| m.len());
-        if pending.bytes != src_len || now.as_ref().ok() != Some(&src_len) {
+        // A card pulled out, or a file changed by another program while it was read: a
+        // different size, or the same size with a new modification time (a torn copy would
+        // otherwise verify, since it matches the bytes that were read).
+        let now = fs::metadata(src).map(|m| (m.len(), m.modified().ok()));
+        if pending.bytes != src_len || now.ok() != Some((src_len, src_modified)) {
             return Err(CullError::SourceChanged(src.to_path_buf()));
         }
         file.sync_all().map_err(io_err("fsync", &pending.tmp))?;
@@ -397,11 +438,13 @@ impl GuardedWriter {
     /// `imai-checksums.csv` is not a plain file inside the output folder.
     pub fn append_checksums(&self, receipts: &[CopyReceipt]) -> Result<PathBuf, CullError> {
         let path = self.output.join(CHECKSUM_FILE);
-        match fs::symlink_metadata(&path) {
+        let before = match fs::symlink_metadata(&path) {
             Ok(m) if !m.file_type().is_file() => return Err(CullError::Escapes(path)),
-            Ok(_) | Err(_) => {}
-        }
-        let mut text = String::new();
+            Ok(m) => Some(m),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(io_err("inspect", &path)(e)),
+        };
+        let mut rows = String::new();
         let written = utc_now();
         for r in receipts {
             let rel = r
@@ -415,7 +458,7 @@ impl GuardedWriter {
                 .join("/");
             // Writing to a String cannot fail.
             let _ = writeln!(
-                text,
+                rows,
                 "{},{},{},{},{written}",
                 csv_field(&rel),
                 r.bytes,
@@ -423,16 +466,29 @@ impl GuardedWriter {
                 r.verified.as_str()
             );
         }
-        let new = fs::symlink_metadata(&path).is_err();
-        if new {
-            text.insert_str(0, "path,bytes,xxh3_128,verified,written_utc\n");
-        }
+        let new = before.is_none();
+        // `create_new` refuses a name that appeared meanwhile, symlinks included.
         let mut file = OpenOptions::new()
+            .read(true)
             .append(true)
-            .create(new)
             .create_new(new)
             .open(&path)
             .map_err(io_err("open", &path))?;
+        let opened = file.metadata().map_err(io_err("inspect", &path))?;
+        if !opened.file_type().is_file() || !same_plain_file(before.as_ref(), &opened) {
+            // Swapped for a link after the check, or a hard link that also has another name
+            // (perhaps in the input, or in a backup): appending would change that file too.
+            return Err(CullError::Escapes(path));
+        }
+        let mut text = String::new();
+        if opened.len() == 0 {
+            text.push_str("path,bytes,xxh3_128,verified,written_utc\n");
+        } else if !ends_with_newline(&mut file, opened.len()).map_err(io_err("read", &path))? {
+            // An earlier write was cut short (power lost, drive full): end that line so the
+            // new rows stay whole. The partial line itself is left as it is.
+            text.push('\n');
+        }
+        text.push_str(&rows);
         // One write, so a crash leaves at worst one incomplete last line.
         file.write_all(text.as_bytes())
             .and_then(|()| file.sync_all())
@@ -589,7 +645,7 @@ fn read_back(path: &Path) -> Result<(u64, u128, Verified), CullError> {
     };
     tracing::warn!(
         op = "verify_copy",
-        file = %path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+        file = %name(path),
         reason = %why,
         "copy verified from the file cache, not the drive"
     );
@@ -605,16 +661,42 @@ mod uncached {
     use std::io;
     use std::path::Path;
 
-    /// `TMPFS_MAGIC` and `RAMFS_MAGIC`: files that live only in memory.
-    const IN_MEMORY: [u64; 2] = [0x0102_1994, 0x8584_58f6];
+    /// File systems on a local drive whose cached pages `posix_fadvise(DONTNEED)` really drops,
+    /// so the read that follows comes from the drive: ext2/3/4, XFS, Btrfs, F2FS, FAT, exFAT,
+    /// NTFS (ntfs3 and the old driver), HFS+, JFS and bcachefs.
+    ///
+    /// Anything else is verified through the cache and reported so: tmpfs and ramfs live in
+    /// memory; ZFS keeps its own cache (the ARC) that the advice does not reach; FUSE file
+    /// systems (ntfs-3g and exfat-fuse for USB drives, virtiofs) read through the block
+    /// device's cache or a daemon's; overlayfs ignored the advice on older kernels; network
+    /// file systems (NFS, SMB) answer from the server's memory. Claiming *verified from the
+    /// drive* there would be wrong.
+    const FROM_DISK: [u64; 12] = [
+        0xEF53,      // ext2, ext3, ext4
+        0x5846_5342, // XFS
+        0x9123_683E, // Btrfs
+        0xF2F5_2010, // F2FS
+        0x4D44,      // FAT (vfat, msdos)
+        0x2011_BAB0, // exFAT (kernel driver)
+        0x7366_746E, // NTFS (ntfs3)
+        0x5346_544E, // NTFS (old driver)
+        0x482B,      // HFS+
+        0x4244,      // HFS
+        0x3153_464A, // JFS
+        0xCA45_1A4E, // bcachefs
+    ];
 
     pub(super) fn hash(path: &Path) -> io::Result<Option<(u64, u128)>> {
         let f = File::open(path)?;
         let fs = rustix::fs::fstatfs(&f)?;
+        // `f_type` is signed on some targets; a negative value is no known type, so it falls
+        // back to a cached read.
         #[allow(clippy::useless_conversion, clippy::unnecessary_fallible_conversions)]
         let kind = u64::try_from(fs.f_type).unwrap_or(0);
-        if IN_MEMORY.contains(&kind) {
-            return Ok(None);
+        if !from_disk(kind) {
+            return Err(io::Error::other(format!(
+                "file system type {kind:#x} cannot be read past the cache"
+            )));
         }
         // The file was fsync'ed, so its cached pages are clean and are dropped here; the read
         // that follows has to come from the drive.
@@ -622,6 +704,38 @@ mod uncached {
         drop(f);
         let (len, hash) = super::hash_cached(path)?;
         Ok(Some((len, hash)))
+    }
+
+    /// True if a read after `DONTNEED` on this file system type comes from the drive.
+    pub(super) fn from_disk(kind: u64) -> bool {
+        FROM_DISK.contains(&kind)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::from_disk;
+
+        #[test]
+        fn only_local_drive_file_systems_count_as_from_disk() {
+            for local in [0xEF53, 0x5846_5342, 0x9123_683E, 0x4D44, 0x2011_BAB0] {
+                assert!(from_disk(local), "{local:#x}");
+            }
+            // tmpfs, ramfs, overlayfs, FUSE, NFS, SMB2, CIFS, ZFS, 9p, unknown.
+            for other in [
+                0x0102_1994,
+                0x8584_58f6,
+                0x794C_7630,
+                0x6573_5546,
+                0x6969,
+                0xFE53_4D42,
+                0xFF53_4D42,
+                0x2FC1_2FC1,
+                0x0102_1997,
+                0,
+            ] {
+                assert!(!from_disk(other), "{other:#x}");
+            }
+        }
     }
 }
 
@@ -649,8 +763,15 @@ mod uncached {
         let buf = &mut backing[start..start + super::CHUNK];
         let mut h = xxhash_rust::xxh3::Xxh3::new();
         let mut len = 0u64;
-        loop {
-            // Each read asks for a whole aligned chunk; only the last returns fewer bytes.
+        // Unbuffered reads must start at a multiple of the sector size. After the last, short
+        // read the position is the end of the file, which usually is not one, so reading on
+        // to get 0 bytes may fail with "invalid parameter": stop at the known size instead.
+        // A short read before the end leaves the position unaligned too; the next read then
+        // fails and the copy is verified through the cache (never reported as from the drive),
+        // or, if the read did return a whole number of sectors, simply goes on.
+        let size = f.metadata()?.len();
+        while len < size {
+            // Each read asks for a whole aligned chunk.
             let n = match f.read(buf) {
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -697,6 +818,30 @@ fn already_saved(src: &Path, target: &Path) -> Result<CopyReceipt, CullError> {
         verified,
         status: CopyStatus::AlreadySaved,
     })
+}
+
+/// True if the file's last byte is a line break.
+fn ends_with_newline(file: &mut File, len: u64) -> io::Result<bool> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    file.seek(SeekFrom::Start(len - 1))?;
+    let mut last = [0u8; 1];
+    file.read_exact(&mut last)?;
+    Ok(last[0] == b'\n')
+}
+
+/// The opened checksum list is the plain file that was checked (`before`, if it existed) and
+/// has no other name. Unix compares device and inode and counts links. On Windows a symbolic
+/// link at the name is refused by the check before opening, but stable Rust cannot count hard
+/// links there, so only the file type is checked.
+#[cfg(unix)]
+fn same_plain_file(before: Option<&fs::Metadata>, opened: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    opened.nlink() == 1 && before.is_none_or(|b| (b.dev(), b.ino()) == (opened.dev(), opened.ino()))
+}
+
+#[cfg(not(unix))]
+fn same_plain_file(_before: Option<&fs::Metadata>, _opened: &fs::Metadata) -> bool {
+    true
 }
 
 /// A CSV field, quoted when it holds a comma, quote or line break.
@@ -883,7 +1028,7 @@ fn publish_no_replace(tmp: &Path, target: &Path) -> Result<(), CullError> {
     match fs::hard_link(tmp, target) {
         Ok(()) => {
             if let Err(e) = fs::remove_file(tmp) {
-                tracing::warn!(tmp = %tmp.display(), error = %e, "temporary file left behind");
+                tracing::warn!(op = "copy", file = %name(tmp), error = %e, "temporary file left behind");
             }
             Ok(())
         }
@@ -905,7 +1050,7 @@ fn publish_no_replace(tmp: &Path, target: &Path) -> Result<(), CullError> {
 fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     if let Err(e) = File::open(dir).and_then(|d| d.sync_all()) {
-        tracing::warn!(dir = %dir.display(), error = %e, "folder fsync failed");
+        tracing::warn!(op = "copy", folder = %name(dir), error = %e, "folder fsync failed");
     }
     #[cfg(not(unix))]
     let _ = dir;
@@ -994,6 +1139,32 @@ mod tests {
         assert_eq!(utc_text(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(csv_field("Picks/a.nef"), "Picks/a.nef");
         assert_eq!(csv_field("a,b \"c\".nef"), "\"a,b \"\"c\"\".nef\"");
+    }
+
+    #[test]
+    fn log_text_has_no_full_paths() {
+        let errors = [
+            CullError::Overlap {
+                input: PathBuf::from("/media/alice/CARD"),
+                output: PathBuf::from("/home/alice/Pictures"),
+            },
+            CullError::Io {
+                op: "read",
+                path: PathBuf::from("/home/alice/Pictures/Picks/DSC_1.NEF"),
+                source: io::Error::other("I/O error"),
+            },
+            CullError::VerifyMismatch {
+                src: PathBuf::from("/media/alice/CARD/DSC_1.NEF"),
+                dest: PathBuf::from("/home/alice/Pictures/DSC_1.NEF"),
+            },
+            CullError::SourceChanged(PathBuf::from("/media/alice/CARD/DSC_1.NEF")),
+            CullError::Exists(PathBuf::from("/home/alice/Pictures/DSC_1.NEF")),
+        ];
+        for e in &errors {
+            let t = e.log_text();
+            assert!(!t.contains("alice"), "{t}");
+        }
+        assert_eq!(errors[1].log_text(), "read DSC_1.NEF: I/O error");
     }
 
     #[test]

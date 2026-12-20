@@ -228,7 +228,8 @@ fn an_interrupted_save_stops_after_the_current_file_and_resumes() {
     let report = save_keepers(&s.w, &jobs, || false);
     hooks::clear();
     assert_eq!(report.copied.len(), 2);
-    assert_eq!(report.failed.as_ref().unwrap().0, jobs[2]);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].0, jobs[2]);
     assert_eq!(report.not_attempted, vec![jobs[3].clone()]);
     assert_eq!(report.not_copied().len(), 2);
     assert_nothing_published(&s.out, "Picks/DSC_2.NEF");
@@ -237,4 +238,99 @@ fn an_interrupted_save_stops_after_the_current_file_and_resumes() {
     assert_eq!((resumed.already_saved.len(), resumed.copied.len()), (2, 2));
     let list = fs::read_to_string(s.out.join("imai-checksums.csv")).unwrap();
     assert_eq!(list.lines().count(), 1 + 4, "one row per keeper:\n{list}");
+}
+
+/// A copy on a file system that lives in memory (tmpfs) is never reported as read back from
+/// the drive.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_in_memory_is_marked_verified_from_cache() {
+    let shm = Path::new("/dev/shm");
+    let Ok(tmp) = tempfile::tempdir_in(shm) else {
+        eprintln!("no /dev/shm here; skipped");
+        return;
+    };
+    let input = tmp.path().join("card");
+    fs::create_dir(&input).unwrap();
+    fs::write(input.join("a.NEF"), vec![7u8; 100_000]).unwrap();
+    let w = GuardedWriter::new(&input, &tmp.path().join("out")).unwrap();
+    let r = w
+        .copy_file(&input.join("a.NEF"), Path::new("a.NEF"))
+        .unwrap();
+    assert_eq!(r.verified, Verified::CachedRead);
+}
+
+/// Regression: a checksum list whose last write was cut short (power lost, drive full) got the
+/// next save's first row glued onto its partial line. The new rows now start on a line of their
+/// own, and an empty list gets its header.
+#[test]
+fn the_checksum_list_starts_new_rows_on_a_new_line() {
+    let s = setup();
+    let list = s.out.join("imai-checksums.csv");
+    s.w.write_bytes(
+        Path::new("imai-checksums.csv"),
+        b"path,bytes,xxh3_128,verified,written_utc\nPicks/x.NEF,12",
+    )
+    .unwrap();
+    s.w.copy_file(&s.src, Path::new("Picks/a.NEF")).unwrap();
+    let r = s.w.copy_file(&s.src, Path::new("Picks/b.NEF")).unwrap();
+    s.w.append_checksums(std::slice::from_ref(&r)).unwrap();
+    let text = fs::read_to_string(&list).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert_eq!(lines[1], "Picks/x.NEF,12");
+    assert!(lines[2].starts_with("Picks/b.NEF,3145728,"), "{text}");
+
+    // An empty list (created, then the write was lost) gets the header.
+    fs::remove_file(&list).unwrap();
+    s.w.write_bytes(Path::new("imai-checksums.csv"), b"")
+        .unwrap();
+    s.w.append_checksums(std::slice::from_ref(&r)).unwrap();
+    let text = fs::read_to_string(&list).unwrap();
+    assert!(
+        text.starts_with("path,bytes,xxh3_128,verified,written_utc\nPicks/b.NEF,"),
+        "{text}"
+    );
+}
+
+/// Regression: a source rewritten in place mid-copy (same size, another program writing it)
+/// produced a copy that verified, because it matched the mix of old and new bytes that was
+/// read. A changed modification time now refuses it.
+#[test]
+fn a_source_rewritten_mid_copy_at_the_same_size_is_refused() {
+    use std::io::{Seek as _, SeekFrom, Write as _};
+    let s = setup();
+    hooks::set(|stage| {
+        if let Stage::Copying { src, .. } = stage {
+            let mut f = fs::OpenOptions::new().write(true).open(src)?;
+            f.seek(SeekFrom::Start(2 * 1024 * 1024))?;
+            f.write_all(b"rewritten")?;
+            let later = fs::metadata(src)?.modified()? + std::time::Duration::from_secs(10);
+            f.set_modified(later)?;
+        }
+        Ok(())
+    });
+    let err = s.w.copy_file(&s.src, Path::new("Picks/a.NEF")).unwrap_err();
+    hooks::clear();
+    assert!(matches!(err, CullError::SourceChanged(_)), "{err}");
+    assert_nothing_published(&s.out, "Picks/a.NEF");
+}
+
+/// Camera files are rarely a whole number of sectors long. The 3 MiB fixture above is, so it
+/// could not catch a read-back that fails at an unaligned end of file (Windows unbuffered reads
+/// must start on a sector boundary) and falls back to the cache. On CI the odd-sized copy must
+/// be read back from the drive too.
+#[test]
+fn an_odd_sized_copy_is_read_back_from_the_drive() {
+    let s = setup();
+    let odd = s.src.with_file_name("DSC_8173.NEF");
+    let mut body = fs::read(&s.src).unwrap();
+    body.extend_from_slice(&[0x5A; 1234]);
+    fs::write(&odd, &body).unwrap();
+    let r = s.w.copy_file(&odd, Path::new("Picks/odd.NEF")).unwrap();
+    assert_eq!(r.bytes, 3 * 1024 * 1024 + 1234);
+    assert_eq!(fs::read(&r.final_path).unwrap(), body);
+    if std::env::var_os("CI").is_some() && cfg!(any(target_os = "linux", windows)) {
+        assert_eq!(r.verified, Verified::FromDisk);
+    }
 }

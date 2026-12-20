@@ -376,7 +376,7 @@ fn saving_resuming_and_the_checksum_list_leave_the_input_byte_identical() {
     // Resume: the two already there count as saved, the other three are copied.
     let second = save_keepers(&w, &jobs, || false);
     assert_eq!((second.already_saved.len(), second.copied.len()), (2, 3));
-    assert!(second.failed.is_none() && second.conflicts.is_empty());
+    assert!(second.failed.is_empty() && second.conflicts.is_empty());
     let list = fs::read_to_string(f.output.join("imai-checksums.csv")).unwrap();
     assert_eq!(list.lines().count(), 1 + 5, "{list}");
     assert!(list.starts_with("path,bytes,xxh3_128,verified,written_utc\n"));
@@ -406,5 +406,81 @@ fn saving_resuming_and_the_checksum_list_leave_the_input_byte_identical() {
         "nothing appended for a conflict"
     );
 
+    assert_eq!(snapshot(&f.input), before);
+}
+
+/// The checksum list is appended in place, so a link at its name would change the linked file:
+/// a symlink or a hard link to a card file is refused and the card stays byte-identical.
+#[cfg(unix)]
+#[test]
+fn the_checksum_list_never_appends_through_a_link() {
+    use imai_cull::{Job, save_keepers};
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    let card_file = f.input.join("DCIM/100NZ8__/DSC_0001.NEF");
+    let list = f.output.join("imai-checksums.csv");
+    let job = Job {
+        src: f.input.join("DCIM/100NZ8__/DSC_0000.NEF"),
+        dest: PathBuf::from("Picks/DSC_0000.NEF"),
+    };
+
+    std::os::unix::fs::symlink(&card_file, &list).unwrap();
+    let r = save_keepers(&w, std::slice::from_ref(&job), || false);
+    assert_eq!(r.copied.len(), 1);
+    assert!(
+        matches!(r.checksum_error, Some(CullError::Escapes(_))),
+        "{:?}",
+        r.checksum_error
+    );
+    assert_eq!(snapshot(&f.input), before);
+    fs::remove_file(&list).unwrap();
+
+    // Same file system in this test, so a hard link is possible.
+    fs::hard_link(&card_file, &list).unwrap();
+    let err = w.append_checksums(&r.copied).unwrap_err();
+    assert!(matches!(err, CullError::Escapes(_)), "{err}");
+    assert_eq!(snapshot(&f.input), before);
+}
+
+/// Copies that fail part-way (a copy that does not verify, a full drive) and a copy begun but
+/// never finished leave the card byte-identical, like successful ones.
+#[test]
+fn failed_and_abandoned_copies_leave_the_input_byte_identical() {
+    use imai_cull::Begun;
+    use imai_cull::writer::hooks::{self, Stage};
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    let src = f.input.join("DCIM/100NZ8__/DSC_0002.NEF");
+
+    hooks::set(|stage| {
+        if let Stage::BeforeVerify { tmp } = stage {
+            let mut b = fs::read(tmp)?;
+            b[0] ^= 0xFF;
+            fs::write(tmp, b)?;
+        }
+        Ok(())
+    });
+    let err = w.copy_file(&src, Path::new("Picks/a.NEF")).unwrap_err();
+    assert!(matches!(err, CullError::VerifyMismatch { .. }), "{err}");
+
+    hooks::set(|stage| match stage {
+        Stage::Copying { .. } => Err(std::io::Error::new(
+            std::io::ErrorKind::StorageFull,
+            "simulated",
+        )),
+        Stage::BeforeVerify { .. } => Ok(()),
+    });
+    let err = w.copy_file(&src, Path::new("Picks/b.NEF")).unwrap_err();
+    assert!(matches!(err, CullError::Io { .. }), "{err}");
+    hooks::clear();
+
+    let Begun::Pending(p) = w.begin_copy(&src, Path::new("Picks/c.NEF")).unwrap() else {
+        panic!("nothing was there, so the copy is pending");
+    };
+    drop(p);
+    let left: Vec<_> = fs::read_dir(f.output.join("Picks")).unwrap().collect();
+    assert!(left.is_empty(), "no final or temporary files: {left:?}");
     assert_eq!(snapshot(&f.input), before);
 }
