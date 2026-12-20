@@ -239,3 +239,23 @@ fn an_interrupted_save_stops_after_the_current_file_and_resumes() {
     let list = fs::read_to_string(s.out.join("imai-checksums.csv")).unwrap();
     assert_eq!(list.lines().count(), 1 + 4, "one row per keeper:\n{list}");
 }
+
+/// A copy on a file system that lives in memory (tmpfs) is never reported as read back from
+/// the drive.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_in_memory_is_marked_verified_from_cache() {
+    let shm = Path::new("/dev/shm");
+    let Ok(tmp) = tempfile::tempdir_in(shm) else {
+        eprintln!("no /dev/shm here; skipped");
+        return;
+    };
+    let input = tmp.path().join("card");
+    fs::create_dir(&input).unwrap();
+    fs::write(input.join("a.NEF"), vec![7u8; 100_000]).unwrap();
+    let w = GuardedWriter::new(&input, &tmp.path().join("out")).unwrap();
+    let r = w
+        .copy_file(&input.join("a.NEF"), Path::new("a.NEF"))
+        .unwrap();
+    assert_eq!(r.verified, Verified::CachedRead);
+}

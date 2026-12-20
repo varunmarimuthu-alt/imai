@@ -605,16 +605,42 @@ mod uncached {
     use std::io;
     use std::path::Path;
 
-    /// `TMPFS_MAGIC` and `RAMFS_MAGIC`: files that live only in memory.
-    const IN_MEMORY: [u64; 2] = [0x0102_1994, 0x8584_58f6];
+    /// File systems on a local drive whose cached pages `posix_fadvise(DONTNEED)` really drops,
+    /// so the read that follows comes from the drive: ext2/3/4, XFS, Btrfs, F2FS, FAT, exFAT,
+    /// NTFS (ntfs3 and the old driver), HFS+, JFS and bcachefs.
+    ///
+    /// Anything else is verified through the cache and reported so: tmpfs and ramfs live in
+    /// memory; ZFS keeps its own cache (the ARC) that the advice does not reach; FUSE file
+    /// systems (ntfs-3g and exfat-fuse for USB drives, virtiofs) read through the block
+    /// device's cache or a daemon's; overlayfs ignored the advice on older kernels; network
+    /// file systems (NFS, SMB) answer from the server's memory. Claiming *verified from the
+    /// drive* there would be wrong.
+    const FROM_DISK: [u64; 12] = [
+        0xEF53,      // ext2, ext3, ext4
+        0x5846_5342, // XFS
+        0x9123_683E, // Btrfs
+        0xF2F5_2010, // F2FS
+        0x4D44,      // FAT (vfat, msdos)
+        0x2011_BAB0, // exFAT (kernel driver)
+        0x7366_746E, // NTFS (ntfs3)
+        0x5346_544E, // NTFS (old driver)
+        0x482B,      // HFS+
+        0x4244,      // HFS
+        0x3153_464A, // JFS
+        0xCA45_1A4E, // bcachefs
+    ];
 
     pub(super) fn hash(path: &Path) -> io::Result<Option<(u64, u128)>> {
         let f = File::open(path)?;
         let fs = rustix::fs::fstatfs(&f)?;
+        // `f_type` is signed on some targets; a negative value is no known type, so it falls
+        // back to a cached read.
         #[allow(clippy::useless_conversion, clippy::unnecessary_fallible_conversions)]
         let kind = u64::try_from(fs.f_type).unwrap_or(0);
-        if IN_MEMORY.contains(&kind) {
-            return Ok(None);
+        if !from_disk(kind) {
+            return Err(io::Error::other(format!(
+                "file system type {kind:#x} cannot be read past the cache"
+            )));
         }
         // The file was fsync'ed, so its cached pages are clean and are dropped here; the read
         // that follows has to come from the drive.
@@ -622,6 +648,38 @@ mod uncached {
         drop(f);
         let (len, hash) = super::hash_cached(path)?;
         Ok(Some((len, hash)))
+    }
+
+    /// True if a read after `DONTNEED` on this file system type comes from the drive.
+    pub(super) fn from_disk(kind: u64) -> bool {
+        FROM_DISK.contains(&kind)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::from_disk;
+
+        #[test]
+        fn only_local_drive_file_systems_count_as_from_disk() {
+            for local in [0xEF53, 0x5846_5342, 0x9123_683E, 0x4D44, 0x2011_BAB0] {
+                assert!(from_disk(local), "{local:#x}");
+            }
+            // tmpfs, ramfs, overlayfs, FUSE, NFS, SMB2, CIFS, ZFS, 9p, unknown.
+            for other in [
+                0x0102_1994,
+                0x8584_58f6,
+                0x794C_7630,
+                0x6573_5546,
+                0x6969,
+                0xFE53_4D42,
+                0xFF53_4D42,
+                0x2FC1_2FC1,
+                0x0102_1997,
+                0,
+            ] {
+                assert!(!from_disk(other), "{other:#x}");
+            }
+        }
     }
 }
 
