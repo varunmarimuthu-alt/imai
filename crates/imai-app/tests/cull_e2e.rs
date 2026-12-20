@@ -201,7 +201,7 @@ fn a_full_cull_of_500_files_end_to_end() {
     h.state_mut().wait_writes(Duration::from_mins(1));
     h.state_mut().wait_writes(Duration::from_secs(5));
     let v = h.state().viewer.as_ref().unwrap();
-    assert!(v.cull.failures.is_empty(), "{:?}", v.cull.failures);
+    assert_eq!(v.cull.failures, Vec::<String>::new());
     let mut expected = BTreeSet::new();
     let mut rated = 0;
     for p in v.lib.photos.iter().chain(&v.lib.hidden) {
@@ -312,7 +312,10 @@ fn a_full_cull_of_500_files_end_to_end() {
     }
     assert_eq!(h.state().picker_purpose(), None);
     h.state_mut().wait_writes(Duration::from_secs(30));
-    assert!(h.state().viewer.as_ref().unwrap().cull.failures.is_empty());
+    assert_eq!(
+        h.state().viewer.as_ref().unwrap().cull.failures,
+        Vec::<String>::new()
+    );
     let after: BTreeSet<String> = files_under(&out)
         .into_iter()
         .filter(|p| p.starts_with("Picks/") || p.starts_with("Rejects/"))

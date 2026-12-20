@@ -331,14 +331,14 @@ fn choosing_the_output_copies_picks_with_sidecars_into_picks() {
         .filter(|l| l.text.starts_with("Copied "))
         .count();
     assert_eq!(copied, 3);
-    assert!(v.cull.failures.is_empty(), "{:?}", v.cull.failures);
+    assert_eq!(v.cull.failures, Vec::<String>::new());
     // Saving now (Ctrl+S) finds everything there and shows the summary.
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
     pump(&mut h, |h| {
         !h.state().is_saving() && h.state().summary().is_some()
     });
     let s = h.state().summary().unwrap().clone();
-    assert!(s.failed.is_empty(), "{}", s.headline());
+    assert_eq!(s.failed, Vec::new(), "{}", s.headline());
     h.get_by_label_contains("copied and verified to");
     #[cfg(unix)]
     std::fs::remove_file(&chosen).unwrap();

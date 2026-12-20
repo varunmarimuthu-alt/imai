@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn no_op_edits_are_not_undo_steps() {
         let mut b = Book::default();
-        assert!(b.apply([(key("a"), Edit::Decide(None))]).is_empty());
+        assert_eq!(b.apply([(key("a"), Edit::Decide(None))]), Vec::new());
         assert!(!b.can_undo());
     }
 }

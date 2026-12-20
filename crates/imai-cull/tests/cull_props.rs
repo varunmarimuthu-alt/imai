@@ -318,7 +318,7 @@ fn the_writer_thread_in_live_and_batch_modes() {
         noop.clone(),
     )
     .unwrap();
-    assert!(doc.photos.is_empty());
+    assert_eq!(doc.photos, std::collections::BTreeMap::new());
     let mut book = Book::default();
     let pick = Marks {
         decision: Some(Decision::Pick),
@@ -358,7 +358,7 @@ fn the_writer_thread_in_live_and_batch_modes() {
         .iter()
         .filter(|r| matches!(r, imai_cull::worker::Report::Event(e) if e.is_failure()))
         .collect();
-    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(failures, Vec::<&imai_cull::worker::Report>::new());
     check_output(&wd.output, &wd.card, &book, settings);
 
     // Reopening resumes the marks.
