@@ -187,8 +187,54 @@ fn lens_text(fmin: f64, fmax: f64, amin: f64, amax: f64) -> String {
     format!("{f} {a}")
 }
 
-/// Nikon Z `AFAreaMode` 197: Auto-area (`ExifTool`'s `AFInfo2V0400` table).
-const NIKON_AUTO_AREA: u8 = 197;
+/// Nikon Z `AFAreaMode` codes for Auto-area: 197 (`AFInfo2V0400` and `V0300`) and 199
+/// (`V0300`), from `ExifTool`'s tables.
+const NIKON_AUTO_AREA: [u8; 2] = [197, 199];
+
+/// Names of Nikon Z `AFAreaMode` codes (`ExifTool`'s `AFInfo2V0300` / `V0400` tables).
+fn nikon_z_area_name(v: u8) -> String {
+    match v {
+        192 => "Pinpoint".into(),
+        193 => "Single".into(),
+        194 => "Dynamic".into(),
+        195 => "Wide (S)".into(),
+        196 => "Wide (L)".into(),
+        197 | 199 => "Auto".into(),
+        204 => "Dynamic Area (S)".into(),
+        205 => "Dynamic Area (M)".into(),
+        206 => "Dynamic Area (L)".into(),
+        207 => "3D-tracking".into(),
+        208 => "Wide (C1/C2)".into(),
+        _ => format!("mode {v}"),
+    }
+}
+
+/// Names of Canon `AFInfo2` `AFAreaMode` codes (`ExifTool`'s Canon `AFInfo2` table).
+fn canon_area_name(v: i64) -> String {
+    match v {
+        0 => "Off (Manual Focus)".into(),
+        1 => "AF Point Expansion (surround)".into(),
+        2 => "Single-point AF".into(),
+        4 => "Auto".into(),
+        5 => "Face Detect AF".into(),
+        6 => "Face + Tracking".into(),
+        7 => "Zone AF".into(),
+        8 => "AF Point Expansion (4 point)".into(),
+        9 => "Spot AF".into(),
+        10 => "AF Point Expansion (8 point)".into(),
+        11 => "Flexizone Multi (49 point)".into(),
+        12 => "Flexizone Multi (9 point)".into(),
+        13 => "Flexizone Single".into(),
+        14 => "Large Zone AF".into(),
+        16 => "Large Zone AF (vertical)".into(),
+        17 => "Large Zone AF (horizontal)".into(),
+        19 => "Flexible Zone AF 1".into(),
+        20 => "Flexible Zone AF 2".into(),
+        21 => "Flexible Zone AF 3".into(),
+        22 => "Whole Area AF".into(),
+        _ => format!("mode {v}"),
+    }
+}
 
 /// Nikon `AFInfo2` (tag 0x00B7). Offsets per `ExifTool`'s AFInfo2V0100/0101/0300/0400 tables.
 /// The area is "AFAreaX/YPosition: centre of AF area in `AFImage` coordinates" with
@@ -197,6 +243,9 @@ fn nikon_af(b: &[u8], endian: Endian, m: &mut Metadata, info: &mut MakerInfo) {
     let d = crate::bytes::Bytes::new(b, endian);
     let Some(ver) = d.slice(0, 4) else { return };
     let method = d.u8(4);
+    if matches!(ver, b"0300" | b"0400") {
+        m.af_area_mode = d.u8(5).map(nikon_z_area_name);
+    }
     let u16f = |o: usize| d.u16(o).map(f64::from);
     // (image w, image h, x, y, w, h) offsets, whether coordinates are valid, focus result.
     let (layout, valid, in_focus): ([usize; 6], bool, Option<bool>) = match ver {
@@ -234,7 +283,7 @@ fn nikon_af(b: &[u8], endian: Endian, m: &mut Metadata, info: &mut MakerInfo) {
     // Owner's rule: when unsure, no box. In Auto-area AF (AFAreaMode 197 in the 0300/0400
     // records) the recorded area can sit beside a moving subject: seen on real Z 8 flight
     // frames, so it is not shown.
-    if matches!(ver, b"0300" | b"0400") && d.u8(5) == Some(NIKON_AUTO_AREA) {
+    if matches!(ver, b"0300" | b"0400") && d.u8(5).is_some_and(|v| NIKON_AUTO_AREA.contains(&v)) {
         m.notes
             .push("focus: Nikon Auto-area AF; the recorded area is not shown".into());
         return;
@@ -315,6 +364,7 @@ fn canon_af2(t: &Tiff<'_>, e: &Entry, m: &mut Metadata, info: &mut MakerInfo) {
     };
     // AFAreaMode (word 1): in modes where the camera picks the points itself (4 Auto,
     // 6 Face + Tracking, 22 Whole Area AF) the box is not trusted, so none is shown.
+    m.af_area_mode = w(1).map(canon_area_name);
     if let Some(mode @ (4 | 6 | 22)) = w(1) {
         m.notes.push(format!(
             "focus: Canon automatic AF area (AFAreaMode {mode}); not shown"
@@ -408,7 +458,13 @@ fn sony(t: &Tiff<'_>, ifd: &Ifd, m: &mut Metadata, info: &mut MakerInfo) {
     // focus x, y, not rotated. 0x2037 FocusFrameSize: frame centred on FocusLocation.
     // AFAreaModeSetting 0x201C: 0 = Wide on every Sony family, where the camera chooses the
     // point itself. Owner's rule: when unsure, no box.
-    if ifd.get(0x201C).and_then(|e| t.uint(e, 0)) == Some(0) {
+    // Only Wide (0) has the same meaning on every Sony family; other codes differ.
+    let sony_mode = ifd.get(0x201C).and_then(|e| t.uint(e, 0));
+    m.af_area_mode = sony_mode.map(|v| match v {
+        0 => "Wide".to_owned(),
+        _ => format!("mode {v}"),
+    });
+    if sony_mode == Some(0) {
         m.notes
             .push("focus: Sony Wide AF area; the recorded point is not shown".into());
         return;
@@ -648,12 +704,18 @@ mod tests {
     #[test]
     fn auto_area_modes_show_no_focus_box() {
         // Nikon AFInfo2 0400: single-point shows, Auto-area (197) does not.
-        for (mode, shown) in [(193u8, true), (207, true), (NIKON_AUTO_AREA, false)] {
+        for (mode, shown, name) in [
+            (193u8, true, "Single"),
+            (207, true, "3D-tracking"),
+            (197, false, "Auto"),
+            (210, true, "mode 210"),
+        ] {
             let mut b = crate::fixtures::nikon_afinfo2_0400(Endian::Big);
             b[5] = mode;
             let (mut m, mut info) = (Metadata::default(), MakerInfo::default());
             nikon_af(&b, Endian::Big, &mut m, &mut info);
             assert_eq!(info.focus.is_some(), shown, "Nikon mode {mode}");
+            assert_eq!(m.af_area_mode.as_deref(), Some(name));
         }
 
         // Canon AFInfo2 word 1: 4 Auto, 6 Face + Tracking, 22 Whole Area AF are hidden.
