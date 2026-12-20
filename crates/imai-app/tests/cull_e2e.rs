@@ -178,13 +178,22 @@ fn a_full_cull_of_500_files_end_to_end() {
     h.step();
     let counts = h.state_mut().viewer.as_mut().unwrap().counts();
     assert_eq!(counts.picks + counts.rejects + counts.unmarked, n);
+    // At 1280 px the filters are one menu button naming the filter and its count.
+    h.get_by_label(&format!("All {n}…")).click();
+    h.step();
+    h.step();
     h.get_by_label(&format!("Picks {}", counts.picks)).click();
     h.step();
+    h.step();
+    h.get_by_label(&format!("Picks {}…", counts.picks));
     {
         let v = h.state_mut().viewer.as_mut().unwrap();
         assert_eq!(v.order().len(), counts.picks);
         assert_eq!(v.counts().shown, counts.picks);
     }
+    h.get_by_label(&format!("Picks {}…", counts.picks)).click();
+    h.step();
+    h.step();
     h.get_by_label(&format!("All {n}")).click();
     h.step();
 

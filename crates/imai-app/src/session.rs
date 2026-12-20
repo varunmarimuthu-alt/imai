@@ -462,9 +462,9 @@ impl Cull {
                 Ok(())
             }
             Err(e) => {
-                tracing::error!(op = "cull_output", error = %e, "output folder could not be opened");
-                self.output_error = Some(e.clone());
-                Err(e)
+                tracing::error!(op = "cull_output", error = %e.log, "output folder could not be opened");
+                self.output_error = Some(e.user.clone());
+                Err(e.user)
             }
         }
     }

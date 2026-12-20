@@ -464,5 +464,5 @@ fn a_newer_session_file_is_not_opened() {
     )
     .err()
     .unwrap();
-    assert!(err.contains("newer"), "{err}");
+    assert!(err.user.contains("newer"), "{err}");
 }

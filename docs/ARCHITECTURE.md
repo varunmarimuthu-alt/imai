@@ -19,7 +19,7 @@ Imai 2 is a Cargo workspace. Arrows point from a crate to what it uses.
 | Crate | Kind | Responsibility | Unsafe |
 | --- | --- | --- | --- |
 | `imai-raw` | lib | Read-only RAW engine: format detection, embedded previews, EXIF and maker notes (focus, burst, pre-release), preview decode and resize; optional rawler full decode (true histogram, developed previews, other formats) | only in `mmap`, documented |
-| `imai-cull` | lib | Decisions, sessions, and `GuardedWriter`, the only code that writes files | forbidden |
+| `imai-cull` | lib | Marks and undo (`book`), the output folder's ledger and reconciler (`ledger`), its writer thread (`worker`), XMP merge (`xmp`), card import (`import`), and `GuardedWriter`, the only code that writes files | forbidden |
 | `imai-vision` | lib | Sharpness around the focus point, peaking, RAW histogram and clipping, bursts | forbidden |
 | `imai-id` | lib | Offline species identification; suggestions only; model download opt-in | forbidden |
 | `imai-app` | lib + bin `imai` | The window: eframe/egui, design system (`theme.rs`), logging, OS settings | forbidden |
@@ -45,6 +45,25 @@ RawFile::decode_preview ─▶ zune-jpeg (DCT-scaled) ─▶ fast_image_resize �
 Every read goes through `bytes::Bytes` (bounds-checked); every walk has a hard limit. Fuzz
 targets live in `crates/imai-raw/fuzz`.
 
+## imai-cull
+
+```
+UI thread                           writer thread (one per output folder)
+─────────                           ──────────────────────────────────────
+Book: marks + undo/redo             Ledger: marks + every file Imai wrote (path, size, hash)
+  │  key press ─▶ Change               │
+  └── Command::Marks ───────────────▶  reconcile(photo):
+                                         copy into Picks/ or Rejects/ (verified)
+                                         write the XMP (merge, replace_own)
+                                         remove Imai's earlier copy (remove_own, hash checked)
+                                       save imai-session.json (replace_own)
+      Report::Event / Idle ◀───────────┘   every write reported
+```
+
+`GuardedWriter` is the only writer: `copy_file` (verified, never overwrites), `replace_own`
+and `remove_own` (Imai's recorded files only, refused if changed since), `append_checksums`,
+`clean_stale_temps`. `import` is the same writer with the card as its input.
+
 ## Threads
 
 - **UI thread** (eframe's): handles input, reads state and paints. It never does disk, decode,
@@ -52,7 +71,8 @@ targets live in `crates/imai-raw/fuzz`.
   and the OS queries in `main.rs` (reduced motion, free memory).
 - **Folder listing** (`imai-open`): lists the opened folder and asks whether it is on a card.
 - **Metadata** (`imai-meta-N`, up to 4): read every photo's metadata once; the filmstrip is then
-  sorted by capture time.
+  sorted by capture time. On a card, metadata, every preview size and the RAW histogram share
+  one read of each file (`decoder::CardBytes`, a quarter of the image cache).
 - **Decoding** (`imai-decode-N`, cores − 1, 2–6): the image pipeline (`imai_app::pipeline`).
   Each frame the UI states what it wants, most urgent first: the current photo's screen
   preview, its thumbnail, read-ahead (next 3, previous 1), the full preview when zoomed or for
@@ -60,11 +80,16 @@ targets live in `crates/imai-raw/fuzz`.
   longer wanted is dropped or cancelled. Results wait in least-recently-used caches per level
   (thumb 15 %, screen 55 %, full 30 % of the cache size) until the UI uploads them, a few per
   frame, current photo first.
-- **RAW histogram** (`imai-raw-histogram`): one at a time, for the photo shown for 300 ms.
+- **RAW histogram** (`imai-raw-histogram`): one at a time, for the photo shown for 300 ms. The
+  Close-up's full preview likewise waits until a photo has been shown for 250 ms.
 - **Card watcher** (`imai-watch-card`): for a card, checks once a second that its folder is
   still there.
-- **Saving** (`imai-save`): `imai_cull::save_keepers`, which itself verifies keeper *k* on a
-  second thread while keeper *k + 1* is written.
+- **Cull writer** (`imai-cull-writer`): `imai_cull::worker`, one per output folder; handles the
+  UI's commands in order. When another folder is opened it finishes what it was sent on a
+  closing thread (`imai-cull-close`), so the window never waits.
+- **Import** (`imai-import`): `imai_cull::import`, with progress sent to the Import window.
+- `imai_cull::save_keepers` (Part 3's pipelined saver, verifying keeper *k* while *k + 1* is
+  written) stays in the library for scripting.
 - **Folder chooser** (`imai-list`, `imai-places`): folder listings and the list of drives.
 - **Settings and session writer** (`imai-store`): `imai_app::storage`.
 - **Log writer**: `tracing_appender::non_blocking` writes log lines on its own thread.
@@ -75,10 +100,10 @@ targets live in `crates/imai-raw/fuzz`.
 card / folder ──read-only──▶ imai-raw ──▶ imai-vision / imai-id ──▶ suggestions
                                  │
                                  ▼
-                     imai-app (you decide: P / X)
+                 imai-app (you decide: P / X / stars / labels)
                                  │
                                  ▼
-                  imai-cull::GuardedWriter ──copy──▶ output folder
+          imai-cull worker ─▶ GuardedWriter ──copy, XMP──▶ output folder (Picks/, Rejects/)
 ```
 
 ## Design system

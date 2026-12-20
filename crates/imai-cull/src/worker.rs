@@ -38,6 +38,22 @@ pub enum Command {
     Settings(SaveMode, SessionSettings),
 }
 
+/// Why the writer could not start: one text for the user (which may name the folders), one for
+/// the log (file and folder names only, never full paths).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartError {
+    /// For the user.
+    pub user: String,
+    /// For the log.
+    pub log: String,
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.user)
+    }
+}
+
 /// What the thread reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Report {
@@ -81,9 +97,15 @@ impl CullWorker {
         mode: SaveMode,
         settings: SessionSettings,
         repaint: Arc<dyn Fn() + Send + Sync>,
-    ) -> Result<(Self, SessionDoc), String> {
-        let writer = GuardedWriter::new(input, output).map_err(|e| e.to_string())?;
-        let mut ledger = Ledger::open(writer.output_root(), settings).map_err(|e| e.to_string())?;
+    ) -> Result<(Self, SessionDoc), StartError> {
+        let writer = GuardedWriter::new(input, output).map_err(|e| StartError {
+            user: e.to_string(),
+            log: e.log_text(),
+        })?;
+        let mut ledger = Ledger::open(writer.output_root(), settings).map_err(|e| StartError {
+            user: e.to_string(),
+            log: e.to_string(),
+        })?;
         ledger.set_settings(settings);
         let doc = ledger.doc().clone();
         let (tx, crx) = mpsc::channel::<Command>();
@@ -93,7 +115,10 @@ impl CullWorker {
         let join = std::thread::Builder::new()
             .name("imai-cull-writer".into())
             .spawn(move || run(&writer, ledger, mode, &crx, &rtx, &p, &*repaint))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| StartError {
+                user: e.to_string(),
+                log: e.to_string(),
+            })?;
         Ok((
             Self {
                 tx: Some(tx),

@@ -14,10 +14,16 @@ than a public issue. Include the Imai version, your operating system and the ste
 
 - The folder or card you open, read-only: `imai_raw::MappedFile` maps files read-only, and
   `GuardedWriter::copy_file` opens the file it copies read-only. Nothing opens them for writing.
+  On a card, each file is read into memory once and the same bytes serve its metadata, previews
+  and histogram (`imai_app::decoder::CardBytes`).
+- The card you import from, read-only, in the same way: it is the writer's input.
+- Files Imai wrote earlier and may update: `imai-session.json`, `imai-imports.json` and the XMP
+  sidecars next to its copies, read with an ordinary read before they are replaced.
 
 ## What Imai writes, and where
 
-Nothing is ever written into the folder or card you are culling. The viewer reads the folder
+Nothing is ever written into the folder or card you are culling or importing from. This table
+is every place Imai writes; nothing else in the app calls a file-system write. The viewer reads the folder
 (listing, metadata, embedded previews and, for the RAW histogram, the raw data through
 `rawler`) on worker threads; files on a removable card are copied into memory first. It asks the
 system for free memory (to size the image cache) and the list of drives (for the folder
@@ -25,8 +31,14 @@ chooser) through `sysinfo`, which reads system information only.
 
 | What | Where | Code |
 | --- | --- | --- |
-| Verified keeper copies, sidecars (from a later part) and `imai-checksums.csv` (path, size, xxHash3-128, how it was verified, UTC time; appended, never rewritten) | the output folder you choose | `imai_cull::GuardedWriter` |
-| Settings (`settings.json`: theme, cache size, panel positions, last folders) and session records (`sessions/session-<hash>.json`: each photo's decision by its relative path and size, and the receipts of saved keepers) | `%APPDATA%\Imai` (Windows), `$XDG_CONFIG_HOME/imai` or `~/.config/imai` (Linux) | `imai_app::storage`: Imai-built ASCII names only, temporary file + `fsync` + rename, on its own thread |
+| Verified copies of picks (and of rejects, if chosen) with their sidecars (the camera's JPEG, an XMP from another program), in `Picks/` and `Rejects/`, each mirroring the opened folder's layout | the output folder you choose | `imai_cull::ledger` through `GuardedWriter::copy_file` |
+| XMP sidecars next to those copies (`xmp:Rating`, `xmp:Label`), merged into a copied XMP with every other tag kept | the output folder | `imai_cull::xmp` through `GuardedWriter::replace_own` |
+| `imai-session.json`: schema version, settings, each marked photo's decision, rating and label (by relative path, size and capture time) and the ledger of files Imai wrote (path, size, xxHash3-128) | the output folder's top | `imai_cull::ledger::Ledger::save` through `GuardedWriter::replace_own` |
+| `imai-checksums.csv` (path, size, xxHash3-128, how it was verified, UTC time; appended, never rewritten), for culled and imported copies | the output folder; the import's working and backup folders | `GuardedWriter::append_checksums` |
+| Removing Imai's own earlier copy when a decision changes or is cleared, and Imai's own XMP when it no longer holds a rating or label | the output folder | `GuardedWriter::remove_own` |
+| Removing leftover temporary files (`.imai-tmp-*`, older than ten minutes) from a crash or a pulled drive | the output folder; the import's working folder | `GuardedWriter::clean_stale_temps` |
+| Imported photos and their sidecars, renamed (`{date}_{seq}_{name}` by default) and filed by date; `imai-imports.json` (each import's card name, size, hash and new name, and the next sequence number) | the working folder you choose; the copies also in the backup folder, if chosen | `imai_cull::import` through `GuardedWriter` |
+| Settings (`settings.json`: theme, cache size, panel positions, last folders, saving and import choices) and folder records (`sessions/session-<hash>.json`: each opened folder's output folder and its marks, kept until an output folder is chosen and as a spare copy) | `%APPDATA%\Imai` (Windows), `$XDG_CONFIG_HOME/imai` or `~/.config/imai` (Linux) | `imai_app::storage`: Imai-built ASCII names only, temporary file + `fsync` + rename, on its own thread |
 | Logs: `imai.*.log` (rolling daily, last 14 kept) and the error log `errors.*.jsonl` (warnings and errors as JSON lines, last 90 kept; file names only, never full paths or GPS; see docs/LOGGING.md) | `%LOCALAPPDATA%\Imai\logs` (Windows), `~/Library/Logs/Imai` (macOS), `$XDG_STATE_HOME/imai/logs` or `~/.local/state/imai/logs` (Linux and other Unix) | `imai_app::logging` |
 
 Developer tools that are not shipped also write, only to paths given on their command line:
@@ -60,7 +72,18 @@ incomplete by an interrupted write is ended before new rows are added.
   folder on the way is re-checked after symlinks are resolved;
 - files are written to a temporary name, flushed with `fsync`, then given their final name with
   a hard link, which fails if the name exists (check-then-rename only on file systems without
-  hard links); an existing file is never overwritten, and a failed write leaves nothing behind;
+  hard links); a failed write leaves nothing behind;
+- an existing file is never overwritten, with one exception the owner approved: Imai's own
+  files, which it recorded with their hash (the session file, the import record, its XMP
+  sidecars), are replaced (temporary file, `fsync`, rename over) or removed (Imai's earlier
+  copies) only if they are plain files with no other name and still have the hash Imai
+  recorded. A file changed by anything else since, or one that was already there when Imai went
+  to copy (recorded as *found*), is left alone and reported. Photos from the card are never
+  replaced;
+- a name already taken by a different file gets the next free number (`DSC_0001-2.NEF`,
+  `-3`, …), and the photo's sidecars follow the same number;
+- before a copy, the photo is checked against the size it had when the folder was listed, so a
+  second card with the same file names is not copied in its place;
 - after every operation, successful or refused, the input tree is byte-identical.
 
 ## Network

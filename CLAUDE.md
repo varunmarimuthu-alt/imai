@@ -20,7 +20,10 @@ part. If a task seems to need breaking one, stop and ask the owner.
    (`crates/imai-cull/tests/input_untouched.rs`: same files, bytes, sizes and modification
    times). Every new write path adds a case there.
 4. **Copy, never move.** Write to a temporary name in the destination folder, `fsync`, then
-   rename. Never overwrite an existing file.
+   rename. Never overwrite an existing file. The one exception (approved by the owner in Part
+   4): a file Imai created and recorded with its hash may be replaced or removed through
+   `GuardedWriter::replace_own` / `remove_own`, and only while it still has that hash. Photos
+   copied from the card, and any file Imai did not create, are never overwritten or removed.
 
 ## Responsiveness and privacy
 

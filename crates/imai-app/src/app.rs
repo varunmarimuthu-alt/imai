@@ -628,7 +628,8 @@ impl ImaiApp {
         match v.cull.attach(&root, output, &all, repaint) {
             Ok(()) => {
                 self.settings.last_output = Some(output.to_string_lossy().into_owned());
-                self.status = format!("Saving to {}", output.display());
+                // The status bar names the output folder from now on.
+                self.status.clear();
                 self.save_session(true);
             }
             Err(e) => {
@@ -899,7 +900,9 @@ impl ImaiApp {
                         ui.separator();
                         Self::marks_row(ui, v, &p);
                         ui.separator();
-                        Self::filter_row(ui, v, &p);
+                        // The panel and settings buttons on the right need about 26 units.
+                        let room = ui.available_width() - 26.0 * UNIT;
+                        Self::filter_row(ui, v, &p, room);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if Self::icon_button(
@@ -982,9 +985,48 @@ impl ImaiApp {
     }
 
     /// Filter chips with counts, and a menu for stars and labels.
-    fn filter_row(ui: &mut Ui, v: &mut Viewer, p: &theme::Palette) {
+    fn filter_row(ui: &mut Ui, v: &mut Viewer, p: &theme::Palette, room: f32) {
         let c = v.counts();
         let mut set = None;
+        // Too narrow for the chips: one menu button naming the filter and its count.
+        if room < 60.0 * UNIT {
+            let label = RichText::new(format!(
+                "{} {}…",
+                v.filter.name(),
+                session::thousands(c.shown)
+            ))
+            .small()
+            .color(if v.filter == Filter::All {
+                p.text
+            } else {
+                p.accent
+            });
+            ui.menu_button(label, |ui| {
+                for (f, n) in [
+                    (Filter::All, Some(c.total)),
+                    (Filter::Unmarked, Some(c.unmarked)),
+                    (Filter::Picks, Some(c.picks)),
+                    (Filter::Rejects, Some(c.rejects)),
+                ]
+                .into_iter()
+                .chain((1..=5u8).map(|n| (Filter::RatingAtLeast(n), None)))
+                .chain(Label::ALL.into_iter().map(|l| (Filter::Label(l), None)))
+                {
+                    let text = match n {
+                        Some(n) => format!("{} {}", f.name(), session::thousands(n)),
+                        None => f.name(),
+                    };
+                    if ui.selectable_label(v.filter == f, text).clicked() {
+                        set = Some(f);
+                        ui.close();
+                    }
+                }
+            });
+            if let Some(f) = set {
+                v.set_filter(f);
+            }
+            return;
+        }
         for (f, n) in [
             (Filter::All, c.total),
             (Filter::Unmarked, c.unmarked),
@@ -2460,7 +2502,7 @@ impl eframe::App for ImaiApp {
         if self.show_status_log {
             self.status_log_window(&ctx);
         }
-        self.import_window(&ctx);
+        self.draw_import_window(&ctx);
         if self.picker.is_some() {
             self.picker_window(&ctx);
         }
@@ -2501,6 +2543,16 @@ impl ImaiApp {
         }
     }
 
+    /// The Import window, if open.
+    pub fn import_window(&mut self) -> Option<&mut crate::import::ImportWindow> {
+        self.import.as_mut()
+    }
+
+    /// Shows or hides the list of writes.
+    pub fn show_writes(&mut self) {
+        self.show_status_log = !self.show_status_log;
+    }
+
     /// Opens the Import window.
     pub fn open_import(&mut self) {
         if self.import.is_none() {
@@ -2513,7 +2565,7 @@ impl ImaiApp {
         }
     }
 
-    fn import_window(&mut self, ctx: &egui::Context) {
+    fn draw_import_window(&mut self, ctx: &egui::Context) {
         let Some(w) = &mut self.import else { return };
         let icon = self.icons.import.clone();
         let anchor = (Align2::CENTER_TOP, Vec2::new(0.0, 10.0 * UNIT));

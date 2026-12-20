@@ -122,9 +122,9 @@ fn keyboard_navigation_decisions_undo_and_auto_advance() {
     h.key_press(egui::Key::Home);
     h.step();
     assert_eq!(h.state().viewer.as_ref().unwrap().cur, 0);
-    h.get_by_label("Picks 1");
-    h.get_by_label("Rejects 0");
-    h.get_by_label("Unmarked 29");
+    let c = h.state_mut().viewer.as_mut().unwrap().counts();
+    assert_eq!((c.picks, c.rejects, c.unmarked), (1, 0, 29));
+    h.get_by_label("All 30…");
     // Redo puts the reject back.
     h.key_press_modifiers(
         egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),

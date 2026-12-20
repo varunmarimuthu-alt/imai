@@ -3,7 +3,8 @@
 
 //! Renders the window headless with wgpu and saves PNGs of both themes: the empty window, the
 //! menus and windows, and the viewer on a generated folder (loupe, filmstrip, panels, zoom,
-//! shortcuts sheet, folder chooser, a 1,000-photo filmstrip, docked panels, save summary).
+//! shortcuts sheet, folder chooser, a 1,000-photo filmstrip, docked panels, save summary), and
+//! culling: the output dialog, stars and labels, filters, the list of writes, the Import window.
 //!
 //! Needs a GPU or a software renderer (Mesa lavapipe on Linux, WARP on Windows), so it is
 //! ignored by default. CI's screenshot job runs it:
@@ -36,8 +37,9 @@ use std::time::{Duration, Instant};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use imai_app::session::Decision;
+use imai_app::session::{Decision, Label};
 use imai_app::{AppOptions, ImaiApp};
+use imai_cull::book::Edit;
 
 fn out_dir() -> PathBuf {
     std::env::var_os("IMAI_SCREENSHOT_DIR").map_or_else(
@@ -207,21 +209,67 @@ fn screenshots_of_both_themes() {
         let mut h = build(theme, Some(&birds), Some(settings.path()));
         wait(&mut h);
         h.key_press(egui::Key::Escape); // the skipped pop-up, if any
+        h.step();
         {
             let v = h.state_mut().viewer.as_mut().unwrap();
-            for (i, d) in [
-                (0, Decision::Pick),
-                (1, Decision::Reject),
-                (2, Decision::Pick),
-                (4, Decision::Reject),
+            v.go(0);
+            v.decide(Some(Decision::Pick), false);
+        }
+        // The first decision asks where keepers go.
+        h.step();
+        h.step();
+        std::thread::sleep(Duration::from_millis(200));
+        h.step();
+        save(&mut h, &format!("{name}-output-dialog.png"));
+        let out = tempfile::tempdir().unwrap();
+        let ctx = h.ctx.clone();
+        h.state_mut().start_save(&ctx, &out.path().join("Keepers"));
+        h.key_press(egui::Key::Escape);
+        {
+            let v = h.state_mut().viewer.as_mut().unwrap();
+            for (i, edits) in [
+                (0, vec![Edit::Rate(4), Edit::Label(Some(Label::Green))]),
+                (1, vec![Edit::Decide(Some(Decision::Reject))]),
+                (
+                    2,
+                    vec![
+                        Edit::Decide(Some(Decision::Pick)),
+                        Edit::Rate(2),
+                        Edit::Label(Some(Label::Red)),
+                    ],
+                ),
+                (3, vec![Edit::Rate(5), Edit::Label(Some(Label::Yellow))]),
+                (4, vec![Edit::Decide(Some(Decision::Reject))]),
             ] {
                 v.go(i);
-                v.decide(Some(d), false);
+                for e in edits {
+                    v.mark(e, false);
+                }
             }
             v.go(3);
         }
+        h.state_mut().wait_writes(Duration::from_secs(30));
         wait(&mut h);
         save(&mut h, &format!("{name}-viewer.png"));
+
+        // Filtered to picks, and the list of writes.
+        h.get_by_label("All 24…").click();
+        h.step();
+        save(&mut h, &format!("{name}-filter-menu.png"));
+        h.get_by_label("Picks 2").click();
+        wait(&mut h);
+        save(&mut h, &format!("{name}-filter-picks.png"));
+        h.state_mut()
+            .viewer
+            .as_mut()
+            .unwrap()
+            .set_filter(imai_app::session::Filter::All);
+        h.step();
+        h.state_mut().show_writes();
+        wait(&mut h);
+        save(&mut h, &format!("{name}-writes.png"));
+        h.state_mut().show_writes();
+        h.step();
 
         h.key_press(egui::Key::Z);
         wait(&mut h);
@@ -244,10 +292,8 @@ fn screenshots_of_both_themes() {
         wait(&mut h);
         save(&mut h, &format!("{name}-docked.png"));
 
-        // Saving the picks: the summary.
-        let out = tempfile::tempdir().unwrap();
-        let ctx = h.ctx.clone();
-        h.state_mut().start_save(&ctx, &out.path().join("Keepers"));
+        // Save keepers: the summary.
+        h.state_mut().save_now();
         let t = Instant::now();
         while h.state().summary().is_none() {
             h.step();
@@ -255,6 +301,39 @@ fn screenshots_of_both_themes() {
             std::thread::sleep(Duration::from_millis(10));
         }
         save(&mut h, &format!("{name}-save-summary.png"));
+        h.key_press(egui::Key::Escape);
+        h.step();
+
+        // The Import window, empty and after an import.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::I);
+        h.step();
+        h.step();
+        save(&mut h, &format!("{name}-import.png"));
+        let work = tempfile::tempdir().unwrap();
+        {
+            let w = h.state_mut().import_window().unwrap();
+            w.set_folder(imai_app::import::Target::Card, birds.clone());
+            w.set_folder(
+                imai_app::import::Target::Working,
+                work.path().join("Photos"),
+            );
+            w.set_folder(imai_app::import::Target::Backup, work.path().join("Backup"));
+        }
+        let ctx = h.ctx.clone();
+        h.state_mut().import_window().unwrap().start(&ctx);
+        let t = Instant::now();
+        while h
+            .state_mut()
+            .import_window()
+            .is_some_and(|w| w.report().is_none())
+        {
+            h.step();
+            assert!(t.elapsed() < Duration::from_mins(1));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        h.step();
+        h.step();
+        save(&mut h, &format!("{name}-import-done.png"));
         drop(h);
 
         // A thousand photos, deep in the filmstrip.
