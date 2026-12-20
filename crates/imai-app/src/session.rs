@@ -636,7 +636,7 @@ mod tests {
         // The card is gone entirely: everything is held.
         drop(dir);
         let (run, held) = check_identity(run, &identity);
-        assert!(run.is_empty());
+        assert_eq!(owners(&run), Vec::<String>::new());
         assert_eq!(held.len(), 2);
     }
 
