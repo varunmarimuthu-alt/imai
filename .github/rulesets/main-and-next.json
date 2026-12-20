@@ -63,6 +63,9 @@
             "context": "REUSE (SPDX headers)"
           },
           {
+            "context": "Third-party notices up to date"
+          },
+          {
             "context": "audit"
           },
           {
