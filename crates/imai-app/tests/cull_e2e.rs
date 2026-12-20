@@ -246,7 +246,14 @@ fn a_full_cull_of_500_files_end_to_end() {
 
     // Every copy is in the checksum list; the session file records the marks.
     let sums = std::fs::read_to_string(out.join("imai-checksums.csv")).unwrap();
-    let copies = expected.iter().filter(|p| !p.ends_with(".xmp")).count();
+    let copies = expected
+        .iter()
+        .filter(|p| {
+            !Path::new(p)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("xmp"))
+        })
+        .count();
     assert!(
         sums.lines().count() > copies,
         "{} lines",
