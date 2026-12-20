@@ -252,6 +252,16 @@ fn saving_keepers_copies_raws_and_sidecars_and_shows_the_summary() {
     let out = tempfile::tempdir().unwrap();
     let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
     wait_ready(&mut h);
+    // Saved through a symlink, the folder as chosen differs from the writer's resolved root
+    // (as every folder does on Windows, where it resolves to `\\?\D:\...`).
+    #[cfg(unix)]
+    let chosen = {
+        let link = out.path().with_extension("link");
+        std::os::unix::fs::symlink(out.path(), &link).unwrap();
+        link
+    };
+    #[cfg(not(unix))]
+    let chosen = out.path().to_path_buf();
     // Pick photo 5 (DSC_0005.NEF has a JPEG sidecar) and the pre-capture JPEG (PRE_0010).
     let v = h.state_mut().viewer.as_mut().unwrap();
     let i5 = v
@@ -271,12 +281,16 @@ fn saving_keepers_copies_raws_and_sidecars_and_shows_the_summary() {
     v.go(i10);
     v.decide(Some(Decision::Pick), false);
     let ctx = h.ctx.clone();
-    h.state_mut().start_save(&ctx, out.path().to_path_buf());
+    h.state_mut().start_save(&ctx, chosen.clone());
     pump(&mut h, |h| {
         !h.state().is_saving() && h.state().summary().is_some()
     });
     let s = h.state().summary().unwrap().clone();
     assert_eq!((s.copied, s.already), (3, 0), "{}", s.headline());
+    // The receipts are in the session record, by photo.
+    let record = &h.state().viewer.as_ref().unwrap().session.record;
+    assert_eq!(record.photos["DSC_0005.NEF"].saved.len(), 2);
+    assert_eq!(record.photos["PRE_0010.JPG"].saved.len(), 1);
     for name in ["DSC_0005.NEF", "DSC_0005.JPG", "PRE_0010.JPG"] {
         assert_eq!(
             std::fs::read(out.path().join(name)).unwrap(),
@@ -288,12 +302,14 @@ fn saving_keepers_copies_raws_and_sidecars_and_shows_the_summary() {
     assert_eq!(list.lines().count(), 4);
     h.get_by_label_contains("3 keeper files copied and verified to");
     // Saving again: everything is already there.
-    h.state_mut().start_save(&ctx, out.path().to_path_buf());
+    h.state_mut().start_save(&ctx, chosen.clone());
     pump(&mut h, |h| {
         !h.state().is_saving() && h.state().summary().is_some()
     });
     let s = h.state().summary().unwrap();
     assert_eq!((s.copied, s.already), (0, 3));
+    #[cfg(unix)]
+    std::fs::remove_file(&chosen).unwrap();
 }
 
 #[test]

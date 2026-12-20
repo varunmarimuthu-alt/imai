@@ -143,18 +143,20 @@ impl Session {
             })
     }
 
-    /// Records the receipts of a save.
-    pub fn record_saved(&mut self, output: &Path, saved: &[(String, imai_cull::CopyReceipt)]) {
+    /// Records the receipts of a save. `output` is the folder as the user chose it (kept in
+    /// the record); `root` is the writer's resolved output root, which receipts' paths start
+    /// with.
+    pub fn record_saved(
+        &mut self,
+        output: &Path,
+        root: &Path,
+        saved: &[(String, imai_cull::CopyReceipt)],
+    ) {
         for (rel, r) in saved {
             let Some(e) = self.record.photos.get_mut(rel) else {
                 continue;
             };
-            let dest = r
-                .final_path
-                .strip_prefix(output)
-                .map_or_else(|_| r.final_path.clone(), Path::to_path_buf)
-                .to_string_lossy()
-                .replace('\\', "/");
+            let dest = rel_to(root, &r.final_path);
             let keeper = SavedKeeper {
                 dest,
                 output: output.to_string_lossy().into_owned(),
@@ -169,10 +171,67 @@ impl Session {
         self.dirty = true;
     }
 
+    /// How many of these photos' files (originals and sidecars) have a verified copy in
+    /// `output`, from this save or an earlier one.
+    pub fn saved_files<'a>(
+        &self,
+        photos: impl IntoIterator<Item = &'a Photo>,
+        output: &Path,
+    ) -> usize {
+        let output = output.to_string_lossy();
+        photos
+            .into_iter()
+            .filter_map(|p| {
+                self.record
+                    .photos
+                    .get(&p.rel)
+                    .filter(|e| e.bytes == p.bytes)
+            })
+            .map(|e| {
+                let mut dests: Vec<&str> = e
+                    .saved
+                    .iter()
+                    .filter(|k| k.output == output)
+                    .map(|k| k.dest.as_str())
+                    .collect();
+                dests.sort_unstable();
+                dests.dedup();
+                // A photo has at most two files: the original and its JPEG sidecar.
+                dests.len().min(2)
+            })
+            .sum()
+    }
+
     /// The record as JSON.
     pub fn to_json(&self) -> Vec<u8> {
         serde_json::to_vec(&self.record).unwrap_or_default()
     }
+}
+
+/// A receipt's path relative to the writer's output root, `/`-separated. Compared by
+/// components, so it works with Windows' `\\?\` form of a resolved path, which the folder the
+/// user chose does not have.
+pub fn rel_to(root: &Path, final_path: &Path) -> String {
+    final_path
+        .strip_prefix(root)
+        .map_or_else(|_| final_path.to_path_buf(), Path::to_path_buf)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The photo (relative path) a receipt belongs to: the job whose destination it is.
+pub fn owner_of<'a>(
+    owners: &'a [(String, imai_cull::Job)],
+    root: &Path,
+    final_path: &Path,
+) -> Option<&'a str> {
+    let rel = final_path.strip_prefix(root).ok()?;
+    owners
+        .iter()
+        .find(|(_, j)| j.dest.as_path() == rel)
+        .map(|(owner, _)| owner.as_str())
 }
 
 /// The copies a save makes for the picked photos: each RAW (or standalone JPEG) and a RAW's
@@ -222,8 +281,11 @@ pub struct SaveTask {
 
 /// What a finished save reports.
 pub struct SaveOutcome {
-    /// The output folder.
+    /// The output folder, as chosen.
     pub output: PathBuf,
+    /// The writer's resolved output root, which receipts' paths start with (`None` if the
+    /// save could not start).
+    pub root: Option<PathBuf>,
     /// The writer's report, or why the save could not start.
     pub report: Result<imai_cull::SaveReport, String>,
     /// Photo (relative path) for each job, in job order.
@@ -246,7 +308,9 @@ impl SaveTask {
         let spawned = std::thread::Builder::new()
             .name("imai-save".into())
             .spawn(move || {
-                let report = imai_cull::GuardedWriter::new(&input, &out)
+                let writer = imai_cull::GuardedWriter::new(&input, &out);
+                let root = writer.as_ref().ok().map(|w| w.output_root().to_path_buf());
+                let report = writer
                     .map_err(|e| {
                         tracing::error!(
                             op = "save_keepers",
@@ -266,6 +330,7 @@ impl SaveTask {
                     });
                 let _ = tx.send(SaveOutcome {
                     output: out,
+                    root,
                     report,
                     owners: jobs,
                 });
@@ -306,8 +371,9 @@ pub struct Summary {
     pub cache_verified: Vec<String>,
     /// Keeper files not copied, with why.
     pub not_copied: Vec<(String, String)>,
-    /// Destinations where a different file already exists (skip, or save under a number).
-    pub conflicts: Vec<imai_cull::Job>,
+    /// Destinations where a different file already exists (skip, or save under a number),
+    /// with the photo (relative path) each belongs to.
+    pub conflicts: Vec<(String, imai_cull::Job)>,
     /// Why the save could not start, if it could not.
     pub error: Option<String>,
 }
@@ -415,6 +481,80 @@ mod tests {
         let jobs = jobs_for(&[a, b], &s);
         let dests: Vec<_> = jobs.iter().map(|(_, j)| j.dest.clone()).collect();
         assert_eq!(dests, vec![PathBuf::from("A.NEF"), PathBuf::from("A.JPG")]);
+    }
+
+    fn receipt(final_path: &str) -> imai_cull::CopyReceipt {
+        imai_cull::CopyReceipt {
+            final_path: PathBuf::from(final_path),
+            bytes: 10,
+            xxh3_128: 1,
+            verified: imai_cull::Verified::FromDisk,
+            status: imai_cull::CopyStatus::Copied,
+        }
+    }
+
+    /// Regression: receipts were matched to photos by joining the folder as chosen with each
+    /// destination, but receipts carry the writer's resolved root (on Windows `\\?\D:\...`,
+    /// on Linux any path through a symlink), so nothing matched and no receipt was recorded.
+    /// The resolved root is now used, and destinations compare by components.
+    #[test]
+    fn receipts_match_their_photos_through_the_resolved_root() {
+        let root = Path::new("/real/Keepers");
+        let owners = vec![
+            (
+                "sub/A.NEF".to_owned(),
+                imai_cull::Job {
+                    src: PathBuf::from("/card/sub/A.NEF"),
+                    dest: PathBuf::from("sub/A.NEF"),
+                },
+            ),
+            (
+                "sub/A.NEF".to_owned(),
+                imai_cull::Job {
+                    src: PathBuf::from("/card/sub/A.JPG"),
+                    dest: PathBuf::from("sub/A.JPG"),
+                },
+            ),
+        ];
+        assert_eq!(
+            owner_of(&owners, root, Path::new("/real/Keepers/sub/A.JPG")),
+            Some("sub/A.NEF")
+        );
+        assert_eq!(
+            owner_of(&owners, root, Path::new("/elsewhere/sub/A.JPG")),
+            None
+        );
+        assert_eq!(
+            rel_to(root, Path::new("/real/Keepers/sub/A.JPG")),
+            "sub/A.JPG"
+        );
+
+        let mut s = Session::new(Path::new("/card"), None);
+        let a = photo("sub/A.NEF", 10, true);
+        let b = photo("B.NEF", 20, false);
+        s.decide(&a, Some(Decision::Pick));
+        s.decide(&b, Some(Decision::Pick));
+        let chosen = Path::new("/link/Keepers");
+        s.record_saved(
+            chosen,
+            root,
+            &[
+                ("sub/A.NEF".to_owned(), receipt("/real/Keepers/sub/A.NEF")),
+                ("sub/A.NEF".to_owned(), receipt("/real/Keepers/sub/A.JPG")),
+            ],
+        );
+        let saved = &s.record.photos["sub/A.NEF"].saved;
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[0].dest, "sub/A.NEF");
+        assert_eq!(saved[0].output, "/link/Keepers");
+        // A later save (a resume) of B adds to what is counted as saved in that folder.
+        s.record_saved(
+            chosen,
+            root,
+            &[("B.NEF".to_owned(), receipt("/real/Keepers/B.NEF"))],
+        );
+        assert_eq!(s.saved_files([&a, &b], chosen), 3);
+        assert_eq!(s.saved_files([&a, &b], Path::new("/other")), 0);
     }
 
     #[test]
