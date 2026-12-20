@@ -142,7 +142,7 @@ pub fn save_keepers(
     if !report.copied.is_empty()
         && let Err(e) = writer.append_checksums(&report.copied)
     {
-        tracing::error!(op = "checksum_list", error = %e, "checksum list not written");
+        tracing::error!(op = "checksum_list", error = %e.log_text(), "checksum list not written");
         report.checksum_error = Some(e);
     }
     report
@@ -167,7 +167,7 @@ fn assemble(jobs: &[Job], mut results: Vec<(usize, Result<CopyReceipt, CullError
                 tracing::error!(
                     op = "save_keeper",
                     file = %file_name(&job.src),
-                    error = %e,
+                    error = %e.log_text(),
                     "keeper not saved; stopping the save"
                 );
                 report.failed.push((job.clone(), e));

@@ -247,7 +247,14 @@ impl SaveTask {
             .name("imai-save".into())
             .spawn(move || {
                 let report = imai_cull::GuardedWriter::new(&input, &out)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| {
+                        tracing::error!(
+                            op = "save_keepers",
+                            error = %e.log_text(),
+                            "save could not start"
+                        );
+                        e.to_string()
+                    })
                     .map(|w| {
                         let only: Vec<imai_cull::Job> =
                             jobs.iter().map(|(_, j)| j.clone()).collect();
@@ -257,9 +264,6 @@ impl SaveTask {
                             s.load(Ordering::Relaxed)
                         })
                     });
-                if let Err(e) = &report {
-                    tracing::error!(op = "save_keepers", error = %e, "save could not start");
-                }
                 let _ = tx.send(SaveOutcome {
                     output: out,
                     report,

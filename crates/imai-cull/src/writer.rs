@@ -75,6 +75,44 @@ pub enum CullError {
     },
 }
 
+impl CullError {
+    /// The error for the log: like its `Display`, but with file names instead of full paths,
+    /// which name the user's folders (docs/LOGGING.md, *Never in a log*).
+    pub fn log_text(&self) -> String {
+        match self {
+            Self::Overlap { .. } => "the output folder overlaps the input folder".to_owned(),
+            Self::BadDestination(p) => {
+                format!(
+                    "refusing destination {}: not a plain relative path",
+                    name(p)
+                )
+            }
+            Self::Escapes(p) => format!(
+                "refusing to write {}: it resolves outside the output folder or into the input",
+                name(p)
+            ),
+            Self::Exists(p) => format!("{} already exists; Imai never overwrites", name(p)),
+            Self::VerifyMismatch { src, .. } => format!(
+                "the copy of {} did not match the source; it was not saved",
+                name(src)
+            ),
+            Self::SourceChanged(p) => format!(
+                "{} changed or disappeared while it was being copied; it was not saved",
+                name(p)
+            ),
+            Self::Io { op, path, source } => format!("{op} {}: {source}", name(path)),
+        }
+    }
+}
+
+/// A path's last component, for logs and messages that must not show full paths.
+fn name(p: &Path) -> String {
+    p.file_name().map_or_else(
+        || "(no name)".to_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
 /// How a copy's read-back reached the data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verified {
@@ -288,7 +326,7 @@ impl GuardedWriter {
         if is_within(&output, &input)? || is_within(&input, &output)? {
             return Err(overlap());
         }
-        tracing::debug!(input = %input.display(), output = %output.display(), "guarded writer ready");
+        tracing::debug!(output = %name(&output), "guarded writer ready");
         Ok(Self { input, output })
     }
 
@@ -607,7 +645,7 @@ fn read_back(path: &Path) -> Result<(u64, u128, Verified), CullError> {
     };
     tracing::warn!(
         op = "verify_copy",
-        file = %path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+        file = %name(path),
         reason = %why,
         "copy verified from the file cache, not the drive"
     );
@@ -983,7 +1021,7 @@ fn publish_no_replace(tmp: &Path, target: &Path) -> Result<(), CullError> {
     match fs::hard_link(tmp, target) {
         Ok(()) => {
             if let Err(e) = fs::remove_file(tmp) {
-                tracing::warn!(tmp = %tmp.display(), error = %e, "temporary file left behind");
+                tracing::warn!(op = "copy", file = %name(tmp), error = %e, "temporary file left behind");
             }
             Ok(())
         }
@@ -1005,7 +1043,7 @@ fn publish_no_replace(tmp: &Path, target: &Path) -> Result<(), CullError> {
 fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     if let Err(e) = File::open(dir).and_then(|d| d.sync_all()) {
-        tracing::warn!(dir = %dir.display(), error = %e, "folder fsync failed");
+        tracing::warn!(op = "copy", folder = %name(dir), error = %e, "folder fsync failed");
     }
     #[cfg(not(unix))]
     let _ = dir;
@@ -1094,6 +1132,32 @@ mod tests {
         assert_eq!(utc_text(951_782_400), "2000-02-29T00:00:00Z");
         assert_eq!(csv_field("Picks/a.nef"), "Picks/a.nef");
         assert_eq!(csv_field("a,b \"c\".nef"), "\"a,b \"\"c\"\".nef\"");
+    }
+
+    #[test]
+    fn log_text_has_no_full_paths() {
+        let errors = [
+            CullError::Overlap {
+                input: PathBuf::from("/media/alice/CARD"),
+                output: PathBuf::from("/home/alice/Pictures"),
+            },
+            CullError::Io {
+                op: "read",
+                path: PathBuf::from("/home/alice/Pictures/Picks/DSC_1.NEF"),
+                source: io::Error::other("I/O error"),
+            },
+            CullError::VerifyMismatch {
+                src: PathBuf::from("/media/alice/CARD/DSC_1.NEF"),
+                dest: PathBuf::from("/home/alice/Pictures/DSC_1.NEF"),
+            },
+            CullError::SourceChanged(PathBuf::from("/media/alice/CARD/DSC_1.NEF")),
+            CullError::Exists(PathBuf::from("/home/alice/Pictures/DSC_1.NEF")),
+        ];
+        for e in &errors {
+            let t = e.log_text();
+            assert!(!t.contains("alice"), "{t}");
+        }
+        assert_eq!(errors[1].log_text(), "read DSC_1.NEF: I/O error");
     }
 
     #[test]
