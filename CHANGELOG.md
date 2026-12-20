@@ -6,6 +6,9 @@ All notable changes. Versions follow `major.minor.patch`.
 
 ## Unreleased — 2.0.0-alpha.2 RAW engine
 
+- Imai now keeps an error log (`errors.YYYY-MM-DD.jsonl` in its log folder): every warning and
+  error with what Imai was doing, on which file, camera and format, and why it failed. It stays
+  on your computer; send it with a problem report to help fix it.
 - Every photo now has a histogram: from the raw sensor data where it can be decoded, otherwise
   from the camera's JPEG (for example Nikon HE and HE*, whose licensed codec has no open
   decoder), labelled so you always know which you are looking at. The RAW histogram is also

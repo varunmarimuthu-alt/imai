@@ -11,7 +11,7 @@ use anyhow::Context as _;
 use imai_app::{AppOptions, ICON_PNG, ImaiApp};
 
 fn main() -> anyhow::Result<()> {
-    let _log_guard = imai_app::logging::init();
+    let _log_guards = imai_app::logging::init();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Imai starting");
 
     // Decided before the window exists, so the OS query never runs on the UI thread.
