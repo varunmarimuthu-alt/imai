@@ -128,7 +128,9 @@ compiles in CI but has no test of a removable drive.
 - Focus: 11 of 12 have a box. Checked by eye on the previews: on the bird for single-point AF
   (centre) and the two larger-area shots. Auto-area: one file records no coordinates (correctly
   reported as none); three flight frames have a box beside the bird, matching the bytes in the
-  file exactly, so it is what the camera recorded. Whether to show those is the owner's call.
+  file exactly, so it is what the camera recorded. Owner's decision: hide boxes in automatic
+  AF-area modes on every brand (Nikon AFAreaMode 197; Canon AFAreaMode 4, 6, 22; Sony
+  AFAreaModeSetting 0 Wide), mode values from ExifTool's tables.
 - Found and fixed: the Z 8 keeps NEFCompression in tag 0x0051, not 0x0093, so HE* went
   undetected and the histogram error was rawler's raw message. Now "High Efficiency*" and the
   clean "not supported" message.

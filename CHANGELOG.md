@@ -22,8 +22,10 @@ All notable changes. Versions follow `major.minor.patch`.
   preview inside a file is damaged, the next largest is shown instead.
 - Photos on a memory card are copied into memory before they are read, so pulling the card
   out by mistake cannot crash Imai. Nothing is ever written to the card.
-- A focus box is shown only where Imai is sure where it goes: not for Canon compacts, and for
-  Sony without a box size unless the camera marked it valid.
+- A focus box is shown only where Imai is sure where it goes: not in automatic AF-area modes
+  (Nikon Auto-area, Canon Auto, Face + Tracking and Whole Area AF, Sony Wide), where the
+  recorded point can sit beside a moving bird; not for Canon compacts; and for Sony without a
+  box size unless the camera marked it valid.
 - Built and tested on Windows and Linux; the code is ready for macOS, which comes later.
 - `imai-cli inspect <file>` prints everything Imai reads from a file as JSON.
 
