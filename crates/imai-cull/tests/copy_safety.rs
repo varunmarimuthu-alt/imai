@@ -1,0 +1,240 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Keeper copy safety (Part 3 addendum): every copy is verified before it gets its final name,
+//! and every fault ends in a clear error with no file under the final name and no temporary
+//! file left behind. Faults are injected with `imai_cull::writer::hooks` (the `test-hooks`
+//! feature, test builds only).
+
+#![allow(clippy::unwrap_used, clippy::cast_possible_truncation)]
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use imai_cull::writer::hooks::{self, Stage};
+use imai_cull::{CopyStatus, CullError, GuardedWriter, Verified};
+
+struct Setup {
+    _tmp: tempfile::TempDir,
+    src: PathBuf,
+    out: PathBuf,
+    w: GuardedWriter,
+}
+
+/// A source folder with one 3 MiB file (several copy chunks) and an output folder.
+fn setup() -> Setup {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("card");
+    fs::create_dir_all(&input).unwrap();
+    let src = input.join("DSC_8172.NEF");
+    let body: Vec<u8> = (0..3 * 1024 * 1024u32)
+        .map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    fs::write(&src, body).unwrap();
+    let out = tmp.path().join("culled");
+    let w = GuardedWriter::new(&input, &out).unwrap();
+    Setup {
+        _tmp: tmp,
+        src,
+        out,
+        w,
+    }
+}
+
+/// No temporary files anywhere under `dir`.
+fn assert_no_temp_files(dir: &Path) {
+    for e in fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        assert!(
+            !e.file_name().to_string_lossy().starts_with(".imai-tmp-"),
+            "temporary file left: {}",
+            p.display()
+        );
+        if p.is_dir() {
+            assert_no_temp_files(&p);
+        }
+    }
+}
+
+/// Nothing under the final name, and no temporary files anywhere in the output.
+fn assert_nothing_published(out: &Path, dest: &str) {
+    assert!(!out.join(dest).exists(), "{dest} must not exist");
+    assert_no_temp_files(out);
+}
+
+#[test]
+fn a_verified_copy_matches_and_has_a_receipt() {
+    let s = setup();
+    let r =
+        s.w.copy_file(&s.src, Path::new("Picks/DSC_8172.NEF"))
+            .unwrap();
+    assert_eq!(r.status, CopyStatus::Copied);
+    assert_eq!(fs::read(&r.final_path).unwrap(), fs::read(&s.src).unwrap());
+    assert_eq!(r.bytes, 3 * 1024 * 1024);
+    assert_eq!(r.hash_hex().len(), 32);
+    // On CI runners (ext4 on Linux, NTFS on Windows) the cache bypass must work.
+    if std::env::var_os("CI").is_some() && cfg!(any(target_os = "linux", windows)) {
+        assert_eq!(r.verified, Verified::FromDisk);
+    }
+    eprintln!("verified: {:?}", r.verified);
+}
+
+#[test]
+fn a_byte_flipped_before_verifying_is_caught() {
+    let s = setup();
+    hooks::set(|stage| {
+        if let Stage::BeforeVerify { tmp } = stage {
+            let mut b = fs::read(tmp)?;
+            b[1_500_000] ^= 0x01;
+            fs::write(tmp, b)?;
+        }
+        Ok(())
+    });
+    let err = s.w.copy_file(&s.src, Path::new("Picks/a.NEF")).unwrap_err();
+    hooks::clear();
+    assert!(matches!(err, CullError::VerifyMismatch { .. }), "{err}");
+    assert_nothing_published(&s.out, "Picks/a.NEF");
+}
+
+#[test]
+fn a_source_shortened_mid_copy_is_refused() {
+    let s = setup();
+    hooks::set(|stage| {
+        if let Stage::Copying { src, .. } = stage {
+            let f = fs::OpenOptions::new().write(true).open(src)?;
+            f.set_len(1024)?;
+        }
+        Ok(())
+    });
+    let err = s.w.copy_file(&s.src, Path::new("Picks/a.NEF")).unwrap_err();
+    hooks::clear();
+    assert!(matches!(err, CullError::SourceChanged(_)), "{err}");
+    assert_nothing_published(&s.out, "Picks/a.NEF");
+}
+
+#[test]
+fn a_source_deleted_mid_copy_is_refused() {
+    let s = setup();
+    hooks::set(|stage| {
+        if let Stage::Copying { src, .. } = stage {
+            fs::remove_file(src)?;
+        }
+        Ok(())
+    });
+    let err = s.w.copy_file(&s.src, Path::new("Picks/a.NEF")).unwrap_err();
+    hooks::clear();
+    assert!(
+        matches!(err, CullError::SourceChanged(_) | CullError::Io { .. }),
+        "{err}"
+    );
+    assert_nothing_published(&s.out, "Picks/a.NEF");
+}
+
+#[test]
+fn a_full_destination_fails_cleanly() {
+    let s = setup();
+    hooks::set(|stage| match stage {
+        Stage::Copying { .. } => Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            "no space left on device (simulated)",
+        )),
+        Stage::BeforeVerify { .. } => Ok(()),
+    });
+    let err = s.w.copy_file(&s.src, Path::new("Picks/a.NEF")).unwrap_err();
+    hooks::clear();
+    assert!(matches!(err, CullError::Io { .. }), "{err}");
+    assert!(err.to_string().contains("no space"), "{err}");
+    assert_nothing_published(&s.out, "Picks/a.NEF");
+}
+
+#[test]
+fn the_destination_removed_mid_write_fails_cleanly() {
+    let s = setup();
+    hooks::set(|stage| {
+        if let Stage::Copying { tmp, .. } = stage {
+            fs::remove_file(tmp)?;
+        }
+        Ok(())
+    });
+    let err = s.w.copy_file(&s.src, Path::new("Picks/a.NEF")).unwrap_err();
+    hooks::clear();
+    assert!(matches!(err, CullError::Io { .. }), "{err}");
+    assert_nothing_published(&s.out, "Picks/a.NEF");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_only_destination_fails_cleanly() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let s = setup();
+    let picks = s.out.join("Picks");
+    fs::create_dir(&picks).unwrap();
+    fs::set_permissions(&picks, fs::Permissions::from_mode(0o555)).unwrap();
+    // Root ignores folder permissions: nothing to test there.
+    if fs::write(picks.join("probe"), b"x").is_ok() {
+        eprintln!("running as root: read-only folders are writable; skipped");
+        return;
+    }
+    let err = s.w.copy_file(&s.src, Path::new("Picks/a.NEF")).unwrap_err();
+    fs::set_permissions(&picks, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(err, CullError::Io { .. }), "{err}");
+    assert_nothing_published(&s.out, "Picks/a.NEF");
+}
+
+#[test]
+fn an_identical_file_counts_as_saved_and_a_different_one_is_refused() {
+    let s = setup();
+    let first = s.w.copy_file(&s.src, Path::new("Picks/a.NEF")).unwrap();
+    let again = s.w.copy_file(&s.src, Path::new("Picks/a.NEF")).unwrap();
+    assert_eq!(again.status, CopyStatus::AlreadySaved);
+    assert_eq!(again.xxh3_128, first.xxh3_128);
+
+    // Same size, one byte different: refused, and the file there is untouched.
+    let mut other = fs::read(&s.src).unwrap();
+    other[0] ^= 0xFF;
+    s.w.write_bytes(Path::new("Picks/b.NEF"), &other).unwrap();
+    let err = s.w.copy_file(&s.src, Path::new("Picks/b.NEF")).unwrap_err();
+    assert!(matches!(err, CullError::Exists(_)), "{err}");
+    assert_eq!(fs::read(s.out.join("Picks/b.NEF")).unwrap(), other);
+}
+
+#[test]
+fn an_interrupted_save_stops_after_the_current_file_and_resumes() {
+    use imai_cull::{Job, save_keepers};
+    let s = setup();
+    let card = s.src.parent().unwrap().to_path_buf();
+    let jobs: Vec<Job> = (0..4)
+        .map(|i| {
+            let src = card.join(format!("DSC_{i}.NEF"));
+            fs::write(&src, vec![u8::try_from(i).unwrap(); 200_000 + i * 1000]).unwrap();
+            Job {
+                src,
+                dest: PathBuf::from(format!("Picks/DSC_{i}.NEF")),
+            }
+        })
+        .collect();
+    // The card "goes away" while the third keeper is copied.
+    let mut copies = 0;
+    hooks::set(move |stage| {
+        if let Stage::Copying { .. } = stage {
+            copies += 1;
+            if copies == 3 {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "card removed"));
+            }
+        }
+        Ok(())
+    });
+    let report = save_keepers(&s.w, &jobs, || false);
+    hooks::clear();
+    assert_eq!(report.copied.len(), 2);
+    assert_eq!(report.failed.as_ref().unwrap().0, jobs[2]);
+    assert_eq!(report.not_attempted, vec![jobs[3].clone()]);
+    assert_eq!(report.not_copied().len(), 2);
+    assert_nothing_published(&s.out, "Picks/DSC_2.NEF");
+
+    let resumed = save_keepers(&s.w, &jobs, || false);
+    assert_eq!((resumed.already_saved.len(), resumed.copied.len()), (2, 2));
+    let list = fs::read_to_string(s.out.join("imai-checksums.csv")).unwrap();
+    assert_eq!(list.lines().count(), 1 + 4, "one row per keeper:\n{list}");
+}

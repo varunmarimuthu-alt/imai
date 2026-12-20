@@ -101,7 +101,7 @@ fn copies_leave_the_input_byte_identical() {
 
     let src = f.input.join("DCIM/100NZ8__/DSC_0003.NEF");
     let out = w.copy_file(&src, Path::new("Picks/DSC_0003.NEF")).unwrap();
-    assert_eq!(fs::read(&out).unwrap(), fs::read(&src).unwrap());
+    assert_eq!(fs::read(&out.final_path).unwrap(), fs::read(&src).unwrap());
     w.copy_file(&f.input.join("empty.bin"), Path::new("empty.bin"))
         .unwrap();
     w.write_bytes(Path::new("Picks/DSC_0003.xmp"), b"<x:xmpmeta/>")
@@ -346,5 +346,65 @@ fn refuses_output_through_a_bind_mount_of_the_input() {
         let err = w.write_bytes(Path::new(dest), b"x").unwrap_err();
         assert!(matches!(err, CullError::Escapes(_)), "{dest}: {err}");
     }
+    assert_eq!(snapshot(&f.input), before);
+}
+
+/// Part 3 write paths: a save with the checksum list, an already-saved keeper, a conflict, and
+/// a resumed save. The card stays byte-identical throughout.
+#[test]
+fn saving_resuming_and_the_checksum_list_leave_the_input_byte_identical() {
+    use imai_cull::{Job, save_keepers};
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    let jobs: Vec<Job> = (0..5)
+        .map(|i| Job {
+            src: f.input.join(format!("DCIM/100NZ8__/DSC_000{i}.NEF")),
+            dest: PathBuf::from(format!("Picks/DSC_000{i}.NEF")),
+        })
+        .collect();
+
+    // An interrupted save: stopped after two keepers.
+    let mut n = 0;
+    let first = save_keepers(&w, &jobs, || {
+        n += 1;
+        n > 2
+    });
+    assert_eq!((first.copied.len(), first.not_attempted.len()), (2, 3));
+    assert_eq!(snapshot(&f.input), before);
+
+    // Resume: the two already there count as saved, the other three are copied.
+    let second = save_keepers(&w, &jobs, || false);
+    assert_eq!((second.already_saved.len(), second.copied.len()), (2, 3));
+    assert!(second.failed.is_none() && second.conflicts.is_empty());
+    let list = fs::read_to_string(f.output.join("imai-checksums.csv")).unwrap();
+    assert_eq!(list.lines().count(), 1 + 5, "{list}");
+    assert!(list.starts_with("path,bytes,xxh3_128,verified,written_utc\n"));
+    assert!(list.contains("Picks/DSC_0004.NEF,"));
+
+    // A different file under a keeper's name is a conflict and stays untouched.
+    let mut other = fs::read(&jobs[0].src).unwrap();
+    other[10] ^= 0xFF;
+    w.write_bytes(Path::new("Other/DSC_0000.NEF"), &other)
+        .unwrap();
+    let clash = Job {
+        src: jobs[0].src.clone(),
+        dest: PathBuf::from("Other/DSC_0000.NEF"),
+    };
+    let third = save_keepers(&w, std::slice::from_ref(&clash), || false);
+    assert_eq!(third.conflicts, vec![clash]);
+    assert_eq!(
+        fs::read(f.output.join("Other/DSC_0000.NEF")).unwrap(),
+        other
+    );
+    assert_eq!(
+        fs::read_to_string(f.output.join("imai-checksums.csv"))
+            .unwrap()
+            .lines()
+            .count(),
+        6,
+        "nothing appended for a conflict"
+    );
+
     assert_eq!(snapshot(&f.input), before);
 }

@@ -30,6 +30,13 @@ open folder / card ──▶ read every file ──▶ cull ──▶ copy keepe
     and similar) is a photo in its own right, shown in the filmstrip in capture order with the
     RAWs and culled exactly like them;
   - a plain JPEG folder is a set of photos.
+- **The card is not backed up.** Imai is a culling app, not a card-backup tool (that will be a
+  separate app, working name Ferry). When the input is a removable card, a quiet banner stays
+  up during culling: *This card is not backed up. Imai copies only your keepers.* It can be
+  dismissed for the session and returns for the next card. Imai never says a card is safe to
+  format and offers no format or erase action.
+- **Card pulled out while culling:** a failed thumbnail or preview read shows *Card removed. Put
+  it back to continue.* Decisions are kept; nothing crashes.
 
 ## 2. Read every file fast (imai-raw, done in Part 2)
 
@@ -60,6 +67,29 @@ Keepers are **copied, never moved**, through `GuardedWriter`, into the chosen ou
   raw data). Its JPEG partner is copied too, if there was one;
 - a pre-capture JPEG keeper copies the JPEG;
 - rejects go to a Rejects folder only if the user turns that on.
+
+**Every keeper copy is verified** (`GuardedWriter::copy_file`): the source is hashed with
+xxHash3-128 as it is read (the card is read once), the copy is flushed, read back from the
+drive (not the computer's memory) and compared; only a match gets its final name. **A file
+under its final name always means verified.** While one keeper is written, the previous one is
+read back, so verifying costs about as much time as not verifying (200 × 30 MB: ratio 0.90 on
+the development machine; see the Part 3 audit). Where the drive cannot be read past the cache, the
+copy is still checked and marked *verified from cache*.
+
+- **Checksum list.** Each save appends to `imai-checksums.csv` in the output folder: relative
+  path, size, xxh3-128, how it was verified, UTC time. Saving again appends; earlier rows are
+  never rewritten. Ferry and other tools can re-check the keepers from it.
+- **Saving again.** A keeper already in the output folder with the same size and hash counts as
+  *already saved*. A different file under that name is never overwritten: the conflict is shown
+  and the user chooses to skip or save under a numbered name.
+- **Save summary**, with numbers: *142 keepers copied and verified to D:\Photos\2026-12-20.
+  1,388 other files (rejects, skipped files, videos) are only on the card.* It lists any keeper
+  verified only from cache, and any keeper not copied.
+- **Card pulled out mid-save.** A source read error or a vanished card stops the save after the
+  current file; no partial or unverified file is left. The summary lists the keepers not
+  copied, and the decisions stay in the session record. When the same card comes back (same
+  volume, same files by name, size and capture time), *Resume saving* copies only the missing
+  keepers.
 
 ## 5. The scorecard (after culling; first version in Part 4)
 
