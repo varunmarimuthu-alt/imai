@@ -1,0 +1,326 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The viewer, headless (no GPU needed): open a generated folder, navigate, decide, zoom, save,
+//! and check that panel positions and settings persist.
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::{harness, make_folder, pump, wait_ready};
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable as _;
+use imai_app::session::Decision;
+
+#[test]
+fn opens_a_folder_lists_photos_and_reports_skipped_files() {
+    let f = make_folder(100);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(v.len(), f.photos, "RAWs and standalone JPEGs, not sidecars");
+    let skipped: Vec<_> = v.lib.skipped.iter().map(|s| s.rel.clone()).collect();
+    assert_eq!(skipped, vec!["clip.MOV", "DSC_9999.NEF"]);
+    // Sidecars (every fifth NEF that is not a tenth) are hidden but known.
+    assert_eq!(
+        v.lib.photos.iter().filter(|p| p.sidecar.is_some()).count(),
+        10
+    );
+    // Pre-capture JPEGs carry their flag.
+    let pre = v
+        .lib
+        .photos
+        .iter()
+        .filter(|p| p.meta.as_ref().is_some_and(|m| m.pre_capture))
+        .count();
+    assert_eq!(pre, f.pre_capture);
+    // The skipped-files pop-up.
+    assert!(h.query_all_by_label("2 files were skipped").count() >= 1);
+    h.get_by_label("clip.MOV: video");
+}
+
+#[test]
+fn standalone_jpeg_setting_filters_the_filmstrip() {
+    let f = make_folder(50);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    let all = h.state().viewer.as_ref().unwrap().len();
+    h.state_mut()
+        .viewer
+        .as_mut()
+        .unwrap()
+        .set_standalone(imai_app::library::StandaloneJpegs::Off);
+    assert_eq!(
+        h.state().viewer.as_ref().unwrap().len(),
+        all - f.pre_capture
+    );
+    h.state_mut()
+        .viewer
+        .as_mut()
+        .unwrap()
+        .set_standalone(imai_app::library::StandaloneJpegs::PreCaptureOnly);
+    assert_eq!(h.state().viewer.as_ref().unwrap().len(), all);
+}
+
+#[test]
+fn keyboard_navigation_decisions_undo_and_auto_advance() {
+    let f = make_folder(30);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::ArrowRight);
+    h.step();
+    assert_eq!(h.state().viewer.as_ref().unwrap().cur, 1);
+    h.key_press(egui::Key::P); // pick photo 1, move to 2
+    h.step();
+    h.key_press(egui::Key::X); // reject photo 2, move to 3
+    h.step();
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(v.cur, 3);
+    assert_eq!(v.session.decision(&v.lib.photos[1]), Some(Decision::Pick));
+    assert_eq!(v.session.decision(&v.lib.photos[2]), Some(Decision::Reject));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.step();
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(v.cur, 2, "undo shows the photo it changed");
+    assert_eq!(v.session.decision(&v.lib.photos[2]), None);
+    h.key_press(egui::Key::End);
+    h.step();
+    assert_eq!(h.state().viewer.as_ref().unwrap().cur, 29);
+    h.key_press(egui::Key::Home);
+    h.step();
+    assert_eq!(h.state().viewer.as_ref().unwrap().cur, 0);
+    h.get_by_label_contains("1 picks · 0 rejects");
+}
+
+#[test]
+fn read_ahead_shows_the_next_photo_in_under_50_ms() {
+    let f = make_folder(40);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    for _ in 0..5 {
+        // Read-ahead has run: the next photo's screen preview is on the GPU already.
+        let t = Instant::now();
+        h.key_press(egui::Key::ArrowRight);
+        h.step();
+        assert!(
+            h.state_mut()
+                .viewer
+                .as_mut()
+                .unwrap()
+                .current_screen_ready(),
+            "next photo shown at screen quality in the first frame"
+        );
+        assert!(t.elapsed() < Duration::from_millis(50), "{:?}", t.elapsed());
+        pump(&mut h, |h| h.state().viewer.as_ref().unwrap().busy() == 0);
+    }
+}
+
+#[test]
+fn zoom_toggles_and_space_peeks_at_100_percent() {
+    let f = make_folder(10);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Z);
+    h.step();
+    assert_eq!(h.state().viewer.as_ref().unwrap().zoom.scale, Some(1.0));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
+    h.step();
+    assert_eq!(h.state().viewer.as_ref().unwrap().zoom.scale, Some(2.0));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num0);
+    h.step();
+    assert_eq!(h.state().viewer.as_ref().unwrap().zoom.scale, None);
+    // Hold Space: a peek at 100 %, released back to fit.
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    assert!(h.state().viewer.as_ref().unwrap().peeking);
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    assert!(!h.state().viewer.as_ref().unwrap().peeking);
+}
+
+#[test]
+fn panels_show_info_and_toggle_from_the_keyboard() {
+    let f = make_folder(10);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.get_by_label("Camera");
+    h.get_by_label("Exposure");
+    h.key_press(egui::Key::I);
+    h.step();
+    h.step();
+    assert!(h.query_by_label("Camera").is_none(), "Info closed");
+    assert!(!h.state().settings.panel("info").open);
+}
+
+#[test]
+fn panel_positions_and_settings_persist_across_runs() {
+    let f = make_folder(10);
+    let settings = tempfile::tempdir().unwrap();
+    {
+        let mut h = harness(egui::Theme::Dark, Some(&f.root), Some(settings.path()));
+        wait_ready(&mut h);
+        h.key_press(egui::Key::Escape); // the skipped-files pop-up
+        h.step();
+        // Move the Info panel by dragging its title.
+        let by = egui_kittest::kittest::by().label("Info").role(Role::Label);
+        let title = h.get(by).rect();
+        let from = title.center();
+        let to = egui::pos2(from.x - 300.0, from.y - 120.0);
+        let e = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.input_mut().events.push(egui::Event::PointerMoved(from));
+        h.input_mut().events.push(e(true, from));
+        h.step();
+        for k in 1..=10u8 {
+            let t = f32::from(k) / 10.0;
+            h.input_mut()
+                .events
+                .push(egui::Event::PointerMoved(from + (to - from) * t));
+            h.step();
+        }
+        h.input_mut().events.push(e(false, to));
+        h.step();
+        h.step();
+        let moved = h.state().settings.panel("info").pos.unwrap();
+        assert!(
+            moved[0] < (title.min.x - 200.0) as f32,
+            "{moved:?} {title:?}"
+        );
+        h.state_mut().settings.read_ahead = 5;
+        h.state_mut().finish();
+    }
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), Some(settings.path()));
+    wait_ready(&mut h);
+    let saved = h.state().settings.panel("info").pos.unwrap();
+    assert_eq!(h.state().settings.read_ahead, 5);
+    let ctx = h.ctx.clone();
+    let rect = h.state().panel_rect(&ctx, "info").unwrap();
+    assert!((rect.min.x - saved[0]).abs() < 1.0 && (rect.min.y - saved[1]).abs() < 1.0);
+}
+
+#[test]
+fn saving_keepers_copies_raws_and_sidecars_and_shows_the_summary() {
+    let f = make_folder(10);
+    let out = tempfile::tempdir().unwrap();
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    // Pick photo 5 (DSC_0005.NEF has a JPEG sidecar) and the pre-capture JPEG (PRE_0010).
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    let i5 = v
+        .lib
+        .photos
+        .iter()
+        .position(|p| p.name == "DSC_0005.NEF")
+        .unwrap();
+    v.go(i5);
+    v.decide(Some(Decision::Pick), false);
+    let i10 = v
+        .lib
+        .photos
+        .iter()
+        .position(|p| p.name == "PRE_0010.JPG")
+        .unwrap();
+    v.go(i10);
+    v.decide(Some(Decision::Pick), false);
+    let ctx = h.ctx.clone();
+    h.state_mut().start_save(&ctx, out.path().to_path_buf());
+    pump(&mut h, |h| {
+        !h.state().is_saving() && h.state().summary().is_some()
+    });
+    let s = h.state().summary().unwrap().clone();
+    assert_eq!((s.copied, s.already), (3, 0), "{}", s.headline());
+    for name in ["DSC_0005.NEF", "DSC_0005.JPG", "PRE_0010.JPG"] {
+        assert_eq!(
+            std::fs::read(out.path().join(name)).unwrap(),
+            std::fs::read(f.root.join(name)).unwrap(),
+            "{name}"
+        );
+    }
+    let list = std::fs::read_to_string(out.path().join("imai-checksums.csv")).unwrap();
+    assert_eq!(list.lines().count(), 4);
+    h.get_by_label_contains("3 keeper files copied and verified to");
+    // Saving again: everything is already there.
+    h.state_mut().start_save(&ctx, out.path().to_path_buf());
+    pump(&mut h, |h| {
+        !h.state().is_saving() && h.state().summary().is_some()
+    });
+    let s = h.state().summary().unwrap();
+    assert_eq!((s.copied, s.already), (0, 3));
+}
+
+#[test]
+fn folder_chooser_opens_a_typed_folder() {
+    let f = make_folder(5);
+    let mut h = harness(egui::Theme::Light, None, None);
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
+    h.step();
+    h.step();
+    let field = h.get_by_role(Role::TextInput);
+    field.click();
+    h.step();
+    // Replace the suggested path with the folder's.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.step();
+    h.get_by_role(Role::TextInput)
+        .type_text(&f.root.to_string_lossy());
+    h.step();
+    h.key_press(egui::Key::Enter);
+    h.step();
+    // Four NEFs, DSC_0005.NEF and its JPEG, and the broken NEF: seven photo-like files.
+    pump(&mut h, |h| {
+        h.query_by_label("7 photos directly in this folder")
+            .is_some()
+    });
+    h.get_by_role_and_label(Role::Button, "Open").click();
+    wait_ready(&mut h);
+    assert_eq!(h.state().viewer.as_ref().unwrap().len(), 5);
+}
+
+#[test]
+fn a_thousand_photos_scroll_through_the_virtualised_filmstrip() {
+    // Frame time per step while scrolling: the filmstrip draws and decodes only the visible
+    // cells, so 1,000 photos must cost about what 50 do.
+    let per_frame = |n: usize| {
+        let f = make_folder(n);
+        let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+        wait_ready(&mut h);
+        assert_eq!(h.state().viewer.as_ref().unwrap().len(), n);
+        let t = Instant::now();
+        for _ in 0..40 {
+            h.key_press(egui::Key::ArrowRight);
+            h.step();
+        }
+        assert_eq!(h.state().viewer.as_ref().unwrap().cur, 40);
+        h.key_press(egui::Key::End);
+        h.step();
+        assert_eq!(h.state().viewer.as_ref().unwrap().cur, n - 1);
+        t.elapsed() / 40
+    };
+    let small = per_frame(50);
+    let large = per_frame(1000);
+    eprintln!("per frame: 50 photos {small:?}, 1,000 photos {large:?}");
+    assert!(
+        large < small * 3 / 2 + Duration::from_millis(3),
+        "frame time grows with the folder: {small:?} vs {large:?}"
+    );
+}

@@ -1,0 +1,102 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Shared test helpers: a generated photo folder and a harness that waits for workers.
+
+#![allow(dead_code, clippy::unwrap_used, clippy::missing_panics_doc)]
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use egui_kittest::Harness;
+use imai_app::{AppOptions, ImaiApp};
+use imai_raw::fixtures;
+
+/// What [`make_folder`] wrote.
+pub(crate) struct Folder {
+    pub(crate) _tmp: tempfile::TempDir,
+    pub(crate) root: PathBuf,
+    /// Photos the filmstrip should show (RAWs and standalone JPEGs).
+    pub(crate) photos: usize,
+    /// Standalone pre-capture JPEGs among them.
+    pub(crate) pre_capture: usize,
+}
+
+/// A folder of `n` photos: NEFs (every fifth with a same-name JPEG sidecar), and every tenth a
+/// standalone pre-capture JPEG; plus a video and a broken NEF, which are skipped.
+pub(crate) fn make_folder(n: usize) -> Folder {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("DCIM");
+    std::fs::create_dir_all(&root).unwrap();
+    let nef = fixtures::nef(1, 0);
+    let nef_v = fixtures::nef(6, 0); // portrait
+    let pre = fixtures::nikon_jpeg(true);
+    let mut pre_capture = 0;
+    for i in 1..=n {
+        if i % 10 == 0 {
+            std::fs::write(root.join(format!("PRE_{i:04}.JPG")), &pre).unwrap();
+            pre_capture += 1;
+        } else {
+            let body = if i % 7 == 0 { &nef_v } else { &nef };
+            std::fs::write(root.join(format!("DSC_{i:04}.NEF")), body).unwrap();
+            if i % 5 == 0 {
+                std::fs::write(root.join(format!("DSC_{i:04}.JPG")), fixtures::jpeg(64, 48))
+                    .unwrap();
+            }
+        }
+    }
+    std::fs::write(root.join("clip.MOV"), vec![0u8; 4096]).unwrap();
+    std::fs::write(root.join("DSC_9999.NEF"), b"not really a raw file").unwrap();
+    Folder {
+        _tmp: tmp,
+        root,
+        photos: n,
+        pre_capture,
+    }
+}
+
+/// An app harness, optionally opening `open` and keeping settings in `settings`.
+pub(crate) fn harness(
+    theme: egui::Theme,
+    open: Option<&Path>,
+    settings: Option<&Path>,
+) -> Harness<'static, ImaiApp> {
+    let options = AppOptions {
+        reduced_motion: true,
+        settings_dir: settings.map(Path::to_path_buf),
+        available_memory: 2 << 30,
+        open: open.map(Path::to_path_buf),
+    };
+    Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_theme(theme)
+        .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()))
+}
+
+/// Steps frames (real time passes, so workers make progress) until `done`, or panics after
+/// 30 s.
+pub(crate) fn pump(
+    h: &mut Harness<'_, ImaiApp>,
+    mut done: impl FnMut(&mut Harness<'_, ImaiApp>) -> bool,
+) {
+    let t = Instant::now();
+    loop {
+        h.step();
+        if done(h) {
+            h.step();
+            return;
+        }
+        assert!(t.elapsed() < Duration::from_secs(30), "timed out waiting");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Waits until the folder is open, every photo's metadata is read, and decoding is idle.
+pub(crate) fn wait_ready(h: &mut Harness<'_, ImaiApp>) {
+    pump(h, |h| {
+        let app = h.state_mut();
+        app.viewer
+            .as_mut()
+            .is_some_and(|v| v.ready && v.busy() == 0 && v.current_screen_ready())
+    });
+}
