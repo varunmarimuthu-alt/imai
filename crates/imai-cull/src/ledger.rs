@@ -471,6 +471,19 @@ fn copy_in(
     receipts: &mut Vec<CopyReceipt>,
     events: &mut Vec<Event>,
 ) {
+    // The same file that was listed: a second card from the same camera has the same names.
+    match std::fs::metadata(&src.path) {
+        Ok(m) if m.len() == src.bytes => {}
+        _ => {
+            tracing::warn!(op = "cull_copy", file = %file_name(&src.path), "missing or another size since the folder was opened");
+            events.push(Event::Failed {
+                what: file_name(&src.path),
+                error: "it is missing or has another size since the folder was opened; not copied"
+                    .into(),
+            });
+            return;
+        }
+    }
     let base = dest_in(bin, &src.rel, &file_name(&src.path));
     let mut n = 1;
     let original = loop {

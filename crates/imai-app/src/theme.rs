@@ -62,6 +62,19 @@ pub fn palette(theme: Theme) -> Palette {
     }
 }
 
+/// A colour label's swatch. Muted to sit with the graphite themes; the same in both, as the
+/// labels mean the same in every app that reads the XMP.
+pub fn label_colour(l: imai_cull::xmp::Label) -> Color32 {
+    use imai_cull::xmp::Label;
+    match l {
+        Label::Red => Color32::from_rgb(0xD0, 0x5A, 0x52),
+        Label::Yellow => Color32::from_rgb(0xD9, 0xB0, 0x3F),
+        Label::Green => Color32::from_rgb(0x55, 0xA8, 0x6E),
+        Label::Blue => Color32::from_rgb(0x56, 0x8B, 0xD6),
+        Label::Purple => Color32::from_rgb(0x9A, 0x72, 0xC9),
+    }
+}
+
 /// The palette currently in use.
 pub fn current(ctx: &egui::Context) -> Palette {
     palette(ctx.theme())

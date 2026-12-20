@@ -10,7 +10,7 @@
 //! `storage`).
 
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,11 +24,12 @@ use egui::{
 use crate::library::StandaloneJpegs;
 use crate::licences;
 use crate::picker::{Picker, Purpose};
-use crate::session::{self, Decision, SaveTask, Summary};
+use crate::session::{self, Decision, Filter, Label, SaveMode, Summary};
 use crate::settings::{PanelState, Settings, ThemeSetting};
 use crate::storage::Store;
 use crate::theme::{self, UNIT, tokens};
 use crate::viewer::{Opening, PANELS, Viewer};
+use imai_cull::book::Edit;
 
 /// Options decided before the window opens.
 #[derive(Debug, Clone, Default)]
@@ -58,6 +59,9 @@ const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O)
 const IMPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::I);
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+const REDO: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
+const REDO_Y: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
 const QUIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
 const PREFERENCES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
 const ZOOM_IN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Plus);
@@ -157,10 +161,13 @@ pub struct ImaiApp {
     pub viewer: Option<Viewer>,
     opening: Option<Opening>,
     picker: Option<Picker>,
-    save: Option<SaveTask>,
     summary: Option<Summary>,
-    /// Keepers left by an interrupted save: (output folder, jobs).
-    resume: Option<(PathBuf, Vec<(String, imai_cull::Job)>)>,
+    /// The output dialog was offered for this folder (it is not offered again on every mark).
+    output_offered: bool,
+    /// The Import window.
+    import: Option<crate::import::ImportWindow>,
+    /// Show the full status history.
+    show_status_log: bool,
     banner_dismissed: bool,
     last_session_save: Instant,
     /// "Reset panel positions" was pressed: put floating panels at their defaults next frame.
@@ -204,9 +211,10 @@ impl ImaiApp {
             viewer: None,
             opening: None,
             picker: None,
-            save: None,
             summary: None,
-            resume: None,
+            output_offered: false,
+            import: None,
+            show_status_log: false,
             banner_dismissed: false,
             last_session_save: Instant::now(),
             panels_reset: false,
@@ -228,10 +236,8 @@ impl ImaiApp {
 
     /// Opens `dir` (listing on a worker; the viewer appears when it is done).
     pub fn open_path(&mut self, dir: PathBuf) {
-        // The save in progress belongs to the open folder: its receipts and summary are
-        // recorded against the viewer when it finishes, so the folder must stay open until
-        // then (another folder's photos with the same names would get its receipts).
-        if self.save.is_some() {
+        // A batch save in progress belongs to the open folder: wait for it.
+        if self.is_saving() {
             tracing::warn!(op = "open_folder", "refused: keepers are being saved");
             "Wait for the save to finish before opening another folder."
                 .clone_into(&mut self.status);
@@ -239,9 +245,11 @@ impl ImaiApp {
         }
         tracing::info!(op = "open_folder", "opening a folder");
         self.save_session(true);
+        // Dropping the viewer hands its writer to a closing thread, which finishes what was
+        // sent without holding up the window.
         self.viewer = None;
         self.summary = None;
-        self.resume = None;
+        self.output_offered = false;
         self.banner_dismissed = false;
         self.status = format!("Opening {}…", dir.display());
         self.settings.last_input = Some(dir.to_string_lossy().into_owned());
@@ -277,6 +285,7 @@ impl ImaiApp {
                         self.settings.cache_bytes(self.available_memory),
                         usize::from(self.settings.read_ahead),
                         self.settings.standalone_jpegs,
+                        (self.settings.save_mode, self.settings.copy_rejects),
                     );
                     self.status = if viewer.is_empty() && viewer.ready {
                         "No photos in this folder.".to_owned()
@@ -284,6 +293,7 @@ impl ImaiApp {
                         String::new()
                     };
                     self.viewer = Some(viewer);
+                    self.resume_output(ctx);
                 }
                 Err(e) => {
                     self.status = format!("{} could not be opened: {e}", root.display());
@@ -304,19 +314,51 @@ impl ImaiApp {
                 self.show_skipped = true;
             }
         }
-        if let Some(task) = &self.save
-            && let Some(outcome) = task.poll()
-        {
-            self.save = None;
-            self.finish_save(outcome);
+        if let Some(v) = &mut self.viewer {
+            v.cull.poll();
+            if let Some(s) = v.cull.summary.take() {
+                self.summary = Some(s);
+            }
+            // The first mark without an output folder asks for one, once per folder.
+            if v.cull.needs_output && !self.output_offered && self.picker.is_none() {
+                self.output_offered = true;
+                self.choose(Purpose::Save);
+            }
         }
         if let Some(p) = &mut self.picker
             && p.poll()
         {
             ctx.request_repaint();
         }
-        if self.save.is_some() {
+        if let Some(w) = &mut self.import {
+            w.poll();
+        }
+        if self.is_saving()
+            || self
+                .import
+                .as_ref()
+                .is_some_and(crate::import::ImportWindow::running)
+        {
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    /// Reopens the folder's output session, if it had one and the folder is there.
+    fn resume_output(&mut self, ctx: &egui::Context) {
+        let Some(v) = &mut self.viewer else { return };
+        let Some(out) = v.cull.pointer.output.clone().map(PathBuf::from) else {
+            return;
+        };
+        if !out.is_dir() {
+            // A drive not plugged in: marks are kept and sent when it is chosen again.
+            v.cull.output_error = Some(format!("{} is not available", out.display()));
+            return;
+        }
+        let all = v.all_photos();
+        let root = v.lib.root.clone();
+        let repaint = repaint_fn(ctx);
+        if v.cull.attach(&root, &out, &all, repaint).is_ok() {
+            self.output_offered = true;
         }
     }
 
@@ -327,14 +369,13 @@ impl ImaiApp {
     /// Writes the session record if it changed (throttled unless `now`), on the store's thread.
     fn save_session(&mut self, now: bool) {
         let Some(v) = &mut self.viewer else { return };
-        if v.session.dirty && (now || self.last_session_save.elapsed() > Duration::from_millis(500))
-        {
+        if v.cull.dirty && (now || self.last_session_save.elapsed() > Duration::from_millis(500)) {
             self.store.save(
                 Some("sessions"),
                 &session::record_name(&v.lib.root),
-                v.session.to_json(),
+                v.cull.pointer_json(),
             );
-            v.session.dirty = false;
+            v.cull.dirty = false;
             self.last_session_save = Instant::now();
         }
     }
@@ -379,7 +420,7 @@ impl ImaiApp {
             self.choose(Purpose::Open);
         }
         if import {
-            self.choose(Purpose::Card);
+            self.open_import();
         }
         if save {
             self.start_save_dialog();
@@ -444,10 +485,10 @@ impl ImaiApp {
             v.prev();
         }
         if k(Key::Home) {
-            v.go(0);
+            v.go_end(false);
         }
         if k(Key::End) {
-            v.go(usize::MAX);
+            v.go_end(true);
         }
         if k(Key::P) {
             v.decide(Some(Decision::Pick), advance);
@@ -458,16 +499,46 @@ impl ImaiApp {
         if k(Key::U) {
             v.decide(None, false);
         }
+        // 1–5 stars, 0 clears; 6–9 labels (the same key again clears it).
+        for (key, n) in [
+            (Key::Num0, 0u8),
+            (Key::Num1, 1),
+            (Key::Num2, 2),
+            (Key::Num3, 3),
+            (Key::Num4, 4),
+            (Key::Num5, 5),
+        ] {
+            if k(key) {
+                v.mark(Edit::Rate(n), false);
+            }
+        }
+        for (key, n) in [
+            (Key::Num6, 6u8),
+            (Key::Num7, 7),
+            (Key::Num8, 8),
+            (Key::Num9, 9),
+        ] {
+            if k(key) {
+                let l = session::label_for_key(n);
+                let now = v.current().map(|ph| v.cull.marks(ph).label);
+                let edit = Edit::Label(if now == Some(l) { None } else { l });
+                v.mark(edit, false);
+            }
+        }
         if k(Key::Z) {
             v.toggle_zoom();
         }
         if k(Key::F) {
             v.show_focus = !v.show_focus;
         }
-        let [undo, zin, zin2, zout, zfit] = ctx.input_mut(|i| {
-            [UNDO, ZOOM_IN, ZOOM_IN_EQ, ZOOM_OUT, ZOOM_FIT].map(|s| i.consume_shortcut(&s))
+        // Redo first: Ctrl+Shift+Z also matches Ctrl+Z when Shift is ignored.
+        let [redo, redo_y, undo, zin, zin2, zout, zfit] = ctx.input_mut(|i| {
+            [REDO, REDO_Y, UNDO, ZOOM_IN, ZOOM_IN_EQ, ZOOM_OUT, ZOOM_FIT]
+                .map(|s| i.consume_shortcut(&s))
         });
-        if undo {
+        if redo || redo_y {
+            v.redo();
+        } else if undo {
             v.undo();
         }
         if zin || zin2 {
@@ -512,166 +583,75 @@ impl ImaiApp {
         let start = match purpose {
             Purpose::Save => self.settings.last_output.clone(),
             Purpose::Open | Purpose::Card => self.settings.last_input.clone(),
+            Purpose::Import(t) => self
+                .import
+                .as_ref()
+                .and_then(|w| w.start_for(t))
+                .map(|p| p.to_string_lossy().into_owned()),
         }
         .map(PathBuf::from);
         self.picker = Some(Picker::new(purpose, start, self.settings.recursive));
     }
 
+    /// Save keepers (Ctrl+S), as the menu and key do.
+    pub fn save_now(&mut self) {
+        self.start_save_dialog();
+    }
+
+    /// Ctrl+S: choose an output folder if there is none; otherwise make it match the marks now
+    /// (batch mode's save, and a catch-up in live mode).
     fn start_save_dialog(&mut self) {
-        let Some(v) = &self.viewer else {
+        let Some(v) = &mut self.viewer else {
             "Open a folder first.".clone_into(&mut self.status);
             return;
         };
-        if self.save.is_some() {
+        if self.summary.is_some() || v.cull.save_progress().is_some() {
             return;
         }
-        let (picks, _) = v.session.counts(&v.lib.photos);
-        if picks == 0 {
-            "No picks to save yet: press P to pick a photo.".clone_into(&mut self.status);
+        if v.cull.output().is_none() {
+            self.choose(Purpose::Save);
             return;
         }
-        self.choose(Purpose::Save);
+        let all = v.all_photos();
+        let card = v.removable;
+        tracing::info!(op = "save_keepers", "saving to the output folder");
+        v.cull.save_all(&all, card);
     }
 
-    /// Saves the picks to `output` on a worker.
-    pub fn start_save(&mut self, ctx: &egui::Context, output: PathBuf) {
-        let Some(v) = &self.viewer else { return };
-        let jobs = session::jobs_for(&v.lib.photos, &v.session);
-        self.start_jobs(ctx, output, jobs);
-    }
-
-    fn start_jobs(
-        &mut self,
-        ctx: &egui::Context,
-        output: PathBuf,
-        jobs: Vec<(String, imai_cull::Job)>,
-    ) {
-        let Some(v) = &self.viewer else { return };
-        let identity = session::identity_of(v.lib.photos.iter().chain(&v.lib.hidden), &jobs);
-        self.settings.last_output = Some(output.to_string_lossy().into_owned());
-        let c = ctx.clone();
-        tracing::info!(op = "save_keepers", files = jobs.len(), "saving keepers");
-        self.summary = None;
-        self.resume = None;
-        self.save = Some(SaveTask::start(
-            v.lib.root.clone(),
-            output,
-            jobs,
-            identity,
-            Arc::new(move || c.request_repaint()),
-        ));
-    }
-
-    /// True while keepers are being saved.
-    pub fn is_saving(&self) -> bool {
-        self.save.is_some()
-    }
-
-    /// The last save's summary.
-    pub fn summary(&self) -> Option<&Summary> {
-        self.summary.as_ref()
-    }
-
-    fn finish_save(&mut self, outcome: session::SaveOutcome) {
-        let session::SaveOutcome {
-            output,
-            root,
-            report,
-            owners,
-            changed,
-        } = outcome;
+    /// Opens `output` as the folder's output: its session is resumed, and every mark made so
+    /// far is copied there (in live mode).
+    pub fn start_save(&mut self, ctx: &egui::Context, output: &Path) {
+        let repaint = repaint_fn(ctx);
         let Some(v) = &mut self.viewer else { return };
-        let total_files = v.lib.photos.len()
-            + v.lib.hidden.len()
-            + v.lib.photos.iter().filter(|p| p.sidecar.is_some()).count()
-            + v.lib.skipped.len();
-        let mut summary = Summary {
-            output: output.clone(),
-            copied: 0,
-            already: 0,
-            only_on_input: total_files,
-            card: v.removable,
-            cache_verified: Vec::new(),
-            not_copied: Vec::new(),
-            conflicts: Vec::new(),
-            error: None,
-        };
-        match report {
-            Err(e) => summary.error = Some(e),
-            Ok(r) => {
-                let root = root.unwrap_or_else(|| output.clone());
-                let mut saved = Vec::new();
-                for rc in r.copied.iter().chain(&r.already_saved) {
-                    if let Some(rel) = session::owner_of(&owners, &root, &rc.final_path) {
-                        saved.push((rel.to_owned(), rc.clone()));
-                    }
-                }
-                v.session.record_saved(&output, &root, &saved);
-                summary.copied = r.copied.len();
-                summary.already = r.already_saved.len();
-                // Everything saved to this folder so far, not only by this save: after a resume
-                // or a numbered save, the keepers saved earlier are not "only on the card".
-                let saved_here = v
-                    .session
-                    .saved_files(v.lib.photos.iter().chain(&v.lib.hidden), &output);
-                summary.only_on_input = total_files.saturating_sub(saved_here);
-                summary.cache_verified = r
-                    .cache_verified()
-                    .iter()
-                    .map(|rc| session::rel_to(&root, &rc.final_path))
-                    .collect();
-                let mut left = Vec::new();
-                for (_, job) in &changed {
-                    summary.not_copied.push((
-                        job.dest.display().to_string(),
-                        "the file there now is missing or different (is this the same card?)"
-                            .to_owned(),
-                    ));
-                }
-                for (job, e) in &r.failed {
-                    summary
-                        .not_copied
-                        .push((job.dest.display().to_string(), e.to_string()));
-                    left.push(job.clone());
-                }
-                for job in &r.not_attempted {
-                    summary.not_copied.push((
-                        job.dest.display().to_string(),
-                        "not attempted: the save stopped".to_owned(),
-                    ));
-                    left.push(job.clone());
-                }
-                summary.conflicts = r
-                    .conflicts
-                    .iter()
-                    .filter_map(|c| owners.iter().find(|(_, j)| j == c).cloned())
-                    .collect();
-                if let Some(e) = &r.checksum_error {
-                    summary
-                        .not_copied
-                        .push(("imai-checksums.csv".into(), e.to_string()));
-                }
-                if !left.is_empty() || !changed.is_empty() {
-                    let jobs: Vec<(String, imai_cull::Job)> = owners
-                        .iter()
-                        .filter(|(_, j)| left.contains(j))
-                        .cloned()
-                        .chain(changed)
-                        .collect();
-                    self.resume = Some((output.clone(), jobs));
-                }
+        let all = v.all_photos();
+        let root = v.lib.root.clone();
+        match v.cull.attach(&root, output, &all, repaint) {
+            Ok(()) => {
+                self.settings.last_output = Some(output.to_string_lossy().into_owned());
+                self.status = format!("Saving to {}", output.display());
+                self.save_session(true);
+            }
+            Err(e) => {
+                self.status = format!("{} cannot be used: {e}", output.display());
             }
         }
-        tracing::info!(
-            op = "save_keepers",
-            copied = summary.copied,
-            already = summary.already,
-            not_copied = summary.not_copied.len(),
-            conflicts = summary.conflicts.len(),
-            "save finished"
-        );
-        self.summary = Some(summary);
-        self.save_session(true);
+    }
+
+    /// True while a batch save runs.
+    pub fn is_saving(&self) -> bool {
+        self.viewer
+            .as_ref()
+            .is_some_and(|v| v.cull.save_progress().is_some())
+    }
+
+    /// What the folder chooser is open for, if it is open.
+    pub fn picker_purpose(&self) -> Option<Purpose> {
+        self.picker.as_ref().map(|p| p.purpose)
+    }
+
+    /// The last batch save's summary.
+    pub fn summary(&self) -> Option<&Summary> {
+        self.summary.as_ref()
     }
 
     /// The menu bar: File, Options, Preferences, About.
@@ -713,14 +693,23 @@ impl ImaiApp {
         {
             self.choose(Purpose::Open);
         }
+        if ui.add(menu_item(ctx, "Open card…", None)).clicked() {
+            self.choose(Purpose::Card);
+        }
         if ui
             .add(menu_item(ctx, "Import card…", Some(&IMPORT)))
             .clicked()
         {
-            self.choose(Purpose::Card);
+            self.open_import();
         }
         ui.separator();
         let has = self.viewer.is_some();
+        if ui
+            .add_enabled(has, menu_item(ctx, "Output folder…", None))
+            .clicked()
+        {
+            self.choose(Purpose::Save);
+        }
         if ui
             .add_enabled(has, menu_item(ctx, "Save keepers…", Some(&SAVE)))
             .clicked()
@@ -848,19 +837,19 @@ impl ImaiApp {
                     if Self::icon_button(
                         ui,
                         &self.icons.import,
-                        &tip("Import card", &IMPORT),
+                        &tip("Import from a card", &IMPORT),
                         true,
-                        false,
+                        self.import.is_some(),
                     )
                     .clicked()
                     {
-                        self.choose(Purpose::Card);
+                        self.open_import();
                     }
                     ui.separator();
                     let decision = self
                         .viewer
                         .as_ref()
-                        .and_then(|v| v.current().and_then(|ph| v.session.decision(ph)));
+                        .and_then(|v| v.current().and_then(|ph| v.cull.decision(ph)));
                     let mut act: Option<Option<Decision>> = None;
                     if Self::icon_button(
                         ui,
@@ -907,6 +896,10 @@ impl ImaiApp {
                         if zoom {
                             v.toggle_zoom();
                         }
+                        ui.separator();
+                        Self::marks_row(ui, v, &p);
+                        ui.separator();
+                        Self::filter_row(ui, v, &p);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if Self::icon_button(
@@ -938,6 +931,113 @@ impl ImaiApp {
                     });
                 });
             });
+    }
+
+    /// The current photo's stars (click to set, click the same star to clear) and labels.
+    fn marks_row(ui: &mut Ui, viewer: &mut Viewer, palette: &theme::Palette) {
+        let Some(marks) = viewer.current().map(|ph| viewer.cull.marks(ph)) else {
+            return;
+        };
+        let mut edit = None;
+        for n in 1..=5u8 {
+            let lit = marks.rating >= n;
+            let star = RichText::new(if lit { "★" } else { "☆" })
+                .size(tokens::SIZE_TITLE)
+                .color(if lit { tokens::SUGGEST } else { palette.text2 });
+            let star_resp = ui
+                .add(
+                    egui::Label::new(star)
+                        .sense(egui::Sense::click())
+                        .selectable(false),
+                )
+                .on_hover_text(format!("{} ({n})", session::stars(n)));
+            if star_resp.clicked() {
+                edit = Some(Edit::Rate(if marks.rating == n { 0 } else { n }));
+            }
+        }
+        ui.add_space(UNIT / 2.0);
+        for l in [Label::Red, Label::Yellow, Label::Green, Label::Blue] {
+            let (rect, resp) =
+                ui.allocate_exact_size(Vec2::splat(2.0 * UNIT), egui::Sense::click());
+            let colour = theme::label_colour(l);
+            let on = marks.label == Some(l);
+            let painter = ui.painter();
+            if on {
+                painter.circle_filled(rect.center(), 7.0, colour);
+                painter.circle_stroke(rect.center(), 8.5, Stroke::new(1.5, palette.text));
+            } else {
+                painter.circle_stroke(rect.center(), 6.0, Stroke::new(2.0, colour));
+            }
+            let key = session::label_key(l).unwrap_or_default();
+            if resp
+                .on_hover_text(format!("{} label ({key})", l.as_str()))
+                .clicked()
+            {
+                edit = Some(Edit::Label(if on { None } else { Some(l) }));
+            }
+        }
+        if let Some(e) = edit {
+            viewer.mark(e, false);
+        }
+    }
+
+    /// Filter chips with counts, and a menu for stars and labels.
+    fn filter_row(ui: &mut Ui, v: &mut Viewer, p: &theme::Palette) {
+        let c = v.counts();
+        let mut set = None;
+        for (f, n) in [
+            (Filter::All, c.total),
+            (Filter::Unmarked, c.unmarked),
+            (Filter::Picks, c.picks),
+            (Filter::Rejects, c.rejects),
+        ] {
+            let on = v.filter == f;
+            let text = RichText::new(format!("{} {}", f.name(), session::thousands(n)))
+                .small()
+                .color(if on { p.accent } else { p.text });
+            if ui
+                .add(
+                    Button::new(text)
+                        .selected(on)
+                        .min_size(Vec2::new(0.0, 3.0 * UNIT)),
+                )
+                .on_hover_text(format!("Show {}", f.name().to_lowercase()))
+                .clicked()
+            {
+                set = Some(f);
+            }
+        }
+        let more = matches!(v.filter, Filter::RatingAtLeast(_) | Filter::Label(_));
+        let title = if more {
+            format!("{} {}", v.filter.name(), session::thousands(c.shown))
+        } else {
+            "Stars or label".to_owned()
+        };
+        // A menu button: its text is its accessible name.
+        let label =
+            RichText::new(format!("{title}…"))
+                .small()
+                .color(if more { p.accent } else { p.text });
+        ui.menu_button(label, |ui| {
+            for n in 1..=5u8 {
+                let f = Filter::RatingAtLeast(n);
+                if ui.selectable_label(v.filter == f, f.name()).clicked() {
+                    set = Some(f);
+                    ui.close();
+                }
+            }
+            ui.separator();
+            for l in Label::ALL {
+                let f = Filter::Label(l);
+                if ui.selectable_label(v.filter == f, f.name()).clicked() {
+                    set = Some(f);
+                    ui.close();
+                }
+            }
+        });
+        if let Some(f) = set {
+            v.set_filter(f);
+        }
     }
 
     /// A 32 × 32 icon button. Disabled buttons explain that a folder is needed; `on` shows a
@@ -982,8 +1082,21 @@ impl ImaiApp {
         if let Some(v) = &self.viewer {
             if !v.is_empty() {
                 parts.push(format!("Photo {} of {}", v.cur + 1, v.len()));
-                let (picks, rejects) = v.session.counts(&v.lib.photos);
-                parts.push(format!("{picks} picks · {rejects} rejects"));
+            }
+            if let Some((d, t)) = v.cull.save_progress() {
+                parts.push(format!("saving {} of {t} photos", d.min(t)));
+            } else if let Some(out) = v.cull.output() {
+                let mode = match v.cull.mode {
+                    SaveMode::Live => "copying as you cull",
+                    SaveMode::Batch => "copies on Save",
+                };
+                parts.push(format!(
+                    "to {} ({mode})",
+                    out.file_name().map_or_else(
+                        || out.display().to_string(),
+                        |n| n.to_string_lossy().into_owned()
+                    )
+                ));
             }
             if !v.lib.skipped.is_empty() {
                 parts.push(format!("{} skipped", v.lib.skipped.len()));
@@ -996,15 +1109,6 @@ impl ImaiApp {
                 parts.push(crate::decoder::CARD_REMOVED.to_owned());
             }
         }
-        if let Some(s) = &self.save {
-            parts.push(format!(
-                "saving {} of {} files",
-                s.done
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                    .min(s.total),
-                s.total
-            ));
-        }
         if !self.status.is_empty() {
             parts.push(self.status.clone());
         }
@@ -1015,12 +1119,18 @@ impl ImaiApp {
         }
     }
 
-    fn status_bar(&self, ui: &mut Ui) {
+    fn status_bar(&mut self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
         let frame = Frame::new()
             .fill(p.surface)
             .inner_margin(Margin::symmetric(grid(2), 0));
         let text = self.status_text();
+        // The last write: every copy, removal and XMP is reported here; failures in red.
+        let last = self
+            .viewer
+            .as_ref()
+            .and_then(|v| v.cull.last_status().cloned());
+        let mut open_log = false;
         egui::Panel::bottom("status-bar")
             .frame(frame)
             .exact_size(4.0 * UNIT)
@@ -1033,9 +1143,54 @@ impl ImaiApp {
                                 .small()
                                 .color(p.text2),
                         );
+                        if let Some(l) = last {
+                            ui.separator();
+                            let colour = if l.failure { tokens::REJECT } else { p.text2 };
+                            let r = ui
+                                .add(
+                                    egui::Label::new(RichText::new(&l.text).small().color(colour))
+                                        .truncate()
+                                        .sense(egui::Sense::click())
+                                        .selectable(false),
+                                )
+                                .on_hover_text("Every write this session (click)");
+                            open_log = r.clicked();
+                        }
                     });
                 });
             });
+        if open_log {
+            self.show_status_log = true;
+        }
+    }
+
+    /// Every write reported this session, newest first.
+    fn status_log_window(&mut self, ctx: &egui::Context) {
+        if !self.show_status_log {
+            return;
+        }
+        let Some(v) = &self.viewer else { return };
+        let p = theme::current(ctx);
+        let lines: Vec<session::StatusLine> = v.cull.status.iter().rev().cloned().collect();
+        let icon = self.icons.info.clone();
+        let anchor = (Align2::RIGHT_BOTTOM, Vec2::new(-2.0 * UNIT, -8.0 * UNIT));
+        let open = floating(ctx, "Writes this session", &icon, anchor, |ui| {
+            ui.set_max_width(60.0 * UNIT);
+            if lines.is_empty() {
+                ui.label(RichText::new("Nothing written yet.").color(p.text2));
+            }
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for l in &lines {
+                        let c = if l.failure { tokens::REJECT } else { p.text };
+                        ui.label(RichText::new(&l.text).small().color(c));
+                    }
+                });
+        });
+        if !open {
+            self.show_status_log = false;
+        }
     }
 
     fn filmstrip(&mut self, ui: &mut Ui) {
@@ -1069,21 +1224,42 @@ impl ImaiApp {
         {
             self.banner_dismissed = true;
         }
-        if let Some((out, jobs)) = &self.resume
-            && !card_gone
-            && self.save.is_none()
-        {
-            let text = format!(
-                "Saving stopped: {} keeper {} not copied to {}.",
-                jobs.len(),
-                if jobs.len() == 1 { "file" } else { "files" },
-                out.display()
-            );
-            if banner(ui, &p, tokens::SUGGEST, &text, Some("Resume saving")) {
-                let (out, jobs) = (out.clone(), jobs.clone());
-                self.start_jobs(ctx, out, jobs);
+        // Failures stay until dismissed: nothing fails silently.
+        let failures = v.cull.failures.len();
+        if failures > 0 {
+            let last = v.cull.failures.last().cloned().unwrap_or_default();
+            let text = if failures == 1 {
+                last
+            } else {
+                format!("{failures} writes failed. Latest: {last}")
+            };
+            if banner(ui, &p, tokens::REJECT, &text, Some("Dismiss"))
+                && let Some(v) = &mut self.viewer
+            {
+                v.cull.failures.clear();
             }
         }
+        let Some(v) = &self.viewer else { return };
+        let marked = !v.cull.book.entries().is_empty();
+        if v.cull.output().is_none() && marked && self.picker.is_none() {
+            let text = match &v.cull.output_error {
+                Some(e) => format!("Marks are kept but not copied: {e}."),
+                None => "Marks are kept but not copied yet: choose where to save them.".to_owned(),
+            };
+            if banner(ui, &p, tokens::SUGGEST, &text, Some("Choose output folder")) {
+                self.choose(Purpose::Save);
+            }
+        }
+        let Some(v) = &self.viewer else { return };
+        if let Some((d, t)) = v.cull.save_progress() {
+            let text = format!("Saving {} of {t} photos…", d.min(t));
+            if banner(ui, &p, p.text2, &text, Some("Stop"))
+                && let Some(v) = &self.viewer
+            {
+                v.cull.stop_save();
+            }
+        }
+        let _ = ctx;
     }
 
     fn central(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -1192,7 +1368,7 @@ impl ImaiApp {
                                 )
                                 .min_size(Vec2::new(22.0 * UNIT, 5.0 * UNIT));
                             if ui.add(secondary).clicked() {
-                                self.choose(Purpose::Card);
+                                self.open_import();
                             }
                         });
                         ui.add_space(2.0 * UNIT);
@@ -1332,7 +1508,10 @@ impl ImaiApp {
             ("P".into(), "Pick"),
             ("X".into(), "Reject"),
             ("U".into(), "Clear decision"),
+            ("1 – 5  0".into(), "Stars; 0 clears"),
+            ("6  7  8  9".into(), "Red, yellow, green, blue label"),
             (shortcut_text(ctx, &UNDO), "Undo"),
+            (shortcut_text(ctx, &REDO), "Redo"),
             ("Z".into(), "Fit ↔ 100 % at the focus point"),
             ("Space (hold)".into(), "Peek at 100 % at the focus point"),
             (
@@ -1348,7 +1527,7 @@ impl ImaiApp {
             ("F".into(), "Show or hide the focus point"),
             ("I  H  C".into(), "Info, Histogram, Close-up panels"),
             (shortcut_text(ctx, &OPEN), "Open folder"),
-            (shortcut_text(ctx, &IMPORT), "Import card"),
+            (shortcut_text(ctx, &IMPORT), "Import from a card"),
             (shortcut_text(ctx, &SAVE), "Save keepers"),
             (shortcut_text(ctx, &PREFERENCES), "Settings"),
             ("F11".into(), "Full screen"),
@@ -1442,6 +1621,37 @@ impl ImaiApp {
                     );
                     ui.end_row();
                 });
+            section(ui, &p, "Saving");
+            egui::Grid::new("settings-saving")
+                .num_columns(2)
+                .spacing(Vec2::new(3.0 * UNIT, UNIT))
+                .show(ui, |ui| {
+                    ui.label("Copy keepers");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut s.save_mode, SaveMode::Live, "As I cull")
+                            .on_hover_text(
+                                "Each pick is copied and verified as soon as you press P",
+                            );
+                        ui.selectable_value(&mut s.save_mode, SaveMode::Batch, "When I save")
+                            .on_hover_text("Marks are recorded; copies are made with Save keepers");
+                    });
+                    ui.end_row();
+                    ui.label("");
+                    ui.checkbox(
+                        &mut s.copy_rejects,
+                        "Copy rejects too, into a Rejects folder",
+                    );
+                    ui.end_row();
+                });
+            ui.label(
+                RichText::new(
+                    "Picks go to Picks/ in the output folder, with an XMP sidecar holding the \
+                     rating and label. Changing a decision moves Imai's copy; the card is never \
+                     changed.",
+                )
+                .small()
+                .color(p.text2),
+            );
             section(ui, &p, "Speed and memory");
             egui::Grid::new("settings-cache")
                 .num_columns(2)
@@ -1526,6 +1736,12 @@ impl ImaiApp {
                 v.set_cache_bytes(s.cache_bytes(self.available_memory));
             }
             v.read_ahead = usize::from(s.read_ahead);
+            if s.save_mode != self.settings.save_mode
+                || s.copy_rejects != self.settings.copy_rejects
+            {
+                let all = v.all_photos();
+                v.cull.set_mode(s.save_mode, s.copy_rejects, &all);
+            }
         }
         self.settings = s;
     }
@@ -1690,7 +1906,12 @@ impl ImaiApp {
                     self.settings.recursive = recursive;
                     self.open_path(dir);
                 }
-                Purpose::Save => self.start_save(ctx, dir),
+                Purpose::Save => self.start_save(ctx, &dir),
+                Purpose::Import(target) => {
+                    if let Some(w) = &mut self.import {
+                        w.set_folder(target, dir);
+                    }
+                }
             }
         }
     }
@@ -1703,19 +1924,39 @@ impl ImaiApp {
         };
         let icon = self.icons.pick.clone();
         let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
-        let mut action: Option<bool> = None; // Some(true): save conflicts numbered; Some(false): skip
-        let open = floating(ctx, "Keepers saved", &icon, anchor, |ui| {
+        let open = floating(ctx, "Saved", &icon, anchor, |ui| {
             ui.set_max_width(56.0 * UNIT);
             ui.label(summary.headline());
+            if summary.removed > 0 || summary.xmp > 0 {
+                ui.label(
+                    RichText::new(format!(
+                        "{} XMP {} written; {} earlier {} removed (photos moved or unmarked).",
+                        summary.xmp,
+                        if summary.xmp == 1 {
+                            "sidecar"
+                        } else {
+                            "sidecars"
+                        },
+                        summary.removed,
+                        if summary.removed == 1 {
+                            "copy"
+                        } else {
+                            "copies"
+                        },
+                    ))
+                    .small()
+                    .color(p.text2),
+                );
+            }
             if !summary.cache_verified.is_empty() {
                 section(ui, &p, "Verified from the cache, not the drive");
                 for f in &summary.cache_verified {
                     ui.label(RichText::new(f).small());
                 }
             }
-            if !summary.not_copied.is_empty() {
-                section(ui, &p, "Not copied");
-                for (f, why) in &summary.not_copied {
+            if !summary.failed.is_empty() {
+                section(ui, &p, "Not saved");
+                for (f, why) in &summary.failed {
                     ui.label(
                         RichText::new(format!("{f}: {why}"))
                             .small()
@@ -1723,24 +1964,16 @@ impl ImaiApp {
                     );
                 }
             }
-            if !summary.conflicts.is_empty() {
-                section(ui, &p, "A different file already has this name");
-                for (_, j) in &summary.conflicts {
-                    ui.label(RichText::new(j.dest.display().to_string()).small());
+            if !summary.left.is_empty() {
+                section(ui, &p, "Left as they were");
+                for (f, why) in &summary.left {
+                    ui.label(RichText::new(format!("{f}: {why}")).small());
                 }
-                ui.horizontal(|ui| {
-                    if ui.button("Skip them").clicked() {
-                        action = Some(false);
-                    }
-                    if ui.button("Save under numbered names").clicked() {
-                        action = Some(true);
-                    }
-                });
             }
             ui.add_space(UNIT);
             ui.label(
                 RichText::new(
-                    "Each keeper was read back and compared with the original before it was \
+                    "Each copy was read back and compared with the original before it was \
                      named. The list is in imai-checksums.csv in the output folder.",
                 )
                 .small()
@@ -1749,30 +1982,6 @@ impl ImaiApp {
         });
         if !open {
             self.summary = None;
-        }
-        match action {
-            Some(true) => {
-                let jobs: Vec<(String, imai_cull::Job)> = summary
-                    .conflicts
-                    .iter()
-                    .map(|(owner, j)| {
-                        (
-                            owner.clone(),
-                            imai_cull::Job {
-                                src: j.src.clone(),
-                                dest: session::numbered(&j.dest, 2),
-                            },
-                        )
-                    })
-                    .collect();
-                self.start_jobs(ctx, summary.output.clone(), jobs);
-            }
-            Some(false) => {
-                if let Some(s) = &mut self.summary {
-                    s.conflicts.clear();
-                }
-            }
-            None => {}
         }
     }
 
@@ -2248,6 +2457,10 @@ impl eframe::App for ImaiApp {
         if self.summary.is_some() {
             self.summary_window(&ctx);
         }
+        if self.show_status_log {
+            self.status_log_window(&ctx);
+        }
+        self.import_window(&ctx);
         if self.picker.is_some() {
             self.picker_window(&ctx);
         }
@@ -2263,6 +2476,10 @@ impl eframe::App for ImaiApp {
 impl ImaiApp {
     /// Saves the session record and settings and waits for the writes (on exit, and tests).
     pub fn finish(&mut self) {
+        // Everything sent to the output folder's writer is finished before Imai closes.
+        if let Some(v) = &mut self.viewer {
+            v.cull.finish();
+        }
         self.save_session(true);
         if self.settings != self.settings_saved {
             self.store
@@ -2271,4 +2488,70 @@ impl ImaiApp {
         }
         self.store.flush();
     }
+}
+
+impl ImaiApp {
+    /// Waits until the output folder's writer has handled every mark sent so far (tests).
+    pub fn wait_writes(&mut self, timeout: Duration) {
+        if let Some(v) = &mut self.viewer {
+            v.cull.wait_idle(timeout);
+            if let Some(s) = v.cull.summary.take() {
+                self.summary = Some(s);
+            }
+        }
+    }
+
+    /// Opens the Import window.
+    pub fn open_import(&mut self) {
+        if self.import.is_none() {
+            let card = self
+                .viewer
+                .as_ref()
+                .filter(|v| v.removable)
+                .map(|v| v.lib.root.clone());
+            self.import = Some(crate::import::ImportWindow::new(&self.settings, card));
+        }
+    }
+
+    fn import_window(&mut self, ctx: &egui::Context) {
+        let Some(w) = &mut self.import else { return };
+        let icon = self.icons.import.clone();
+        let anchor = (Align2::CENTER_TOP, Vec2::new(0.0, 10.0 * UNIT));
+        let mut pick = None;
+        let mut open_after = None;
+        let open = floating(ctx, "Import from a card", &icon, anchor, |ui| {
+            let out = w.ui(ui, ctx);
+            pick = out.pick;
+            open_after = out.open;
+        });
+        if let Some(w) = &self.import {
+            w.remember(&mut self.settings);
+        }
+        if let Some(target) = pick {
+            self.picker = Some(Picker::new(
+                Purpose::Import(target),
+                self.import.as_ref().and_then(|w| w.start_for(target)),
+                false,
+            ));
+        }
+        if let Some(dir) = open_after {
+            self.import = None;
+            self.open_path(dir);
+            return;
+        }
+        if !open
+            && !self
+                .import
+                .as_ref()
+                .is_some_and(crate::import::ImportWindow::running)
+        {
+            self.import = None;
+        }
+    }
+}
+
+/// A repaint callback for worker threads.
+fn repaint_fn(ctx: &egui::Context) -> Arc<dyn Fn() + Send + Sync> {
+    let c = ctx.clone();
+    Arc::new(move || c.request_repaint())
 }

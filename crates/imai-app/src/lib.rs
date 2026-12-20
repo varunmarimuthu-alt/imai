@@ -7,6 +7,7 @@
 
 pub mod app;
 pub mod decoder;
+pub mod import;
 pub mod library;
 pub mod licences;
 pub mod logging;

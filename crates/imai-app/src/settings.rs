@@ -60,6 +60,8 @@ impl Default for PanelState {
 /// The saved settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+// Independent switches, each a checkbox in Settings.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Settings {
     /// Theme.
     pub theme: ThemeSetting,
@@ -81,6 +83,20 @@ pub struct Settings {
     pub last_output: Option<String>,
     /// The last folder opened.
     pub last_input: Option<String>,
+    /// Copy on each decision (live) or only on Save (batch).
+    pub save_mode: imai_cull::worker::SaveMode,
+    /// Copy rejects into `Rejects/` too.
+    pub copy_rejects: bool,
+    /// Import: the working folder.
+    pub import_working: Option<String>,
+    /// Import: the backup folder, if a backup is made.
+    pub import_backup: Option<String>,
+    /// Import: make a backup copy.
+    pub import_backup_on: bool,
+    /// Import: the renaming template.
+    pub import_template: String,
+    /// Import: file into date folders.
+    pub import_date_folders: bool,
 }
 
 impl Default for Settings {
@@ -96,6 +112,13 @@ impl Default for Settings {
             panel_defaults_docked: false,
             last_output: None,
             last_input: None,
+            save_mode: imai_cull::worker::SaveMode::Live,
+            copy_rejects: false,
+            import_working: None,
+            import_backup: None,
+            import_backup_on: false,
+            import_template: imai_cull::import::DEFAULT_TEMPLATE.to_owned(),
+            import_date_folders: true,
         }
     }
 }

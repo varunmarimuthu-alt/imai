@@ -95,24 +95,44 @@ fn keyboard_navigation_decisions_undo_and_auto_advance() {
     assert_eq!(h.state().viewer.as_ref().unwrap().cur, 1);
     h.key_press(egui::Key::P); // pick photo 1, move to 2
     h.step();
+    h.step();
+    // The first decision asks where keepers go; closing it keeps the marks.
+    assert_eq!(
+        h.state().picker_purpose(),
+        Some(imai_app::picker::Purpose::Save)
+    );
+    h.key_press(egui::Key::Escape);
+    h.step();
+    assert_eq!(h.state().picker_purpose(), None);
+    h.get_by_label_contains("Marks are kept but not copied yet");
     h.key_press(egui::Key::X); // reject photo 2, move to 3
     h.step();
     let v = h.state().viewer.as_ref().unwrap();
     assert_eq!(v.cur, 3);
-    assert_eq!(v.session.decision(&v.lib.photos[1]), Some(Decision::Pick));
-    assert_eq!(v.session.decision(&v.lib.photos[2]), Some(Decision::Reject));
+    assert_eq!(v.cull.decision(&v.lib.photos[1]), Some(Decision::Pick));
+    assert_eq!(v.cull.decision(&v.lib.photos[2]), Some(Decision::Reject));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     h.step();
     let v = h.state().viewer.as_ref().unwrap();
     assert_eq!(v.cur, 2, "undo shows the photo it changed");
-    assert_eq!(v.session.decision(&v.lib.photos[2]), None);
+    assert_eq!(v.cull.decision(&v.lib.photos[2]), None);
     h.key_press(egui::Key::End);
     h.step();
     assert_eq!(h.state().viewer.as_ref().unwrap().cur, 29);
     h.key_press(egui::Key::Home);
     h.step();
     assert_eq!(h.state().viewer.as_ref().unwrap().cur, 0);
-    h.get_by_label_contains("1 picks · 0 rejects");
+    h.get_by_label("Picks 1");
+    h.get_by_label("Rejects 0");
+    h.get_by_label("Unmarked 29");
+    // Redo puts the reject back.
+    h.key_press_modifiers(
+        egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+        egui::Key::Z,
+    );
+    h.step();
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(v.cull.decision(&v.lib.photos[2]), Some(Decision::Reject));
 }
 
 #[test]
@@ -246,7 +266,7 @@ fn panel_positions_and_settings_persist_across_runs() {
 }
 
 #[test]
-fn saving_keepers_copies_raws_and_sidecars_and_shows_the_summary() {
+fn choosing_the_output_copies_picks_with_sidecars_into_picks() {
     let _serial = serial();
     let f = make_folder(10);
     let out = tempfile::tempdir().unwrap();
@@ -281,33 +301,45 @@ fn saving_keepers_copies_raws_and_sidecars_and_shows_the_summary() {
     v.go(i10);
     v.decide(Some(Decision::Pick), false);
     let ctx = h.ctx.clone();
-    h.state_mut().start_save(&ctx, chosen.clone());
-    pump(&mut h, |h| {
-        !h.state().is_saving() && h.state().summary().is_some()
-    });
-    let s = h.state().summary().unwrap().clone();
-    assert_eq!((s.copied, s.already), (3, 0), "{}", s.headline());
-    // The receipts are in the session record, by photo.
-    let record = &h.state().viewer.as_ref().unwrap().session.record;
-    assert_eq!(record.photos["DSC_0005.NEF"].saved.len(), 2);
-    assert_eq!(record.photos["PRE_0010.JPG"].saved.len(), 1);
+    // Live mode (the default): choosing the output copies the picks made so far.
+    h.state_mut().start_save(&ctx, &chosen);
+    h.state_mut()
+        .wait_writes(std::time::Duration::from_secs(30));
+    let picks = out.path().join("Picks");
     for name in ["DSC_0005.NEF", "DSC_0005.JPG", "PRE_0010.JPG"] {
         assert_eq!(
-            std::fs::read(out.path().join(name)).unwrap(),
+            std::fs::read(picks.join(name)).unwrap(),
             std::fs::read(f.root.join(name)).unwrap(),
             "{name}"
         );
     }
     let list = std::fs::read_to_string(out.path().join("imai-checksums.csv")).unwrap();
     assert_eq!(list.lines().count(), 4);
-    h.get_by_label_contains("3 keeper files copied and verified to");
-    // Saving again: everything is already there.
-    h.state_mut().start_save(&ctx, chosen.clone());
+    // The receipts are in the output folder's session, by photo.
+    let doc = imai_cull::ledger::SessionDoc::load(out.path())
+        .unwrap()
+        .unwrap()
+        .0;
+    assert_eq!(doc.photos["DSC_0005.NEF"].files.len(), 2);
+    assert_eq!(doc.photos["PRE_0010.JPG"].files.len(), 1);
+    // Every write was reported on the status line.
+    let v = h.state().viewer.as_ref().unwrap();
+    let copied = v
+        .cull
+        .status
+        .iter()
+        .filter(|l| l.text.starts_with("Copied "))
+        .count();
+    assert_eq!(copied, 3);
+    assert!(v.cull.failures.is_empty(), "{:?}", v.cull.failures);
+    // Saving now (Ctrl+S) finds everything there and shows the summary.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
     pump(&mut h, |h| {
         !h.state().is_saving() && h.state().summary().is_some()
     });
-    let s = h.state().summary().unwrap();
-    assert_eq!((s.copied, s.already), (0, 3));
+    let s = h.state().summary().unwrap().clone();
+    assert!(s.failed.is_empty(), "{}", s.headline());
+    h.get_by_label_contains("copied and verified to");
     #[cfg(unix)]
     std::fs::remove_file(&chosen).unwrap();
 }
@@ -460,7 +492,7 @@ fn decisions_survive_reopening_the_same_folder_at_once() {
     h.state_mut().open_path(f.root.clone());
     wait_ready(&mut h);
     let v = h.state().viewer.as_ref().unwrap();
-    assert_eq!(v.session.decision(&first), Some(Decision::Pick));
+    assert_eq!(v.cull.decision(&first), Some(Decision::Pick));
 }
 
 #[test]
@@ -535,13 +567,22 @@ fn another_folder_does_not_open_while_keepers_are_being_saved() {
     let out = tempfile::tempdir().unwrap();
     let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
     wait_ready(&mut h);
-    h.state_mut()
-        .viewer
-        .as_mut()
-        .unwrap()
-        .decide(Some(Decision::Pick), false);
+    {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        let all = v.all_photos();
+        v.cull
+            .set_mode(imai_app::session::SaveMode::Batch, false, &all);
+        v.decide(Some(Decision::Pick), false);
+    }
     let ctx = h.ctx.clone();
-    h.state_mut().start_save(&ctx, out.path().to_path_buf());
+    h.state_mut().start_save(&ctx, out.path());
+    h.step();
+    assert!(
+        !out.path().join("Picks").exists(),
+        "batch mode copies nothing until Save"
+    );
+    // Save starts the batch save; until its report is read, the folder stays open.
+    h.state_mut().save_now();
     assert!(h.state().is_saving());
     h.state_mut().open_path(other.root.clone());
     assert!(!h.state().is_opening(), "refused while saving");

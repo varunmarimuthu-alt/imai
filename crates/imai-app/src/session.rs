@@ -1,461 +1,283 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A culling session: decisions with undo, the session record kept between runs, and saving
-//! the keepers on a worker thread.
+//! Culling in the app: the marks book, the writer thread for the output folder, filters,
+//! counts, the status line, and the small record that remembers each opened folder's output.
 //!
-//! The session record (`sessions/<id>.json` in Imai's settings folder, through
-//! [`crate::storage`]) keeps each photo's decision by its path relative to the opened folder,
-//! with its size, and the receipt of every keeper saved. It is written on the store's thread.
+//! - The marks (decision, rating, label) and undo live in [`imai_cull::book::Book`] on the UI
+//!   thread, so keys answer at once.
+//! - Each change is sent to the output folder's writer thread ([`imai_cull::worker`]), which
+//!   copies, removes and writes XMP sidecars and the session file `imai-session.json` there,
+//!   and reports every write back to the status line.
+//! - Until an output folder is chosen, marks are kept in the opened folder's record in Imai's
+//!   settings folder (`sessions/session-<hash>.json`, through [`crate::storage`]), which also
+//!   remembers the output, so reopening the folder resumes there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
+use std::time::Instant;
 
+use imai_cull::book::{Book, Change, Edit, Entry, PhotoKey};
+pub use imai_cull::book::{Decision, Marks};
+use imai_cull::ledger::{Event, SessionSettings, Source};
+pub use imai_cull::worker::SaveMode;
+use imai_cull::worker::{Command, CullWorker, Report};
+pub use imai_cull::xmp::Label;
 use serde::{Deserialize, Serialize};
 
 use crate::library::Photo;
 
-/// A culling decision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Decision {
-    /// Keep: copied when saving.
-    Pick,
-    /// Reject.
-    Reject,
-}
-
-/// One saved keeper, from its `CopyReceipt`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SavedKeeper {
-    /// Path relative to the output folder.
-    pub dest: String,
-    /// The output folder.
-    pub output: String,
-    /// Size in bytes.
-    pub bytes: u64,
-    /// xxHash3-128, hex.
-    pub xxh3_128: String,
-    /// "disk" or "cache".
-    pub verified: String,
-}
-
-/// What is kept for one photo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Entry {
-    /// Size when decided, so a different file under the same name is not mistaken for it.
-    pub bytes: u64,
-    /// The decision, if any.
-    pub decision: Option<Decision>,
-    /// Receipts of saved copies (the RAW and its JPEG sidecar).
-    #[serde(default)]
-    pub saved: Vec<SavedKeeper>,
-}
-
-/// The session record.
+/// The record kept for an opened folder in Imai's settings folder.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Record {
+pub struct Pointer {
     /// The opened folder.
     pub root: String,
-    /// By path relative to the folder.
-    pub photos: BTreeMap<String, Entry>,
+    /// The output folder its session lives in, once chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// Marks, kept here too so none are lost before an output is chosen or while it is away.
+    #[serde(default)]
+    pub marks: BTreeMap<String, Entry>,
+    /// Imai 2.0-alpha.3 kept decisions here as `photos`; read once and carried over.
+    #[serde(default, skip_serializing)]
+    photos: BTreeMap<String, OldEntry>,
 }
 
-/// The session record's file name for a folder: a hash of its path, so names stay plain.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct OldEntry {
+    bytes: u64,
+    decision: Option<Decision>,
+}
+
+/// The record's file name for a folder: a hash of its path, so names stay plain.
 pub fn record_name(root: &Path) -> String {
     let h = xxhash_rust::xxh3::xxh3_64(root.to_string_lossy().as_bytes());
     format!("session-{h:016x}.json")
 }
 
-/// Decisions for the photos of one folder, with undo.
-#[derive(Debug, Default)]
-pub struct Session {
-    /// The record (decisions and receipts).
-    pub record: Record,
-    undo: Vec<(String, u64, Option<Decision>)>,
-    /// Changed since the last save of the record.
-    pub dirty: bool,
-}
-
-impl Session {
-    /// A session for `root`, picking up a saved record if one exists.
-    pub fn new(root: &Path, saved: Option<&[u8]>) -> Self {
-        let record = saved
-            .and_then(|b| serde_json::from_slice::<Record>(b).ok())
-            .filter(|r| r.root == root.to_string_lossy())
-            .unwrap_or_else(|| Record {
+impl Pointer {
+    /// Parses a saved record for `root`; anything unreadable or for another folder is ignored.
+    pub fn parse(root: &Path, saved: Option<&[u8]>) -> Self {
+        let mut p = saved
+            .and_then(|b| serde_json::from_slice::<Self>(b).ok())
+            .filter(|p| p.root == root.to_string_lossy())
+            .unwrap_or_else(|| Self {
                 root: root.to_string_lossy().into_owned(),
-                photos: BTreeMap::new(),
+                ..Self::default()
             });
-        Self {
-            record,
-            undo: Vec::new(),
-            dirty: false,
-        }
-    }
-
-    /// The decision for a photo (only if the file still has the size it had).
-    pub fn decision(&self, p: &Photo) -> Option<Decision> {
-        self.record
-            .photos
-            .get(&p.rel)
-            .filter(|e| e.bytes == p.bytes)
-            .and_then(|e| e.decision)
-    }
-
-    /// Sets (or clears) a decision, remembering the old one for undo.
-    pub fn decide(&mut self, p: &Photo, d: Option<Decision>) {
-        let old = self.decision(p);
-        if old == d {
-            return;
-        }
-        self.undo.push((p.rel.clone(), p.bytes, old));
-        let e = self.record.photos.entry(p.rel.clone()).or_insert(Entry {
-            bytes: p.bytes,
-            decision: None,
-            saved: Vec::new(),
-        });
-        e.bytes = p.bytes;
-        e.decision = d;
-        self.dirty = true;
-    }
-
-    /// Undoes the last decision; returns the photo's relative path.
-    pub fn undo(&mut self) -> Option<String> {
-        let (rel, bytes, old) = self.undo.pop()?;
-        if let Some(e) = self.record.photos.get_mut(&rel) {
-            e.bytes = bytes;
-            e.decision = old;
-        }
-        self.dirty = true;
-        Some(rel)
-    }
-
-    /// Counts of picks and rejects among `photos`.
-    pub fn counts(&self, photos: &[Photo]) -> (usize, usize) {
-        photos
-            .iter()
-            .fold((0, 0), |(p, r), ph| match self.decision(ph) {
-                Some(Decision::Pick) => (p + 1, r),
-                Some(Decision::Reject) => (p, r + 1),
-                None => (p, r),
-            })
-    }
-
-    /// Records the receipts of a save. `output` is the folder as the user chose it (kept in
-    /// the record); `root` is the writer's resolved output root, which receipts' paths start
-    /// with.
-    pub fn record_saved(
-        &mut self,
-        output: &Path,
-        root: &Path,
-        saved: &[(String, imai_cull::CopyReceipt)],
-    ) {
-        for (rel, r) in saved {
-            let Some(e) = self.record.photos.get_mut(rel) else {
-                continue;
-            };
-            let dest = rel_to(root, &r.final_path);
-            let keeper = SavedKeeper {
-                dest,
-                output: output.to_string_lossy().into_owned(),
-                bytes: r.bytes,
-                xxh3_128: r.hash_hex(),
-                verified: r.verified.as_str().to_owned(),
-            };
-            if !e.saved.contains(&keeper) {
-                e.saved.push(keeper);
+        for (rel, old) in std::mem::take(&mut p.photos) {
+            if let Some(d) = old.decision {
+                p.marks.entry(rel).or_insert(Entry {
+                    bytes: old.bytes,
+                    captured: None,
+                    marks: Marks {
+                        decision: Some(d),
+                        ..Marks::default()
+                    },
+                });
             }
         }
-        self.dirty = true;
-    }
-
-    /// How many of these photos' files (originals and sidecars) have a verified copy in
-    /// `output`, from this save or an earlier one.
-    pub fn saved_files<'a>(
-        &self,
-        photos: impl IntoIterator<Item = &'a Photo>,
-        output: &Path,
-    ) -> usize {
-        let output = output.to_string_lossy();
-        photos
-            .into_iter()
-            .filter_map(|p| {
-                self.record
-                    .photos
-                    .get(&p.rel)
-                    .filter(|e| e.bytes == p.bytes)
-            })
-            .map(|e| {
-                let mut dests: Vec<&str> = e
-                    .saved
-                    .iter()
-                    .filter(|k| k.output == output)
-                    .map(|k| k.dest.as_str())
-                    .collect();
-                dests.sort_unstable();
-                dests.dedup();
-                // A photo has at most two files: the original and its JPEG sidecar.
-                dests.len().min(2)
-            })
-            .sum()
-    }
-
-    /// The record as JSON.
-    pub fn to_json(&self) -> Vec<u8> {
-        serde_json::to_vec(&self.record).unwrap_or_default()
+        p
     }
 }
 
-/// A receipt's path relative to the writer's output root, `/`-separated. Compared by
-/// components, so it works with Windows' `\\?\` form of a resolved path, which the folder the
-/// user chose does not have.
-pub fn rel_to(root: &Path, final_path: &Path) -> String {
-    final_path
-        .strip_prefix(root)
-        .map_or_else(|_| final_path.to_path_buf(), Path::to_path_buf)
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
+/// Which photos the filmstrip shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Filter {
+    /// Every photo.
+    #[default]
+    All,
+    /// Neither picked nor rejected.
+    Unmarked,
+    /// Picks.
+    Picks,
+    /// Rejects.
+    Rejects,
+    /// At least this many stars (1–5).
+    RatingAtLeast(u8),
+    /// This colour label.
+    Label(Label),
 }
 
-/// The photo (relative path) a receipt belongs to: the job whose destination it is.
-pub fn owner_of<'a>(
-    owners: &'a [(String, imai_cull::Job)],
-    root: &Path,
-    final_path: &Path,
-) -> Option<&'a str> {
-    let rel = final_path.strip_prefix(root).ok()?;
-    owners
-        .iter()
-        .find(|(_, j)| j.dest.as_path() == rel)
-        .map(|(owner, _)| owner.as_str())
-}
-
-/// The copies a save makes for the picked photos: each RAW (or standalone JPEG) and a RAW's
-/// JPEG sidecar, at the same relative path under the output folder.
-pub fn jobs_for(photos: &[Photo], session: &Session) -> Vec<(String, imai_cull::Job)> {
-    let mut jobs = Vec::new();
-    for p in photos {
-        if session.decision(p) != Some(Decision::Pick) {
-            continue;
-        }
-        jobs.push((
-            p.rel.clone(),
-            imai_cull::Job {
-                src: p.path.clone(),
-                dest: PathBuf::from(&p.rel),
-            },
-        ));
-        if let Some(side) = &p.sidecar {
-            let rel_side = Path::new(&p.rel)
-                .with_file_name(side.file_name().unwrap_or_default())
-                .to_string_lossy()
-                .replace('\\', "/");
-            jobs.push((
-                p.rel.clone(),
-                imai_cull::Job {
-                    src: side.clone(),
-                    dest: PathBuf::from(rel_side),
-                },
-            ));
+impl Filter {
+    /// Whether marks pass.
+    pub fn matches(self, m: Marks) -> bool {
+        match self {
+            Self::All => true,
+            Self::Unmarked => m.decision.is_none(),
+            Self::Picks => m.decision == Some(Decision::Pick),
+            Self::Rejects => m.decision == Some(Decision::Reject),
+            Self::RatingAtLeast(n) => m.rating >= n,
+            Self::Label(l) => m.label == Some(l),
         }
     }
-    jobs
-}
 
-/// What a photo's original looked like when the folder was read: its path and size. Checked
-/// again on the save's worker just before copying, so a different card at the same place (a
-/// second card from the same camera has the same folder and file names) is never saved in the
-/// keepers' place.
-pub type Identity = BTreeMap<String, (PathBuf, u64)>;
-
-/// Save jobs with the photo (relative path) each belongs to.
-pub type OwnedJobs = Vec<(String, imai_cull::Job)>;
-
-/// The identity of each photo that owns one of `jobs`.
-pub fn identity_of<'a>(
-    photos: impl IntoIterator<Item = &'a Photo>,
-    jobs: &[(String, imai_cull::Job)],
-) -> Identity {
-    let wanted: std::collections::BTreeSet<&str> = jobs.iter().map(|(o, _)| o.as_str()).collect();
-    photos
-        .into_iter()
-        .filter(|p| wanted.contains(p.rel.as_str()))
-        .map(|p| (p.rel.clone(), (p.path.clone(), p.bytes)))
-        .collect()
-}
-
-/// Splits `jobs` into those whose photo is still the file that was culled and those whose
-/// original is missing or has another size now. Runs on the save's worker (it reads the disk).
-pub fn check_identity(jobs: OwnedJobs, identity: &Identity) -> (OwnedJobs, OwnedJobs) {
-    let mut same: BTreeMap<&str, bool> = BTreeMap::new();
-    for (owner, (path, bytes)) in identity {
-        let ok = std::fs::metadata(path).is_ok_and(|m| m.len() == *bytes);
-        if !ok {
-            tracing::warn!(
-                op = "save_keepers",
-                file = %path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
-                bytes,
-                "keeper is missing or has another size now; not saved"
-            );
+    /// For the toolbar.
+    pub fn name(self) -> String {
+        match self {
+            Self::All => "All".into(),
+            Self::Unmarked => "Unmarked".into(),
+            Self::Picks => "Picks".into(),
+            Self::Rejects => "Rejects".into(),
+            Self::RatingAtLeast(n) => format!("{} or more", stars(n)),
+            Self::Label(l) => format!("{} label", l.as_str()),
         }
-        same.insert(owner.as_str(), ok);
     }
-    // A job whose photo has no identity (it was not in the folder's list) is not held back.
-    jobs.into_iter()
-        .partition(|(owner, _)| same.get(owner.as_str()).copied().unwrap_or(true))
 }
 
-/// A save running on a worker thread.
-pub struct SaveTask {
-    /// Files done so far.
-    pub done: Arc<AtomicUsize>,
-    /// Files in this save.
+/// `3` → "★★★".
+pub fn stars(n: u8) -> String {
+    "★".repeat(usize::from(n.min(5)))
+}
+
+/// A label's key (6–9; Purple has none).
+pub fn label_key(l: Label) -> Option<u8> {
+    match l {
+        Label::Red => Some(6),
+        Label::Yellow => Some(7),
+        Label::Green => Some(8),
+        Label::Blue => Some(9),
+        Label::Purple => None,
+    }
+}
+
+/// The label for keys 6–9.
+pub fn label_for_key(k: u8) -> Option<Label> {
+    match k {
+        6 => Some(Label::Red),
+        7 => Some(Label::Yellow),
+        8 => Some(Label::Green),
+        9 => Some(Label::Blue),
+        _ => None,
+    }
+}
+
+/// Counts for the toolbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Counts {
+    /// Photos.
     pub total: usize,
-    /// Set to stop after the current file.
-    pub stop: Arc<AtomicBool>,
-    /// The output folder.
-    pub output: PathBuf,
-    rx: std::sync::mpsc::Receiver<SaveOutcome>,
+    /// Picks.
+    pub picks: usize,
+    /// Rejects.
+    pub rejects: usize,
+    /// Neither.
+    pub unmarked: usize,
+    /// Shown by the current filter.
+    pub shown: usize,
 }
 
-/// What a finished save reports.
-pub struct SaveOutcome {
-    /// The output folder, as chosen.
-    pub output: PathBuf,
-    /// The writer's resolved output root, which receipts' paths start with (`None` if the
-    /// save could not start).
-    pub root: Option<PathBuf>,
-    /// The writer's report, or why the save could not start.
-    pub report: Result<imai_cull::SaveReport, String>,
-    /// Photo (relative path) for each job that was run, in job order.
-    pub owners: Vec<(String, imai_cull::Job)>,
-    /// Jobs held back because their photo's original is missing or is another file now.
-    pub changed: Vec<(String, imai_cull::Job)>,
+/// A photo's capture time as `YYYY-MM-DDTHH:MM:SS`, once its metadata is read.
+pub fn captured(p: &Photo) -> Option<String> {
+    let t = p
+        .meta
+        .as_ref()?
+        .inspection
+        .as_ref()?
+        .metadata
+        .captured
+        .as_ref()?;
+    Some(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        t.year, t.month, t.day, t.hour, t.minute, t.second
+    ))
 }
 
-impl SaveTask {
-    /// Starts saving `jobs` from `input` to `output` on a worker thread.
-    pub fn start(
-        input: PathBuf,
-        output: PathBuf,
-        jobs: Vec<(String, imai_cull::Job)>,
-        identity: Identity,
-        repaint: Arc<dyn Fn() + Send + Sync>,
-    ) -> Self {
-        let done = Arc::new(AtomicUsize::new(0));
-        let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = std::sync::mpsc::channel();
-        let total = jobs.len();
-        let (d, s, out) = (Arc::clone(&done), Arc::clone(&stop), output.clone());
-        let spawned = std::thread::Builder::new()
-            .name("imai-save".into())
-            .spawn(move || {
-                let (jobs, changed) = check_identity(jobs, &identity);
-                let writer = imai_cull::GuardedWriter::new(&input, &out);
-                let root = writer.as_ref().ok().map(|w| w.output_root().to_path_buf());
-                let report = writer
-                    .map_err(|e| {
-                        tracing::error!(
-                            op = "save_keepers",
-                            error = %e.log_text(),
-                            "save could not start"
-                        );
-                        e.to_string()
-                    })
-                    .map(|w| {
-                        let only: Vec<imai_cull::Job> =
-                            jobs.iter().map(|(_, j)| j.clone()).collect();
-                        imai_cull::save_keepers(&w, &only, || {
-                            d.fetch_add(1, Ordering::Relaxed);
-                            repaint();
-                            s.load(Ordering::Relaxed)
-                        })
-                    });
-                let _ = tx.send(SaveOutcome {
-                    output: out,
-                    root,
-                    report,
-                    owners: jobs,
-                    changed,
-                });
-                repaint();
-            });
-        if let Err(e) = spawned {
-            tracing::error!(op = "save_keepers", error = %e, "save thread not started");
-        }
-        Self {
-            done,
-            total,
-            stop,
-            output,
-            rx,
-        }
-    }
-
-    /// The outcome, once finished.
-    pub fn poll(&self) -> Option<SaveOutcome> {
-        self.rx.try_recv().ok()
+/// Which file a photo is, for the marks book.
+pub fn key(p: &Photo) -> PhotoKey {
+    PhotoKey {
+        rel: p.rel.clone(),
+        bytes: p.bytes,
+        captured: captured(p),
     }
 }
 
-/// The save summary shown when a save finishes.
-#[derive(Debug, Clone)]
+/// The card files of a photo, for the writer.
+pub fn source(p: &Photo) -> Source {
+    Source {
+        rel: p.rel.clone(),
+        path: p.path.clone(),
+        bytes: p.bytes,
+        captured: captured(p),
+        sidecars: p.sidecar.iter().chain(&p.xmp).cloned().collect(),
+    }
+}
+
+/// One line of the status line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusLine {
+    /// The text.
+    pub text: String,
+    /// A failure (shown until dismissed).
+    pub failure: bool,
+}
+
+/// What a batch save did, for its summary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Summary {
     /// The output folder.
     pub output: PathBuf,
-    /// Keeper files copied and verified now.
+    /// Files copied and verified now.
     pub copied: usize,
-    /// Keeper files already there, identical.
+    /// Files already there, identical.
     pub already: usize,
-    /// Files in the opened folder that were not saved (rejects, unmarked, skipped, videos).
-    pub only_on_input: usize,
+    /// Of those copied, verified only through the file cache.
+    pub cache_verified: Vec<String>,
+    /// Imai's earlier copies removed (photos moved or unmarked).
+    pub removed: usize,
+    /// XMP sidecars written.
+    pub xmp: usize,
+    /// Failures, with why.
+    pub failed: Vec<(String, String)>,
+    /// Files left alone (changed since, or found there).
+    pub left: Vec<(String, String)>,
     /// The input is a removable card.
     pub card: bool,
-    /// Keeper files verified only through the file cache.
-    pub cache_verified: Vec<String>,
-    /// Keeper files not copied, with why.
-    pub not_copied: Vec<(String, String)>,
-    /// Destinations where a different file already exists (skip, or save under a number),
-    /// with the photo (relative path) each belongs to.
-    pub conflicts: Vec<(String, imai_cull::Job)>,
-    /// Why the save could not start, if it could not.
-    pub error: Option<String>,
+    /// Stopped before the end.
+    pub stopped: bool,
 }
 
 impl Summary {
-    /// The headline, with numbers.
+    /// The headline.
     pub fn headline(&self) -> String {
-        if let Some(e) = &self.error {
-            return format!("The keepers were not saved: {e}");
-        }
         let n = self.copied + self.already;
-        let place = if self.card {
-            "on the card"
-        } else {
-            "in the opened folder"
-        };
-        let already = if self.already > 0 {
-            format!(" ({} were already there)", self.already)
-        } else {
-            String::new()
-        };
-        format!(
-            "{n} keeper {} copied and verified to {}{already}. {} other {} (rejects, unmarked, \
-             skipped files, videos) {} only {place}.",
+        let mut s = format!(
+            "{} {} copied and verified to {}",
+            thousands(n),
             if n == 1 { "file" } else { "files" },
-            self.output.display(),
-            thousands(self.only_on_input),
-            if self.only_on_input == 1 {
-                "file"
-            } else {
-                "files"
-            },
-            if self.only_on_input == 1 { "is" } else { "are" },
-        )
+            self.output.display()
+        );
+        if self.already > 0 {
+            let _ = write!(s, " ({} were already there)", thousands(self.already));
+        }
+        s.push('.');
+        if !self.failed.is_empty() {
+            let _ = write!(s, " {} could not be saved.", thousands(self.failed.len()));
+        }
+        if self.stopped {
+            s.push_str(" Stopped before the end.");
+        }
+        s
+    }
+
+    fn add(&mut self, e: &Event) {
+        match e {
+            Event::Copied { dest, from_disk } => {
+                self.copied += 1;
+                if !from_disk {
+                    self.cache_verified.push(dest.clone());
+                }
+            }
+            Event::AlreadyThere { .. } => self.already += 1,
+            Event::Removed { .. } => self.removed += 1,
+            Event::Xmp { .. } => self.xmp += 1,
+            Event::Left { dest, why } => self.left.push((dest.clone(), why.clone())),
+            Event::Failed { what, error } => self.failed.push((what.clone(), error.clone())),
+            Event::SessionSaved => {}
+        }
     }
 }
 
@@ -472,197 +294,466 @@ pub fn thousands(n: usize) -> String {
     out
 }
 
-/// A numbered destination for a conflict: `DSC_1.NEF` → `DSC_1-2.NEF`.
-pub fn numbered(dest: &Path, n: u32) -> PathBuf {
-    let stem = dest.file_stem().map(|s| s.to_string_lossy().into_owned());
-    let ext = dest.extension().map(|s| s.to_string_lossy().into_owned());
-    let name = match (stem, ext) {
-        (Some(s), Some(e)) => format!("{s}-{n}.{e}"),
-        (Some(s), None) => format!("{s}-{n}"),
-        _ => format!("file-{n}"),
+/// The status line's text for one writer event.
+pub fn describe(e: &Event) -> StatusLine {
+    let name = |d: &str| d.rsplit('/').next().unwrap_or(d).to_owned();
+    let folder = |d: &str| d.split('/').next().unwrap_or("").to_owned();
+    let (text, failure) = match e {
+        Event::Copied { dest, from_disk } => (
+            format!(
+                "Copied {} to {} — verified{}",
+                name(dest),
+                folder(dest),
+                if *from_disk {
+                    ""
+                } else {
+                    " (through the cache)"
+                }
+            ),
+            false,
+        ),
+        Event::AlreadyThere { dest } => (
+            format!("{} is already in {}, identical", name(dest), folder(dest)),
+            false,
+        ),
+        Event::Xmp { dest } => (format!("Wrote rating and label to {}", name(dest)), false),
+        Event::Removed { dest } => (
+            format!(
+                "Removed Imai's earlier copy {} from {}",
+                name(dest),
+                folder(dest)
+            ),
+            false,
+        ),
+        Event::Left { dest, why } => (format!("Left {} as it is: {why}", name(dest)), false),
+        Event::SessionSaved => ("Session saved".to_owned(), false),
+        Event::Failed { what, error } => (format!("Could not save {what}: {error}"), true),
     };
-    dest.with_file_name(name)
+    StatusLine { text, failure }
+}
+
+/// Culling state for an opened folder.
+pub struct Cull {
+    /// The marks.
+    pub book: Book,
+    /// The opened folder's record (marks and where the output is).
+    pub pointer: Pointer,
+    /// Changed since the record was last written.
+    pub dirty: bool,
+    worker: Option<CullWorker>,
+    /// Marks changed while no output folder was open: sent when one is.
+    unsent: Vec<String>,
+    /// An output folder is needed (a mark was made without one): the app asks for it.
+    pub needs_output: bool,
+    /// Why the output folder could not be opened, if it could not.
+    pub output_error: Option<String>,
+    /// The last writes, newest last.
+    pub status: VecDeque<StatusLine>,
+    /// Failures not yet dismissed.
+    pub failures: Vec<String>,
+    /// When the last write was reported.
+    pub last_write: Option<Instant>,
+    /// Live or batch.
+    pub mode: SaveMode,
+    /// Copy rejects too.
+    pub copy_rejects: bool,
+    /// A batch save in progress, collecting its summary.
+    saving: Option<Summary>,
+    /// The summary of the last batch save, to show.
+    pub summary: Option<Summary>,
+    /// Bumped on every change of marks (to redo the filter).
+    pub generation: u64,
+}
+
+/// Status lines kept.
+const STATUS_KEPT: usize = 200;
+
+impl Cull {
+    /// Culling for a folder, with its record (from the settings folder).
+    pub fn new(pointer: Pointer, mode: SaveMode, copy_rejects: bool) -> Self {
+        let book = Book::from_entries(pointer.marks.clone());
+        let unsent = pointer.marks.keys().cloned().collect();
+        Self {
+            book,
+            pointer,
+            dirty: false,
+            worker: None,
+            unsent,
+            needs_output: false,
+            output_error: None,
+            status: VecDeque::new(),
+            failures: Vec::new(),
+            last_write: None,
+            mode,
+            copy_rejects,
+            saving: None,
+            summary: None,
+            generation: 0,
+        }
+    }
+
+    /// The output folder, if one is open.
+    pub fn output(&self) -> Option<&Path> {
+        self.worker.as_ref().map(CullWorker::output)
+    }
+
+    /// The marks of a photo.
+    pub fn marks(&self, p: &Photo) -> Marks {
+        self.book.marks(&key(p))
+    }
+
+    /// The decision of a photo.
+    pub fn decision(&self, p: &Photo) -> Option<Decision> {
+        self.marks(p).decision
+    }
+
+    fn settings(&self) -> SessionSettings {
+        SessionSettings {
+            copy_rejects: self.copy_rejects,
+        }
+    }
+
+    /// Opens the output folder's session on its writer thread. Marks already in the session
+    /// are taken in (marks made here since win), and every mark is sent so the folder catches
+    /// up with anything made while it was away.
+    ///
+    /// # Errors
+    /// If the writer refuses the folders (the output overlaps the input), or the session there
+    /// is from a newer Imai or damaged.
+    pub fn attach(
+        &mut self,
+        input: &Path,
+        output: &Path,
+        photos: &[Photo],
+        repaint: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
+        self.close_worker();
+        match CullWorker::start(input, output, self.mode, self.settings(), repaint) {
+            Ok((worker, doc)) => {
+                let mut entries = doc.entries();
+                entries.extend(self.book.entries().clone());
+                self.book = Book::from_entries(entries);
+                self.worker = Some(worker);
+                self.pointer.output = Some(output.to_string_lossy().into_owned());
+                self.needs_output = false;
+                self.output_error = None;
+                self.unsent = self.book.entries().keys().cloned().collect();
+                // Photos with copies but no marks (unmarked elsewhere) are reconciled too.
+                self.unsent.extend(
+                    doc.photos
+                        .keys()
+                        .filter(|k| !self.book.entries().contains_key(*k))
+                        .cloned(),
+                );
+                self.flush(photos);
+                self.sync_pointer();
+                self.generation += 1;
+                tracing::info!(
+                    op = "cull_output",
+                    marks = self.book.entries().len(),
+                    "output folder opened"
+                );
+                Ok(())
+            }
+            Err(e) => {
+                tracing::error!(op = "cull_output", error = %e, "output folder could not be opened");
+                self.output_error = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    /// Stops the writer thread without blocking: it finishes what was sent on its own thread.
+    fn close_worker(&mut self) {
+        if let Some(w) = self.worker.take() {
+            let _ = std::thread::Builder::new()
+                .name("imai-cull-close".into())
+                .spawn(move || drop(w.finish()));
+        }
+    }
+
+    /// Waits for the writer to finish everything sent (on exit).
+    pub fn finish(&mut self) {
+        if let Some(w) = self.worker.take() {
+            for r in w.finish() {
+                self.report(r);
+            }
+        }
+    }
+
+    /// Waits until the writer has handled everything sent so far (tests).
+    pub fn wait_idle(&mut self, timeout: std::time::Duration) {
+        let reports = self
+            .worker
+            .as_ref()
+            .map(|w| w.wait_idle(timeout))
+            .unwrap_or_default();
+        for r in reports {
+            self.report(r);
+        }
+    }
+
+    /// Applies edits as one undoable action. Returns whether anything changed.
+    pub fn apply(&mut self, edits: Vec<(PhotoKey, Edit)>, photos: &[Photo]) -> bool {
+        let changes = self.book.apply(edits);
+        self.after(&changes, photos)
+    }
+
+    /// Undoes the last action; returns the photo to show.
+    pub fn undo(&mut self, photos: &[Photo]) -> Option<String> {
+        let changes = self.book.undo()?;
+        self.after(&changes, photos);
+        changes.last().map(|c| c.key.rel.clone())
+    }
+
+    /// Redoes the last undone action; returns the photo to show.
+    pub fn redo(&mut self, photos: &[Photo]) -> Option<String> {
+        let changes = self.book.redo()?;
+        self.after(&changes, photos);
+        changes.last().map(|c| c.key.rel.clone())
+    }
+
+    fn after(&mut self, changes: &[Change], photos: &[Photo]) -> bool {
+        if changes.is_empty() {
+            return false;
+        }
+        self.generation += 1;
+        self.dirty = true;
+        self.unsent
+            .extend(changes.iter().map(|c| c.key.rel.clone()));
+        self.sync_pointer();
+        if self.worker.is_some() {
+            self.flush(photos);
+        } else if changes.iter().any(|c| c.after.decision.is_some()) {
+            self.needs_output = true;
+        }
+        true
+    }
+
+    fn sync_pointer(&mut self) {
+        self.pointer.marks = self.book.entries().clone();
+        self.dirty = true;
+    }
+
+    /// Sends unsent marks to the writer.
+    fn flush(&mut self, photos: &[Photo]) {
+        let Some(w) = &self.worker else { return };
+        let mut items = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for rel in std::mem::take(&mut self.unsent) {
+            if !seen.insert(rel.clone()) {
+                continue;
+            }
+            match photos.iter().find(|p| p.rel == rel) {
+                Some(p) => items.push((source(p), self.marks(p))),
+                // Not in this folder now (another card, or the standalone-JPEG setting):
+                // kept for later.
+                None => self.unsent.push(rel),
+            }
+        }
+        if !items.is_empty() && !w.send(Command::Marks(items)) {
+            self.failure("the writer stopped; marks are kept and will be saved next time");
+        }
+    }
+
+    /// Saves now (batch mode's Save): every marked photo, hidden ones included.
+    pub fn save_all(&mut self, photos: &[Photo], card: bool) {
+        let Some(w) = &self.worker else {
+            self.needs_output = true;
+            return;
+        };
+        let sources: Vec<Source> = photos
+            .iter()
+            .filter(|p| !self.marks(p).is_empty() || self.unsent.contains(&p.rel))
+            .map(source)
+            .collect();
+        self.unsent.clear();
+        self.saving = Some(Summary {
+            output: w.output().to_path_buf(),
+            card,
+            ..Summary::default()
+        });
+        if !w.send(Command::SaveAll(sources)) {
+            self.failure("the writer stopped");
+        }
+    }
+
+    /// Stops a batch save after the current photo.
+    pub fn stop_save(&self) {
+        if let Some(w) = &self.worker {
+            w.progress.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// A batch save is running: (done, total).
+    pub fn save_progress(&self) -> Option<(usize, usize)> {
+        self.saving.as_ref()?;
+        let w = self.worker.as_ref()?;
+        Some((
+            w.progress.done.load(Ordering::Relaxed),
+            w.progress.total.load(Ordering::Relaxed),
+        ))
+    }
+
+    /// Changes live/batch and copy-rejects.
+    pub fn set_mode(&mut self, mode: SaveMode, copy_rejects: bool, photos: &[Photo]) {
+        let changed_rejects = copy_rejects != self.copy_rejects;
+        self.mode = mode;
+        self.copy_rejects = copy_rejects;
+        let settings = self.settings();
+        if let Some(w) = &self.worker {
+            w.send(Command::Settings(mode, settings));
+        }
+        if changed_rejects && mode == SaveMode::Live {
+            // Rejects are copied in or taken out now.
+            let rejects: Vec<String> = photos
+                .iter()
+                .filter(|p| self.decision(p) == Some(Decision::Reject))
+                .map(|p| p.rel.clone())
+                .collect();
+            self.unsent.extend(rejects);
+            self.flush(photos);
+        }
+    }
+
+    /// Takes in the writer's reports. Returns whether any arrived.
+    pub fn poll(&mut self) -> bool {
+        let reports = self
+            .worker
+            .as_ref()
+            .map(CullWorker::poll)
+            .unwrap_or_default();
+        let any = !reports.is_empty();
+        for r in reports {
+            self.report(r);
+        }
+        any
+    }
+
+    fn report(&mut self, r: Report) {
+        match r {
+            Report::Event(e) => {
+                if let Some(s) = &mut self.saving {
+                    s.add(&e);
+                }
+                let line = describe(&e);
+                if line.failure {
+                    self.failures.push(line.text.clone());
+                }
+                if !matches!(e, Event::SessionSaved) {
+                    self.last_write = Some(Instant::now());
+                }
+                self.status.push_back(line);
+                while self.status.len() > STATUS_KEPT {
+                    self.status.pop_front();
+                }
+            }
+            Report::Idle => {
+                if let Some(w) = &self.worker
+                    && self.saving.is_some()
+                    && w.progress.done.load(Ordering::Relaxed)
+                        >= w.progress.total.load(Ordering::Relaxed)
+                {
+                    let mut s = self.saving.take().unwrap_or_default();
+                    s.stopped = w.progress.stop.load(Ordering::Relaxed);
+                    self.summary = Some(s);
+                }
+            }
+        }
+    }
+
+    fn failure(&mut self, text: &str) {
+        tracing::error!(op = "cull", error = text);
+        self.failures.push(text.to_owned());
+        self.status.push_back(StatusLine {
+            text: text.to_owned(),
+            failure: true,
+        });
+    }
+
+    /// Counts among `photos`, and how many `filter` shows.
+    pub fn counts(&self, photos: &[Photo], filter: Filter) -> Counts {
+        let mut c = Counts {
+            total: photos.len(),
+            ..Counts::default()
+        };
+        for p in photos {
+            let m = self.marks(p);
+            match m.decision {
+                Some(Decision::Pick) => c.picks += 1,
+                Some(Decision::Reject) => c.rejects += 1,
+                None => c.unmarked += 1,
+            }
+            if filter.matches(m) {
+                c.shown += 1;
+            }
+        }
+        c
+    }
+
+    /// The record as JSON.
+    pub fn pointer_json(&self) -> Vec<u8> {
+        serde_json::to_vec(&self.pointer).unwrap_or_default()
+    }
+
+    /// The last status line, if any.
+    pub fn last_status(&self) -> Option<&StatusLine> {
+        self.status.back()
+    }
+}
+
+impl Drop for Cull {
+    fn drop(&mut self) {
+        self.close_worker();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::Kind;
 
-    fn photo(rel: &str, bytes: u64, sidecar: bool) -> Photo {
-        Photo {
-            id: 0,
-            path: PathBuf::from("/card").join(rel),
-            sidecar: sidecar.then(|| PathBuf::from("/card").join(rel).with_extension("JPG")),
-            kind: Kind::Raw,
-            name: rel.to_owned(),
-            rel: rel.to_owned(),
-            bytes,
-            meta: None,
-        }
+    #[test]
+    fn old_records_carry_their_decisions_over() {
+        let root = Path::new("/cards/A");
+        let old = br#"{"root":"/cards/A","photos":{"DSC_1.NEF":{"bytes":10,"decision":"Pick","saved":[]},"DSC_2.NEF":{"bytes":11,"decision":null}}}"#;
+        let p = Pointer::parse(root, Some(old));
+        assert_eq!(p.marks.len(), 1);
+        assert_eq!(p.marks["DSC_1.NEF"].marks.decision, Some(Decision::Pick));
+        // Another folder's record is ignored.
+        assert!(
+            Pointer::parse(Path::new("/cards/B"), Some(old))
+                .marks
+                .is_empty()
+        );
+        // And it writes the new form.
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains("\"marks\"") && !json.contains("\"photos\""));
     }
 
     #[test]
-    fn decide_undo_and_record_round_trip() {
-        let root = Path::new("/card");
-        let mut s = Session::new(root, None);
-        let a = photo("A.NEF", 10, true);
-        let b = photo("B.NEF", 20, false);
-        s.decide(&a, Some(Decision::Pick));
-        s.decide(&b, Some(Decision::Reject));
-        s.decide(&b, Some(Decision::Pick));
-        assert_eq!(s.counts(&[a.clone(), b.clone()]), (2, 0));
-        assert_eq!(s.undo().as_deref(), Some("B.NEF"));
-        assert_eq!(s.decision(&b), Some(Decision::Reject));
-        // A different file under the same name does not inherit the decision.
-        assert_eq!(s.decision(&photo("A.NEF", 11, false)), None);
-        let back = Session::new(root, Some(&s.to_json()));
-        assert_eq!(back.decision(&a), Some(Decision::Pick));
-        // A record for another folder is ignored.
-        assert_eq!(
-            Session::new(Path::new("/other"), Some(&s.to_json()))
-                .record
-                .photos
-                .len(),
-            0
-        );
-        let jobs = jobs_for(&[a, b], &s);
-        let dests: Vec<_> = jobs.iter().map(|(_, j)| j.dest.clone()).collect();
-        assert_eq!(dests, vec![PathBuf::from("A.NEF"), PathBuf::from("A.JPG")]);
-    }
-
-    fn receipt(final_path: &str) -> imai_cull::CopyReceipt {
-        imai_cull::CopyReceipt {
-            final_path: PathBuf::from(final_path),
-            bytes: 10,
-            xxh3_128: 1,
-            verified: imai_cull::Verified::FromDisk,
-            status: imai_cull::CopyStatus::Copied,
-        }
-    }
-
-    /// Regression: receipts were matched to photos by joining the folder as chosen with each
-    /// destination, but receipts carry the writer's resolved root (on Windows `\\?\D:\...`,
-    /// on Linux any path through a symlink), so nothing matched and no receipt was recorded.
-    /// The resolved root is now used, and destinations compare by components.
-    #[test]
-    fn receipts_match_their_photos_through_the_resolved_root() {
-        let root = Path::new("/real/Keepers");
-        let owners = vec![
-            (
-                "sub/A.NEF".to_owned(),
-                imai_cull::Job {
-                    src: PathBuf::from("/card/sub/A.NEF"),
-                    dest: PathBuf::from("sub/A.NEF"),
-                },
-            ),
-            (
-                "sub/A.NEF".to_owned(),
-                imai_cull::Job {
-                    src: PathBuf::from("/card/sub/A.JPG"),
-                    dest: PathBuf::from("sub/A.JPG"),
-                },
-            ),
-        ];
-        assert_eq!(
-            owner_of(&owners, root, Path::new("/real/Keepers/sub/A.JPG")),
-            Some("sub/A.NEF")
-        );
-        assert_eq!(
-            owner_of(&owners, root, Path::new("/elsewhere/sub/A.JPG")),
-            None
-        );
-        assert_eq!(
-            rel_to(root, Path::new("/real/Keepers/sub/A.JPG")),
-            "sub/A.JPG"
-        );
-
-        let mut s = Session::new(Path::new("/card"), None);
-        let a = photo("sub/A.NEF", 10, true);
-        let b = photo("B.NEF", 20, false);
-        s.decide(&a, Some(Decision::Pick));
-        s.decide(&b, Some(Decision::Pick));
-        let chosen = Path::new("/link/Keepers");
-        s.record_saved(
-            chosen,
-            root,
-            &[
-                ("sub/A.NEF".to_owned(), receipt("/real/Keepers/sub/A.NEF")),
-                ("sub/A.NEF".to_owned(), receipt("/real/Keepers/sub/A.JPG")),
-            ],
-        );
-        let saved = &s.record.photos["sub/A.NEF"].saved;
-        assert_eq!(saved.len(), 2);
-        assert_eq!(saved[0].dest, "sub/A.NEF");
-        assert_eq!(saved[0].output, "/link/Keepers");
-        // A later save (a resume) of B adds to what is counted as saved in that folder.
-        s.record_saved(
-            chosen,
-            root,
-            &[("B.NEF".to_owned(), receipt("/real/Keepers/B.NEF"))],
-        );
-        assert_eq!(s.saved_files([&a, &b], chosen), 3);
-        assert_eq!(s.saved_files([&a, &b], Path::new("/other")), 0);
-    }
-
-    /// Regression: a save (or *Resume saving*) after another card was put in at the same
-    /// place copied that card's files under the keepers' names. Jobs whose original is missing
-    /// or has another size are now held back, sidecar included.
-    #[test]
-    fn a_different_file_at_a_keepers_path_is_held_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let card = dir.path();
-        std::fs::write(card.join("A.NEF"), vec![1u8; 10]).unwrap();
-        std::fs::write(card.join("A.JPG"), vec![2u8; 5]).unwrap();
-        std::fs::write(card.join("B.NEF"), vec![3u8; 20]).unwrap();
-        let mk = |rel: &str, bytes: u64| Photo {
-            path: card.join(rel),
-            sidecar: rel.starts_with('A').then(|| card.join("A.JPG")),
-            ..photo(rel, bytes, false)
+    fn filters_and_texts() {
+        let m = Marks {
+            decision: Some(Decision::Pick),
+            rating: 3,
+            label: Some(Label::Green),
         };
-        // A was 10 bytes when culled; B was 21 (the card now holds another B).
-        let (a, b) = (mk("A.NEF", 10), mk("B.NEF", 21));
-        let mut s = Session::new(card, None);
-        s.decide(&a, Some(Decision::Pick));
-        s.decide(&b, Some(Decision::Pick));
-        let jobs = jobs_for(&[a.clone(), b.clone()], &s);
-        assert_eq!(jobs.len(), 3);
-        let identity = identity_of([&a, &b], &jobs);
-        let (run, held) = check_identity(jobs, &identity);
-        let owners =
-            |v: &[(String, imai_cull::Job)]| v.iter().map(|(o, _)| o.clone()).collect::<Vec<_>>();
-        assert_eq!(owners(&run), vec!["A.NEF", "A.NEF"]);
-        assert_eq!(owners(&held), vec!["B.NEF"]);
-        // The card is gone entirely: everything is held.
-        drop(dir);
-        let (run, held) = check_identity(run, &identity);
-        assert_eq!(owners(&run), Vec::<String>::new());
-        assert_eq!(held.len(), 2);
-    }
-
-    #[test]
-    fn summary_text_and_helpers() {
-        let s = Summary {
-            output: PathBuf::from("D:/Photos/2026-12-20"),
-            copied: 142,
-            already: 0,
-            only_on_input: 1388,
-            card: true,
-            cache_verified: vec![],
-            not_copied: vec![],
-            conflicts: vec![],
-            error: None,
-        };
-        assert_eq!(
-            s.headline(),
-            "142 keeper files copied and verified to D:/Photos/2026-12-20. 1,388 other files \
-             (rejects, unmarked, skipped files, videos) are only on the card."
+        assert!(Filter::Picks.matches(m) && !Filter::Rejects.matches(m));
+        assert!(Filter::RatingAtLeast(3).matches(m) && !Filter::RatingAtLeast(4).matches(m));
+        assert!(Filter::Label(Label::Green).matches(m) && !Filter::Unmarked.matches(m));
+        assert_eq!(thousands(1388), "1,388");
+        assert_eq!(label_for_key(8), Some(Label::Green));
+        assert_eq!(label_key(Label::Blue), Some(9));
+        let d = describe(&Event::Copied {
+            dest: "Picks/DCIM/DSC_1.NEF".into(),
+            from_disk: true,
+        });
+        assert_eq!(d.text, "Copied DSC_1.NEF to Picks — verified");
+        assert!(
+            describe(&Event::Failed {
+                what: "x".into(),
+                error: "y".into()
+            })
+            .failure
         );
-        assert_eq!(thousands(1_234_567), "1,234,567");
-        assert_eq!(
-            numbered(Path::new("a/DSC_1.NEF"), 2),
-            PathBuf::from("a/DSC_1-2.NEF")
-        );
-        assert!(record_name(Path::new("/card")).starts_with("session-"));
     }
 }

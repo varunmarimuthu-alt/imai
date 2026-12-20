@@ -19,8 +19,9 @@ use imai_raw::ReadMode;
 use crate::decoder::{CARD_REMOVED, RawDecoder};
 use crate::library::{self, Kind, Library, PhotoMeta, StandaloneJpegs};
 use crate::pipeline::{self, Decode, Key, Level, Pipeline};
-use crate::session::{Decision, Session};
+use crate::session::{self, Cull, Decision, Filter, Pointer};
 use crate::theme::{self, UNIT, tokens};
+use imai_cull::book::Edit;
 
 /// A folder being opened: listing and card detection on a worker.
 pub struct Opening {
@@ -35,12 +36,12 @@ pub struct Opened {
     pub lib: Library,
     /// On removable media.
     pub removable: bool,
-    /// The folder's session record (decisions from an earlier run), read on the worker too.
-    pub session: Session,
+    /// The folder's record (marks and output folder from an earlier run), read on the worker.
+    pub pointer: Pointer,
 }
 
 impl Opening {
-    /// Lists `root` on a worker thread, which also takes its session record from `saved`
+    /// Lists `root` on a worker thread, which also takes its record from `saved`
     /// (a [`crate::storage::Store::read_later`] answer) and parses it.
     pub fn start(
         root: PathBuf,
@@ -60,7 +61,7 @@ impl Opening {
                         Opened {
                             lib: library::build(&r, entries, standalone),
                             removable,
-                            session: Session::new(&r, saved.as_deref()),
+                            pointer: Pointer::parse(&r, saved.as_deref()),
                         }
                     })
                     .map_err(|e| {
@@ -182,8 +183,16 @@ pub struct Viewer {
     pub removable: bool,
     /// Copied into memory (card) or mapped (fixed disk).
     pub mode: ReadMode,
-    /// Decisions.
-    pub session: Session,
+    /// Marks, undo, and the output folder's writer.
+    pub cull: Cull,
+    /// Which photos the filmstrip shows.
+    pub filter: Filter,
+    /// Indices into `lib.photos` that the filter shows, ascending.
+    order: Vec<usize>,
+    /// What `order` was computed from: (marks generation, filter, photo count).
+    order_key: Option<(u64, Filter, usize)>,
+    /// Toolbar counts and what they were computed from.
+    counts: (Option<(u64, Filter, usize, bool)>, session::Counts),
     /// Loupe zoom.
     pub zoom: Zoom,
     /// Space held: 100 % at the focus point.
@@ -219,18 +228,21 @@ pub struct Viewer {
 impl Viewer {
     /// A viewer for a listed folder. Starts reading metadata and, for a card, watching for its
     /// removal.
+    #[allow(clippy::too_many_lines)] // the workers it starts, one after another
     pub fn new(
         ctx: &egui::Context,
         opened: Opened,
         cache_bytes: usize,
         read_ahead: usize,
         standalone: StandaloneJpegs,
+        cull: (session::SaveMode, bool),
     ) -> Self {
         let Opened {
             lib,
             removable,
-            session,
+            pointer,
         } = opened;
+        let cull = Cull::new(pointer, cull.0, cull.1);
         let mode = if removable {
             ReadMode::Copied
         } else {
@@ -306,7 +318,11 @@ impl Viewer {
             cur: 0,
             removable,
             mode,
-            session,
+            cull,
+            filter: Filter::All,
+            order: Vec::new(),
+            order_key: None,
+            counts: (None, session::Counts::default()),
             zoom: Zoom::default(),
             peeking: false,
             show_focus: true,
@@ -379,31 +395,139 @@ impl Viewer {
         }
     }
 
-    /// Next photo.
-    pub fn next(&mut self) {
-        self.go(self.cur.saturating_add(1));
+    /// The photos the filter shows (indices into `lib.photos`, ascending). Recomputed only
+    /// when marks, the filter or the photos change.
+    pub fn order(&mut self) -> &[usize] {
+        let k = (self.cull.generation, self.filter, self.lib.photos.len());
+        if self.order_key != Some(k) || !self.ready_order() {
+            let f = self.filter;
+            self.order = (0..self.lib.photos.len())
+                .filter(|&i| f.matches(self.cull.marks(&self.lib.photos[i])))
+                .collect();
+            self.order_key = Some(k);
+        }
+        &self.order
     }
 
-    /// Previous photo.
+    // The library is re-sorted when metadata completes; `order` must follow it.
+    fn ready_order(&self) -> bool {
+        self.order.last().is_none_or(|&i| i < self.lib.photos.len())
+    }
+
+    /// Counts for the toolbar, recomputed only when marks, the filter or the photos change.
+    pub fn counts(&mut self) -> session::Counts {
+        let k = (
+            self.cull.generation,
+            self.filter,
+            self.lib.photos.len(),
+            self.ready,
+        );
+        if self.counts.0 != Some(k) {
+            self.counts = (Some(k), self.cull.counts(&self.lib.photos, self.filter));
+        }
+        self.counts.1
+    }
+
+    /// Forgets the filtered order (the photos were re-sorted or changed).
+    pub fn reorder(&mut self) {
+        self.order_key = None;
+    }
+
+    /// Sets the filter, staying on the current photo if it is shown, else the next shown one.
+    pub fn set_filter(&mut self, f: Filter) {
+        self.filter = f;
+        let cur = self.cur;
+        let order = self.order().to_vec();
+        if !order.contains(&cur)
+            && let Some(&i) = order.iter().find(|&&i| i > cur).or(order.last())
+        {
+            self.go(i);
+        }
+    }
+
+    /// Next photo the filter shows.
+    pub fn next(&mut self) {
+        let cur = self.cur;
+        if let Some(&i) = self.order().iter().find(|&&i| i > cur) {
+            self.go(i);
+        }
+    }
+
+    /// Previous photo the filter shows.
     pub fn prev(&mut self) {
-        self.go(self.cur.saturating_sub(1));
+        let cur = self.cur;
+        if let Some(&i) = self.order().iter().rev().find(|&&i| i < cur) {
+            self.go(i);
+        }
+    }
+
+    /// First / last shown photo.
+    pub fn go_end(&mut self, last: bool) {
+        let o = self.order();
+        let i = if last { o.last() } else { o.first() };
+        if let Some(&i) = i {
+            self.go(i);
+        }
     }
 
     /// Sets a decision on the current photo; with `advance`, moves on.
     pub fn decide(&mut self, d: Option<Decision>, advance: bool) {
-        if let Some(p) = self.lib.photos.get(self.cur).cloned() {
-            self.session.decide(&p, d);
-            if advance && d.is_some() {
-                self.next();
-            }
+        self.mark(Edit::Decide(d), advance && d.is_some());
+    }
+
+    /// Applies an edit to the current photo; with `advance`, moves to the next shown photo.
+    pub fn mark(&mut self, edit: Edit, advance: bool) {
+        let Some(p) = self.lib.photos.get(self.cur) else {
+            return;
+        };
+        let k = session::key(p);
+        let all = self.all_photos();
+        self.cull.apply(vec![(k, edit)], &all);
+        if advance {
+            self.next();
         }
     }
 
-    /// Undoes the last decision and shows that photo.
+    /// Applies an edit to every photo the filter shows, as one undoable step.
+    pub fn mark_shown(&mut self, edit: Edit) {
+        let order = self.order().to_vec();
+        let edits = order
+            .iter()
+            .filter_map(|&i| self.lib.photos.get(i))
+            .map(|p| (session::key(p), edit))
+            .collect();
+        let all = self.all_photos();
+        self.cull.apply(edits, &all);
+    }
+
+    /// Every photo, shown and hidden (hidden ones are still saved if marked).
+    pub fn all_photos(&self) -> Vec<library::Photo> {
+        self.lib
+            .photos
+            .iter()
+            .chain(&self.lib.hidden)
+            .cloned()
+            .collect()
+    }
+
+    /// Undoes the last action and shows that photo.
     pub fn undo(&mut self) {
-        if let Some(rel) = self.session.undo()
-            && let Some(i) = self.lib.photos.iter().position(|p| p.rel == rel)
-        {
+        let all = self.all_photos();
+        if let Some(rel) = self.cull.undo(&all) {
+            self.show_rel(&rel);
+        }
+    }
+
+    /// Redoes the last undone action and shows that photo.
+    pub fn redo(&mut self) {
+        let all = self.all_photos();
+        if let Some(rel) = self.cull.redo(&all) {
+            self.show_rel(&rel);
+        }
+    }
+
+    fn show_rel(&mut self, rel: &str) {
+        if let Some(i) = self.lib.photos.iter().position(|p| p.rel == rel) {
             self.go(i);
         }
     }
@@ -413,6 +537,7 @@ impl Viewer {
         self.standalone = s;
         let id = self.current().map(|p| p.id);
         self.lib.apply_standalone(s);
+        self.reorder();
         self.reselect(id);
     }
 
@@ -535,6 +660,7 @@ impl Viewer {
         if finished && !self.ready {
             let id = self.current().map(|p| p.id);
             self.lib.finish(self.standalone);
+            self.reorder();
             self.reselect(id);
             self.ready = true;
             tracing::info!(
@@ -860,17 +986,29 @@ impl Viewer {
         let response = ui.allocate_rect(rect, Sense::click());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p.surface);
-        let n = self.lib.photos.len();
+        let order = self.order().to_vec();
+        let n = order.len();
         if n == 0 {
             self.visible = 0..0;
+            if !self.lib.photos.is_empty() {
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("No photos match “{}”", self.filter.name()),
+                    egui::FontId::proportional(tokens::SIZE_SMALL),
+                    p.text2,
+                );
+            }
             return None;
         }
+        // The current photo's place in the shown order (where it would be, if filtered out).
+        let pos = order.partition_point(|&i| i < self.cur).min(n - 1);
         let cell_h = rect.height() - 2.0 * UNIT;
         let cell_w = (cell_h * 1.5).round();
         let gap = UNIT;
         let step = cell_w + gap;
         #[allow(clippy::cast_precision_loss)] // indices far below 2^24
-        let target = self.cur as f32 * step + cell_w / 2.0 - rect.width() / 2.0;
+        let target = pos as f32 * step + cell_w / 2.0 - rect.width() / 2.0;
         if reduced_motion || (target - self.strip_offset).abs() > rect.width() * 3.0 {
             self.strip_offset = target;
         } else {
@@ -896,10 +1034,13 @@ impl Viewer {
         let last =
             (((self.strip_offset + rect.width()) / step).ceil().max(0.0) as usize + 1).min(n);
         // Decode a little beyond the edges so scrolling shows thumbnails at once.
-        self.visible = first.saturating_sub(4)..(last + 4).min(n);
+        // Decode around the shown cells, as photo indices.
+        let lo = order[first.saturating_sub(4).min(n - 1)];
+        let hi = order[(last + 4).min(n) - 1];
+        self.visible = lo..hi + 1;
         let mut clicked = None;
-        for i in first..last {
-            let Some(photo) = self.lib.photos.get(i).cloned() else {
+        for (i, &idx) in order.iter().enumerate().take(last).skip(first) {
+            let Some(photo) = self.lib.photos.get(idx).cloned() else {
                 break;
             };
             #[allow(clippy::cast_precision_loss)]
@@ -918,7 +1059,8 @@ impl Viewer {
                     Color32::WHITE,
                 );
             }
-            let decision = self.session.decision(&photo);
+            let marks = self.cull.marks(&photo);
+            let decision = marks.decision;
             let border = match decision {
                 Some(Decision::Pick) => Some(tokens::PICK),
                 Some(Decision::Reject) => Some(tokens::REJECT),
@@ -939,7 +1081,31 @@ impl Viewer {
                     Color32::from_black_alpha(90),
                 );
             }
-            if i == self.cur {
+            // Stars and label along the bottom edge.
+            if marks.rating > 0 || marks.label.is_some() {
+                let mut x = cell.min.x + UNIT / 2.0;
+                let y = cell.max.y - UNIT / 2.0 - 12.0;
+                if let Some(l) = marks.label {
+                    let c = theme::label_colour(l);
+                    painter.circle_filled(Pos2::new(x + 6.0, y + 6.0), 5.0, c);
+                    painter.circle_stroke(
+                        Pos2::new(x + 6.0, y + 6.0),
+                        5.0,
+                        Stroke::new(1.0, Color32::from_black_alpha(160)),
+                    );
+                    x += 15.0;
+                }
+                if marks.rating > 0 {
+                    let font = egui::FontId::proportional(11.0);
+                    let galley =
+                        painter.layout_no_wrap(session::stars(marks.rating), font, Color32::WHITE);
+                    let r =
+                        Rect::from_min_size(Pos2::new(x, y), galley.size() + Vec2::new(6.0, 1.0));
+                    painter.rect_filled(r, CornerRadius::same(3), Color32::from_black_alpha(170));
+                    painter.galley(r.min + Vec2::new(3.0, 0.0), galley, Color32::WHITE);
+                }
+            }
+            if idx == self.cur {
                 painter.rect_stroke(
                     cell.expand(2.0),
                     CornerRadius::same(tokens::RADIUS / 2 + 2),
@@ -973,7 +1139,7 @@ impl Viewer {
                 && let Some(pos) = response.interact_pointer_pos()
                 && cell.contains(pos)
             {
-                clicked = Some(i);
+                clicked = Some(idx);
             }
         }
         // Wheel over the filmstrip steps through photos.
@@ -981,9 +1147,9 @@ impl Viewer {
             let s = ui.input(|i| i.smooth_scroll_delta);
             let d = if s.x.abs() > s.y.abs() { -s.x } else { -s.y };
             if d > 10.0 {
-                clicked = Some((self.cur + 1).min(n - 1));
+                clicked = order.iter().copied().find(|&i| i > self.cur);
             } else if d < -10.0 {
-                clicked = Some(self.cur.saturating_sub(1));
+                clicked = order.iter().rev().copied().find(|&i| i < self.cur);
             }
         }
         clicked

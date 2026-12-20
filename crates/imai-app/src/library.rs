@@ -73,6 +73,8 @@ pub struct Photo {
     pub path: PathBuf,
     /// A RAW's same-name JPEG, saved with it.
     pub sidecar: Option<PathBuf>,
+    /// A same-name XMP sidecar from another program, copied with it and merged.
+    pub xmp: Option<PathBuf>,
     /// RAW or standalone JPEG.
     pub kind: Kind,
     /// File name, for display.
@@ -196,6 +198,7 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
     let mut raws: HashMap<(String, String), usize> = HashMap::new();
     let mut photos: Vec<Photo> = Vec::new();
     let mut jpegs: Vec<(Entry, String, String)> = Vec::new();
+    let mut xmps: Vec<(Entry, String, String)> = Vec::new();
     let mut skipped = Vec::new();
     for e in entries {
         let Some(name) = e.rel.last().cloned() else {
@@ -213,6 +216,7 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
                 id: 0,
                 path: e.rel.iter().fold(root.to_path_buf(), |p, c| p.join(c)),
                 sidecar: None,
+                xmp: None,
                 kind: Kind::Raw,
                 name,
                 rel,
@@ -221,6 +225,8 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
             });
         } else if is_jpeg(&ext) {
             jpegs.push((e, folder, stem));
+        } else if ext == "xmp" {
+            xmps.push((e, folder, stem));
         } else if !is_quiet(&name, &ext) {
             let reason = match ext.as_str() {
                 "mov" | "mp4" | "mts" | "avi" | "mkv" | "nev" | "r3d" | "braw" => "video",
@@ -234,7 +240,19 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
         }
     }
     let mut hidden = Vec::new();
+    // XMP sidecars go with the RAW of the same name, or else a standalone JPEG's (below).
+    let mut jpeg_xmps: HashMap<(String, String), PathBuf> = HashMap::new();
+    for (e, folder, stem) in xmps {
+        let path = e.rel.iter().fold(root.to_path_buf(), |p, c| p.join(c));
+        match raws.get(&(folder.clone(), stem.clone())) {
+            Some(&i) => photos[i].xmp = Some(path),
+            None => {
+                jpeg_xmps.insert((folder, stem), path);
+            }
+        }
+    }
     for (e, folder, stem) in jpegs {
+        let xmp = jpeg_xmps.remove(&(folder.clone(), stem.clone()));
         let path = e.rel.iter().fold(root.to_path_buf(), |p, c| p.join(c));
         if let Some(&i) = raws.get(&(folder, stem)) {
             photos[i].sidecar = Some(path);
@@ -244,6 +262,7 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
             id: 0,
             path,
             sidecar: None,
+            xmp,
             kind: Kind::Jpeg,
             name: e.rel.last().cloned().unwrap_or_default(),
             rel: e.rel.join("/"),

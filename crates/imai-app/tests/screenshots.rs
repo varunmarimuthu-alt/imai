@@ -247,7 +247,7 @@ fn screenshots_of_both_themes() {
         // Saving the picks: the summary.
         let out = tempfile::tempdir().unwrap();
         let ctx = h.ctx.clone();
-        h.state_mut().start_save(&ctx, out.path().join("Keepers"));
+        h.state_mut().start_save(&ctx, &out.path().join("Keepers"));
         let t = Instant::now();
         while h.state().summary().is_none() {
             h.step();
