@@ -446,3 +446,43 @@ fn decisions_survive_reopening_the_same_folder_at_once() {
     let v = h.state().viewer.as_ref().unwrap();
     assert_eq!(v.session.decision(&first), Some(Decision::Pick));
 }
+
+#[test]
+fn ctrl_wheel_zooms_one_step_per_notch() {
+    // Regression: egui turns Ctrl + wheel into a zoom factor, not a scroll, so the loupe's
+    // Ctrl + wheel zoom never fired.
+    let _serial = serial();
+    let f = make_folder(10);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape); // the skipped-files pop-up
+    h.step();
+    let centre = egui::pos2(640.0, 330.0);
+    h.input_mut().events.push(egui::Event::PointerMoved(centre));
+    h.step();
+    h.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::COMMAND,
+    });
+    h.step();
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(h.state().viewer.as_ref().unwrap().zoom.scale, Some(1.0));
+    // The interface itself is not scaled.
+    assert!((h.ctx.zoom_factor() - 1.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn ctrl_plus_without_a_folder_does_not_scale_the_interface() {
+    let _serial = serial();
+    let mut h = harness(egui::Theme::Dark, None, None);
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
+    h.step();
+    h.step();
+    assert!((h.ctx.zoom_factor() - 1.0).abs() < f32::EPSILON);
+}

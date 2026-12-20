@@ -172,6 +172,10 @@ impl ImaiApp {
     /// file, before the first frame).
     pub fn new(ctx: &egui::Context, options: AppOptions) -> Self {
         theme::install(ctx, options.reduced_motion);
+        // Ctrl + plus, minus and 0 zoom the photo (handled in `handle_shortcuts`). egui would
+        // otherwise scale the whole interface with them whenever no photo is open or a text
+        // field has the keyboard.
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
         egui_extras::install_image_loaders(ctx);
         let store = Store::new(options.settings_dir.clone());
         let settings = store

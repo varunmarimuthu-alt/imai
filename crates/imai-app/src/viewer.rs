@@ -208,6 +208,8 @@ pub struct Viewer {
     visible: std::ops::Range<usize>,
     /// Image rect on screen last frame, for zoom-at-cursor.
     image_rect: Option<Rect>,
+    /// When Ctrl + wheel last stepped the zoom.
+    last_wheel_zoom: Option<Instant>,
     standalone: StandaloneJpegs,
 }
 
@@ -321,6 +323,7 @@ impl Viewer {
             strip_offset: 0.0,
             visible: 0..0,
             image_rect: None,
+            last_wheel_zoom: None,
             standalone,
         }
     }
@@ -777,13 +780,30 @@ impl Viewer {
                 };
             }
         }
-        // Ctrl + wheel: zoom at the cursor between fit, 100 % and 200 %.
-        let (scroll, ctrl) = ui.input(|i| (i.smooth_scroll_delta.y, i.modifiers.command));
-        if response.hovered() && ctrl && scroll.abs() > 0.0 {
-            if let Some(pos) = response.hover_pos() {
+        // Ctrl + wheel: zoom at the cursor between fit, 100 % and 200 %. egui turns Ctrl +
+        // wheel into a zoom factor, never a scroll, so read the wheel events themselves; one
+        // step per notch (a touchpad sends many small events: at most one step per 200 ms).
+        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        let wheel_zoom: f32 = ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::MouseWheel {
+                        delta, modifiers, ..
+                    } if modifiers.command => Some(delta.y),
+                    _ => None,
+                })
+                .sum()
+        });
+        let cooled = self
+            .last_wheel_zoom
+            .is_none_or(|t| t.elapsed() > Duration::from_millis(200));
+        if response.hovered() && wheel_zoom.abs() > 0.0 {
+            if cooled && let Some(pos) = response.hover_pos() {
+                self.last_wheel_zoom = Some(Instant::now());
                 let at = (pos - img_rect.min) / scale_pts;
                 let before = self.zoom.scale;
-                self.zoom_step(scroll > 0.0);
+                self.zoom_step(wheel_zoom > 0.0);
                 if before.is_none() && self.zoom.scale.is_some() {
                     self.zoom.center = at;
                 }
