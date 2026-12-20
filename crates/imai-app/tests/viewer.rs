@@ -368,3 +368,171 @@ fn a_thousand_photos_scroll_through_the_virtualised_filmstrip() {
         "frame time grows with the folder: {small:?} vs {large:?}"
     );
 }
+
+/// Drags the Info panel by its title by `by`.
+fn drag_info_panel(h: &mut egui_kittest::Harness<'_, imai_app::ImaiApp>, by: egui::Vec2) {
+    let title = h
+        .get(egui_kittest::kittest::by().label("Info").role(Role::Label))
+        .rect();
+    let from = title.center();
+    let to = from + by;
+    let e = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.input_mut().events.push(egui::Event::PointerMoved(from));
+    h.input_mut().events.push(e(true, from));
+    h.step();
+    for k in 1..=10u8 {
+        let t = f32::from(k) / 10.0;
+        h.input_mut()
+            .events
+            .push(egui::Event::PointerMoved(from + (to - from) * t));
+        h.step();
+    }
+    h.input_mut().events.push(e(false, to));
+    h.step();
+    h.step();
+}
+
+#[test]
+fn reset_panel_positions_moves_a_moved_panel_back() {
+    // Regression: Settings → Reset panel positions cleared the saved place, but egui kept the
+    // window where it was and the next frame saved that place again.
+    let _serial = serial();
+    let f = make_folder(10);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape); // the skipped-files pop-up
+    h.step();
+    let ctx = h.ctx.clone();
+    let before = h.state().panel_rect(&ctx, "info").unwrap();
+    drag_info_panel(&mut h, egui::vec2(-300.0, -120.0));
+    let moved = h.state().panel_rect(&ctx, "info").unwrap();
+    assert!(moved.min.x < before.min.x - 200.0, "{moved:?} {before:?}");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.step();
+    h.get_by_label("Reset panel positions").click();
+    h.step();
+    h.step();
+    h.step();
+    let after = h.state().panel_rect(&ctx, "info").unwrap();
+    // Info's default place: 45 grid units from the right edge, 56 from the bottom.
+    let screen = ctx.content_rect();
+    let default = egui::pos2(screen.max.x - 45.0 * 8.0, screen.max.y - 56.0 * 8.0);
+    assert!(
+        (after.min - default).length() < 1.0,
+        "{after:?} vs default {default:?}"
+    );
+    assert_eq!(h.state().settings.panel("info").pos, None);
+}
+
+#[test]
+fn decisions_survive_reopening_the_same_folder_at_once() {
+    // The session record is written on the store's thread and read back for the reopened
+    // folder on a worker, in that order, so nothing decided a moment ago is lost.
+    let _serial = serial();
+    let f = make_folder(10);
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), Some(settings.path()));
+    wait_ready(&mut h);
+    h.key_press(egui::Key::P);
+    h.step();
+    let first = h.state().viewer.as_ref().unwrap().lib.photos[0].clone();
+    h.state_mut().open_path(f.root.clone());
+    wait_ready(&mut h);
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(v.session.decision(&first), Some(Decision::Pick));
+}
+
+#[test]
+fn ctrl_wheel_zooms_one_step_per_notch() {
+    // Regression: egui turns Ctrl + wheel into a zoom factor, not a scroll, so the loupe's
+    // Ctrl + wheel zoom never fired.
+    let _serial = serial();
+    let f = make_folder(10);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape); // the skipped-files pop-up
+    h.step();
+    let centre = egui::pos2(640.0, 330.0);
+    h.input_mut().events.push(egui::Event::PointerMoved(centre));
+    h.step();
+    h.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::COMMAND,
+    });
+    h.step();
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(h.state().viewer.as_ref().unwrap().zoom.scale, Some(1.0));
+    // The interface itself is not scaled.
+    assert!((h.ctx.zoom_factor() - 1.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn space_peek_ends_when_something_else_takes_the_keyboard() {
+    let _serial = serial();
+    let f = make_folder(10);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    assert!(h.state().viewer.as_ref().unwrap().peeking);
+    // The folder chooser opens while Space is still held: the peek ends.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
+    h.step();
+    h.step();
+    assert!(!h.state().viewer.as_ref().unwrap().peeking);
+}
+
+#[test]
+fn ctrl_plus_without_a_folder_does_not_scale_the_interface() {
+    let _serial = serial();
+    let mut h = harness(egui::Theme::Dark, None, None);
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
+    h.step();
+    h.step();
+    assert!((h.ctx.zoom_factor() - 1.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn another_folder_does_not_open_while_keepers_are_being_saved() {
+    // Regression: opening a folder mid-save replaced the viewer, and when the save finished
+    // its receipts and summary were recorded against the new folder's photos.
+    let _serial = serial();
+    let f = make_folder(10);
+    let other = make_folder(5);
+    let out = tempfile::tempdir().unwrap();
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.state_mut()
+        .viewer
+        .as_mut()
+        .unwrap()
+        .decide(Some(Decision::Pick), false);
+    let ctx = h.ctx.clone();
+    h.state_mut().start_save(&ctx, out.path().to_path_buf());
+    assert!(h.state().is_saving());
+    h.state_mut().open_path(other.root.clone());
+    assert!(!h.state().is_opening(), "refused while saving");
+    assert_eq!(h.state().viewer.as_ref().unwrap().lib.root, f.root);
+    pump(&mut h, |h| {
+        !h.state().is_saving() && h.state().summary().is_some()
+    });
+    h.state_mut().open_path(other.root.clone());
+    assert!(h.state().is_opening(), "opens once the save is done");
+}

@@ -110,7 +110,15 @@ pub struct Library {
 impl Library {
     /// Every photo's path by id (shown and hidden), for the decoder.
     pub fn paths_by_id(&self) -> Vec<std::path::PathBuf> {
-        let mut v = vec![std::path::PathBuf::new(); self.photos.len() + self.hidden.len()];
+        // Sized by the largest id, not the count: photos moved to `skipped` leave gaps.
+        let len = self
+            .photos
+            .iter()
+            .chain(&self.hidden)
+            .map(|p| p.id + 1)
+            .max()
+            .unwrap_or(0);
+        let mut v = vec![std::path::PathBuf::new(); len];
         for p in self.photos.iter().chain(&self.hidden) {
             if let Some(slot) = v.get_mut(p.id) {
                 slot.clone_from(&p.path);
@@ -274,7 +282,7 @@ pub fn read_metadata(path: &Path, mode: imai_raw::ReadMode) -> PhotoMeta {
             }
         }
         Err(e) => PhotoMeta {
-            error: Some(e.to_string()),
+            error: Some(crate::decoder::describe(&e)),
             ..PhotoMeta::default()
         },
     }
@@ -335,15 +343,23 @@ impl Library {
     }
 }
 
-/// Capture time first, then natural name order.
+/// Capture time first, then natural name order; photos without a capture time come after
+/// those with one, in natural name order.
+///
+/// This must be a total order: mixing "by time" and "by name" pairwise (as a first version
+/// did) is not transitive when some photos have no time, and the standard sort may then panic
+/// or scramble the filmstrip.
 pub fn sort_by_time(photos: &mut [Photo]) {
     photos.sort_by(|a, b| {
         let ka = a.meta.as_ref().and_then(|m| m.captured_key);
         let kb = b.meta.as_ref().and_then(|m| m.captured_key);
-        match (ka, kb) {
-            (Some(x), Some(y)) if x != y => x.cmp(&y),
-            _ => natural_cmp(&a.rel, &b.rel),
-        }
+        let by_time = match (ka, kb) {
+            (Some(x), Some(y)) => x.cmp(&y),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        };
+        by_time.then_with(|| natural_cmp(&a.rel, &b.rel))
     });
 }
 
@@ -490,6 +506,99 @@ mod tests {
         assert_eq!(names, vec!["C.JPG", "B.NEF", "A.JPG"]);
         lib.apply_standalone(StandaloneJpegs::Off);
         assert_eq!(lib.photos.len(), 1);
+    }
+
+    #[test]
+    fn photos_without_a_time_sort_consistently_after_those_with_one() {
+        // Regression: the old comparison (time if both have one, else name) was not a total
+        // order: A(t=1, "z") < C(t=2, "a") by time, C < B(no time, "m") by name, B < A by name.
+        let mut lib = build(
+            Path::new("/c"),
+            vec![e("z.NEF"), e("m.NEF"), e("a.NEF"), e("b.NEF")],
+            StandaloneJpegs::All,
+        );
+        for p in &mut lib.photos {
+            let t = match p.name.as_str() {
+                "z.NEF" => Some(1),
+                "a.NEF" => Some(2),
+                _ => None,
+            };
+            p.meta = Some(PhotoMeta {
+                captured_key: t,
+                ..PhotoMeta::default()
+            });
+        }
+        lib.finish(StandaloneJpegs::All);
+        let names: Vec<&str> = lib.photos.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["z.NEF", "a.NEF", "b.NEF", "m.NEF"]);
+        // Many mixed photos: sorting never panics and the result is ordered pairwise.
+        let mut photos: Vec<Photo> = (0..500u32)
+            .map(|i| {
+                let mut p = lib.photos[0].clone();
+                p.rel = format!("F{}.NEF", (i * 7919) % 503);
+                p.meta = Some(PhotoMeta {
+                    captured_key: (i % 3 != 0).then_some(i128::from((i * 104_729) % 97)),
+                    ..PhotoMeta::default()
+                });
+                p
+            })
+            .collect();
+        sort_by_time(&mut photos);
+        let key = |p: &Photo| p.meta.as_ref().and_then(|m| m.captured_key);
+        for w in photos.windows(2) {
+            match (key(&w[0]), key(&w[1])) {
+                (Some(x), Some(y)) => assert!(x <= y),
+                (None, Some(_)) => panic!("untimed before timed"),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn ids_stay_mapped_to_paths_after_unreadable_photos_are_skipped() {
+        let mut lib = build(
+            Path::new("/c"),
+            vec![e("A.NEF"), e("B.NEF"), e("C.NEF")],
+            StandaloneJpegs::All,
+        );
+        lib.photos[0].meta = Some(PhotoMeta {
+            error: Some("bad".into()),
+            ..PhotoMeta::default()
+        });
+        lib.finish(StandaloneJpegs::All);
+        let paths = lib.paths_by_id();
+        for p in &lib.photos {
+            assert_eq!(paths[p.id], p.path, "{}", p.name);
+        }
+    }
+
+    #[test]
+    fn natural_order_is_a_total_order() {
+        // The standard sort may panic on a comparison that is not transitive.
+        let alphabet = [
+            "0", "00", "1", "01", "9", "10", "a", "A", "b", "_", ".", "é",
+        ];
+        let mut words = Vec::new();
+        for x in alphabet {
+            for y in alphabet {
+                for z in ["", "1", "a", "01"] {
+                    words.push(format!("{x}{y}{z}"));
+                }
+            }
+        }
+        for a in &words {
+            assert_eq!(natural_cmp(a, a), Ordering::Equal);
+            for b in &words {
+                assert_eq!(natural_cmp(a, b), natural_cmp(b, a).reverse(), "{a} {b}");
+            }
+        }
+        let mut sorted = words.clone();
+        sorted.sort_by(|a, b| natural_cmp(a, b));
+        for (i, a) in sorted.iter().enumerate() {
+            for b in &sorted[i..] {
+                assert_ne!(natural_cmp(a, b), Ordering::Greater, "{a} {b}");
+            }
+        }
     }
 
     #[test]

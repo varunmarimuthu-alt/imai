@@ -24,7 +24,7 @@ use egui::{
 use crate::library::StandaloneJpegs;
 use crate::licences;
 use crate::picker::{Picker, Purpose};
-use crate::session::{self, Decision, SaveTask, Session, Summary};
+use crate::session::{self, Decision, SaveTask, Summary};
 use crate::settings::{PanelState, Settings, ThemeSetting};
 use crate::storage::Store;
 use crate::theme::{self, UNIT, tokens};
@@ -163,6 +163,8 @@ pub struct ImaiApp {
     resume: Option<(PathBuf, Vec<(String, imai_cull::Job)>)>,
     banner_dismissed: bool,
     last_session_save: Instant,
+    /// "Reset panel positions" was pressed: put floating panels at their defaults next frame.
+    panels_reset: bool,
 }
 
 impl ImaiApp {
@@ -170,6 +172,10 @@ impl ImaiApp {
     /// file, before the first frame).
     pub fn new(ctx: &egui::Context, options: AppOptions) -> Self {
         theme::install(ctx, options.reduced_motion);
+        // Ctrl + plus, minus and 0 zoom the photo (handled in `handle_shortcuts`). egui would
+        // otherwise scale the whole interface with them whenever no photo is open or a text
+        // field has the keyboard.
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
         egui_extras::install_image_loaders(ctx);
         let store = Store::new(options.settings_dir.clone());
         let settings = store
@@ -203,6 +209,7 @@ impl ImaiApp {
             resume: None,
             banner_dismissed: false,
             last_session_save: Instant::now(),
+            panels_reset: false,
         };
         if let Some(dir) = options.open {
             app.open_path(dir);
@@ -221,6 +228,15 @@ impl ImaiApp {
 
     /// Opens `dir` (listing on a worker; the viewer appears when it is done).
     pub fn open_path(&mut self, dir: PathBuf) {
+        // The save in progress belongs to the open folder: its receipts and summary are
+        // recorded against the viewer when it finishes, so the folder must stay open until
+        // then (another folder's photos with the same names would get its receipts).
+        if self.save.is_some() {
+            tracing::warn!(op = "open_folder", "refused: keepers are being saved");
+            "Wait for the save to finish before opening another folder."
+                .clone_into(&mut self.status);
+            return;
+        }
         tracing::info!(op = "open_folder", "opening a folder");
         self.save_session(true);
         self.viewer = None;
@@ -229,10 +245,16 @@ impl ImaiApp {
         self.banner_dismissed = false;
         self.status = format!("Opening {}…", dir.display());
         self.settings.last_input = Some(dir.to_string_lossy().into_owned());
+        // Queued after the record write above, so it reads what was just saved; the worker
+        // waits for it, never the UI thread.
+        let saved = self
+            .store
+            .read_later(Some("sessions"), &session::record_name(&dir));
         self.opening = Some(Opening::start(
             dir,
             self.settings.recursive,
             self.settings.standalone_jpegs,
+            saved,
         ));
     }
 
@@ -249,14 +271,9 @@ impl ImaiApp {
             self.opening = None;
             match result {
                 Ok(opened) => {
-                    let saved = self
-                        .store
-                        .load(Some("sessions"), &session::record_name(&root));
-                    let session = Session::new(&root, saved.as_deref());
                     let viewer = Viewer::new(
                         ctx,
                         opened,
-                        session,
                         self.settings.cache_bytes(self.available_memory),
                         usize::from(self.settings.read_ahead),
                         self.settings.standalone_jpegs,
@@ -343,6 +360,12 @@ impl ImaiApp {
 
     #[allow(clippy::too_many_lines)] // one flat list of shortcuts reads best
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // Hold Space to peek at 100 % at the focus point; let go (or anything taking the
+        // keyboard: a menu, a text field, the chooser) ends the peek.
+        let space = ctx.input(|i| i.key_down(Key::Space));
+        if let Some(v) = &mut self.viewer {
+            v.peeking = false;
+        }
         // An open menu or a text field takes the keyboard first.
         if egui::Popup::is_any_open(ctx) {
             return;
@@ -456,8 +479,7 @@ impl ImaiApp {
         if zfit {
             v.fit();
         }
-        // Hold Space to peek at 100 % at the focus point.
-        v.peeking = ctx.input(|i| i.key_down(Key::Space));
+        v.peeking = space;
     }
 
     fn toggle_panel(&mut self, name: &str) {
@@ -1230,6 +1252,7 @@ impl ImaiApp {
                     });
                 });
         }
+        let reset = std::mem::take(&mut self.panels_reset);
         for (name, title) in PANELS.iter().copied() {
             let mut state = self.settings.panel(name);
             if !state.open || state.docked {
@@ -1249,10 +1272,14 @@ impl ImaiApp {
             let pos = state.pos.map_or(default, |[x, y]| egui::pos2(x, y));
             let icon = self.icons.panel(name);
             let mut action = PanelAction::None;
-            let shown = egui::Window::new(title)
+            let mut window = egui::Window::new(title)
                 .id(egui::Id::unique(("panel", name)))
                 .title_bar(false)
-                .default_pos(pos)
+                .default_pos(pos);
+            if reset {
+                window = window.current_pos(pos);
+            }
+            let shown = window
                 .movable(true)
                 .resizable(false)
                 .constrain(true)
@@ -1413,17 +1440,26 @@ impl ImaiApp {
                         }
                         if !auto {
                             ui.add(
-                                egui::Slider::new(&mut s.cache_mb, 256..=16_384)
-                                    .suffix(" MB")
-                                    .logarithmic(true),
+                                egui::Slider::new(
+                                    &mut s.cache_mb,
+                                    crate::settings::CACHE_MB.0..=crate::settings::CACHE_MB.1,
+                                )
+                                .suffix(" MB")
+                                .logarithmic(true),
                             )
                             .labelled_by(cache_label.id);
                         }
                     });
                     ui.end_row();
                     let ahead_label = ui.label("Read ahead");
-                    ui.add(egui::Slider::new(&mut s.read_ahead, 1..=8).suffix(" photos"))
-                        .labelled_by(ahead_label.id);
+                    ui.add(
+                        egui::Slider::new(
+                            &mut s.read_ahead,
+                            crate::settings::READ_AHEAD.0..=crate::settings::READ_AHEAD.1,
+                        )
+                        .suffix(" photos"),
+                    )
+                    .labelled_by(ahead_label.id);
                     ui.end_row();
                 });
             if used.is_some() || s.cache_mb == 0 {
@@ -1455,6 +1491,9 @@ impl ImaiApp {
         });
         if reset_panels {
             s.panels.clear();
+            // egui remembers where each window was and would keep it there (and the next
+            // frame would save that place again): move them back explicitly.
+            self.panels_reset = true;
         }
         if s.theme != self.settings.theme {
             self.set_theme(ctx, s.theme);
@@ -1463,7 +1502,9 @@ impl ImaiApp {
             self.set_motion(ctx, motion);
         }
         if let Some(v) = &mut self.viewer {
-            if s.standalone_jpegs != self.settings.standalone_jpegs && v.ready {
+            // Also while photos are still being read: the setting is applied again, with
+            // the pre-capture flags, once they all are.
+            if s.standalone_jpegs != self.settings.standalone_jpegs {
                 v.set_standalone(s.standalone_jpegs);
             }
             if s.cache_mb != self.settings.cache_mb {

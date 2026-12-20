@@ -62,6 +62,11 @@ enum Msg {
         bytes: Vec<u8>,
     },
     Flush(mpsc::Sender<()>),
+    Read {
+        sub: Option<&'static str>,
+        name: String,
+        reply: mpsc::Sender<Option<Vec<u8>>>,
+    },
 }
 
 /// Reads and writes Imai's own JSON files in one folder.
@@ -101,6 +106,9 @@ impl Store {
                         Msg::Flush(done) => {
                             let _ = done.send(());
                         }
+                        Msg::Read { sub, name, reply } => {
+                            let _ = reply.send(load_from(Some(&root), sub, &name));
+                        }
                     }
                 }
             })
@@ -115,15 +123,33 @@ impl Store {
         }
     }
 
-    /// Reads `name` (in `sub`, if given). Small files only; called before the window opens or
-    /// when a folder is opened on a worker.
+    /// Reads `name` (in `sub`, if given). Small files only; called before the window opens
+    /// (settings). Session records are read with [`Store::read_later`].
     pub fn load(&self, sub: Option<&str>, name: &str) -> Option<Vec<u8>> {
-        let dir = self.dir.as_ref()?;
-        if !allowed_name(name) {
-            return None;
+        load_from(self.dir.as_deref(), sub, name)
+    }
+
+    /// Reads `name` (in `sub`, if given) on the store's thread, after every write queued
+    /// before it, so a record saved a moment ago is read back as saved. Returns at once; the
+    /// answer arrives on the receiver (`None`: no such file, or no folder).
+    pub fn read_later(
+        &self,
+        sub: Option<&'static str>,
+        name: &str,
+    ) -> mpsc::Receiver<Option<Vec<u8>>> {
+        let (reply, rx) = mpsc::channel();
+        let queued = self.tx.as_ref().is_some_and(|tx| {
+            tx.send(Msg::Read {
+                sub,
+                name: name.to_owned(),
+                reply: reply.clone(),
+            })
+            .is_ok()
+        });
+        if !queued {
+            let _ = reply.send(None);
         }
-        let path = sub.map_or_else(|| dir.join(name), |s| dir.join(s).join(name));
-        std::fs::read(path).ok()
+        rx
     }
 
     /// Queues `bytes` to be written to `name` (in `sub`, if given) on the store's thread.
@@ -159,6 +185,17 @@ impl Drop for Store {
             let _ = t.join();
         }
     }
+}
+
+/// Reads `name` (in `sub`, if given) from Imai's folder `dir`: read-only, Imai's own file
+/// names only.
+fn load_from(dir: Option<&Path>, sub: Option<&str>, name: &str) -> Option<Vec<u8>> {
+    let dir = dir?;
+    if !allowed_name(name) || sub.is_some_and(|s| !allowed_name(&format!("{s}.json"))) {
+        return None;
+    }
+    let path = sub.map_or_else(|| dir.join(name), |s| dir.join(s).join(name));
+    std::fs::read(path).ok()
 }
 
 /// Writes `bytes` to `dir/name` through a flushed temporary file and a rename.
@@ -206,6 +243,18 @@ mod tests {
         assert_eq!(s.load(None, "settings.json").unwrap(), b"{\"a\":1}");
         assert_eq!(s.load(Some("sessions"), "s1.json").unwrap(), b"{}");
         assert!(!dir.path().parent().unwrap().join("escape.json").exists());
+        // A read queued after a write sees the write.
+        s.save(Some("sessions"), "s2.json", b"[2]".to_vec());
+        let r = s.read_later(Some("sessions"), "s2.json");
+        assert_eq!(r.recv().unwrap().unwrap(), b"[2]");
+        assert!(s.read_later(None, "../x.json").recv().unwrap().is_none());
+        assert!(
+            Store::new(None)
+                .read_later(None, "settings.json")
+                .recv()
+                .unwrap()
+                .is_none()
+        );
         // Replacing keeps one file and no temporary names.
         s.save(None, "settings.json", b"{\"a\":2}".to_vec());
         s.flush();

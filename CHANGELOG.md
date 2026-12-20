@@ -33,6 +33,12 @@ All notable changes. Versions follow `major.minor.patch`.
   window for theme, motion, cache size, read-ahead, standalone JPEGs and panel defaults, all
   saved.
 
+- Viewer fixes from the independent audit: photos with very large previews (Nikon Z 8 and
+  Z 9) no longer stop Imai at 100 % or in the Close-up; a photo you go back to quickly no longer
+  stays on "Loading…"; Ctrl + wheel zooms the photo; Reset panel positions works at once;
+  folders with some undated photos sort reliably; opening another folder never freezes the
+  window or interrupts a save in progress.
+
 - Keeper copies are now checked against the card before they are named; Imai tells you what
   is still only on the card. Each copy is read back from the drive and compared with the
   original, an `imai-checksums.csv` list is kept in the output folder, saving again skips

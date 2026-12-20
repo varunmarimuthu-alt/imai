@@ -45,13 +45,15 @@ impl Level {
     }
 }
 
-/// A decoded image, ready for upload: RGBA rows plus what the panels need.
+/// A decoded image, ready for upload: egui's own image type, built on the worker, so the UI
+/// thread hands it to the GPU without converting or copying a pixel (a full preview is up to
+/// 180 MB), plus what the panels need.
 #[derive(Debug, Clone)]
 pub struct Decoded {
     /// Width and height in pixels.
     pub size: [usize; 2],
-    /// `size[0] * size[1] * 4` bytes, sRGB with opaque alpha.
-    pub rgba: Arc<Vec<u8>>,
+    /// The pixels, sRGB with opaque alpha.
+    pub image: Arc<egui::ColorImage>,
     /// Luminance and RGB histograms (256 bins each), computed on the worker for screen images.
     pub histogram: Option<Arc<[Vec<u32>; 4]>>,
 }
@@ -59,7 +61,7 @@ pub struct Decoded {
 impl Decoded {
     /// Bytes this image holds in the cache.
     pub fn bytes(&self) -> usize {
-        self.rgba.len()
+        self.image.as_raw().len()
     }
 }
 
@@ -75,6 +77,11 @@ impl Cancel {
 
     fn cancel(&self) {
         self.0.store(true, Ordering::Relaxed);
+    }
+
+    /// The same job's token.
+    fn same(&self, other: &Cancel) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -248,7 +255,10 @@ impl Pipeline {
         for (prio, &key) in (0u32..).zip(wanted) {
             let cached = s.caches[key.1.index()].contains(key.0);
             let failed = s.failed.contains_key(&key);
-            let running = s.running.contains_key(&key);
+            // A running job that was cancelled (the user moved away and came back before it
+            // stopped) will throw its result away: queue a fresh one, or the photo would wait
+            // for a result that never comes.
+            let running = s.running.get(&key).is_some_and(|c| !c.is_cancelled());
             if cached || failed || running {
                 continue;
             }
@@ -356,18 +366,21 @@ impl Pipeline {
 }
 
 impl Drop for Pipeline {
+    /// Tells the workers to stop and lets them go without waiting: the pipeline is dropped on
+    /// the UI thread (a new folder is opened), and a decode reading a whole RAW from a slow
+    /// card must not freeze the window. Each worker ends after its current decode, whose
+    /// result is discarded.
     fn drop(&mut self) {
         {
             let mut s = self.shared.lock();
             s.shutdown = true;
+            s.queue.clear();
             for c in s.running.values() {
                 c.cancel();
             }
         }
         self.shared.wake.notify_all();
-        for w in self.workers.drain(..) {
-            let _ = w.join();
-        }
+        self.workers.clear();
     }
 }
 
@@ -387,6 +400,7 @@ fn worker(shared: &Shared, decoder: &dyn Decode, on_ready: &(dyn Fn() + Send + S
                     .map(|(i, _)| i)
                 {
                     let job = s.queue.swap_remove(i);
+                    // Replaces a cancelled run of the same key, whose result is discarded.
                     s.running.insert(job.key, job.cancel.clone());
                     break job;
                 }
@@ -401,7 +415,10 @@ fn worker(shared: &Shared, decoder: &dyn Decode, on_ready: &(dyn Fn() + Send + S
         }))
         .unwrap_or_else(|_| Err("the decoder stopped unexpectedly".to_owned()));
         let mut s = shared.lock();
-        s.running.remove(&job.key);
+        // Only forget our own entry: a fresh job for the same key may be running by now.
+        if s.running.get(&job.key).is_some_and(|c| c.same(&job.cancel)) {
+            s.running.remove(&job.key);
+        }
         if job.cancel.is_cancelled() {
             continue;
         }
@@ -531,7 +548,10 @@ mod tests {
             }
             Ok(Decoded {
                 size: [self.side, self.side],
-                rgba: Arc::new(vec![128; self.side * self.side * 4]),
+                image: Arc::new(egui::ColorImage::new(
+                    [self.side, self.side],
+                    vec![egui::Color32::GRAY; self.side * self.side],
+                )),
                 histogram: None,
             })
         }
@@ -592,6 +612,44 @@ mod tests {
             p.get((1, Level::Screen)).is_none(),
             "cancelled work is not cached"
         );
+    }
+
+    #[test]
+    fn coming_back_before_a_cancelled_decode_stops_decodes_it_again() {
+        // Regression: the user moves away (the running decode is cancelled) and back before it
+        // has stopped. The cancelled run's result is thrown away, so a fresh job must be queued
+        // or the photo would show "Loading…" for ever (the wanted list no longer changes).
+        let fake = Fake::new(200, 4);
+        let p = pipeline(&fake, 1, 1 << 20);
+        p.want(&[(1, Level::Screen)]);
+        wait_until(|| fake.order.lock().unwrap().len() == 1); // 1 is running
+        p.want(&[(50, Level::Screen)]);
+        p.want(&[(1, Level::Screen)]);
+        wait_until(|| p.get((1, Level::Screen)).is_some());
+        assert_eq!(fake.cancelled.load(Ordering::SeqCst), 1);
+        wait_until(|| p.busy() == 0);
+        assert!(p.get((50, Level::Screen)).is_none(), "50 was never decoded");
+    }
+
+    #[test]
+    fn dropping_the_pipeline_does_not_wait_for_a_running_decode() {
+        // Regression: opening another folder drops the pipeline on the UI thread; it used to
+        // join the workers, freezing the window until a slow decode (a RAW read from a card)
+        // finished.
+        let fake = Fake::new(0, 4);
+        *fake.gate.lock().unwrap() = false; // the decode blocks, deaf to cancellation
+        let p = pipeline(&fake, 1, 1 << 20);
+        p.want(&[(1, Level::Screen)]);
+        wait_until(|| p.busy() == 1 && p.shared.lock().queue.is_empty());
+        let t = Instant::now();
+        drop(p);
+        assert!(
+            t.elapsed() < Duration::from_millis(100),
+            "{:?}",
+            t.elapsed()
+        );
+        *fake.gate.lock().unwrap() = true;
+        fake.open.notify_all();
     }
 
     #[test]

@@ -35,11 +35,19 @@ pub struct Opened {
     pub lib: Library,
     /// On removable media.
     pub removable: bool,
+    /// The folder's session record (decisions from an earlier run), read on the worker too.
+    pub session: Session,
 }
 
 impl Opening {
-    /// Lists `root` on a worker thread.
-    pub fn start(root: PathBuf, recursive: bool, standalone: StandaloneJpegs) -> Self {
+    /// Lists `root` on a worker thread, which also takes its session record from `saved`
+    /// (a [`crate::storage::Store::read_later`] answer) and parses it.
+    pub fn start(
+        root: PathBuf,
+        recursive: bool,
+        standalone: StandaloneJpegs,
+        saved: Receiver<Option<Vec<u8>>>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let r = root.clone();
         std::thread::Builder::new()
@@ -47,9 +55,13 @@ impl Opening {
             .spawn(move || {
                 let removable = imai_raw::media::is_removable(&r);
                 let result = library::list(&r, recursive)
-                    .map(|entries| Opened {
-                        lib: library::build(&r, entries, standalone),
-                        removable,
+                    .map(|entries| {
+                        let saved = saved.recv().ok().flatten();
+                        Opened {
+                            lib: library::build(&r, entries, standalone),
+                            removable,
+                            session: Session::new(&r, saved.as_deref()),
+                        }
                     })
                     .map_err(|e| {
                         tracing::error!(op = "open_folder", error = %e, "folder could not be listed");
@@ -148,6 +160,9 @@ enum MetaMsg {
     Done,
 }
 
+/// RAW histograms kept in memory before the oldest are forgotten.
+const RAW_HISTOGRAMS_KEPT: usize = 256;
+
 /// The panels, by settings name.
 pub const PANELS: [(&str, &str); 3] = [
     ("info", "Info"),
@@ -196,6 +211,8 @@ pub struct Viewer {
     visible: std::ops::Range<usize>,
     /// Image rect on screen last frame, for zoom-at-cursor.
     image_rect: Option<Rect>,
+    /// When Ctrl + wheel last stepped the zoom.
+    last_wheel_zoom: Option<Instant>,
     standalone: StandaloneJpegs,
 }
 
@@ -205,12 +222,15 @@ impl Viewer {
     pub fn new(
         ctx: &egui::Context,
         opened: Opened,
-        session: Session,
         cache_bytes: usize,
         read_ahead: usize,
         standalone: StandaloneJpegs,
     ) -> Self {
-        let Opened { lib, removable } = opened;
+        let Opened {
+            lib,
+            removable,
+            session,
+        } = opened;
         let mode = if removable {
             ReadMode::Copied
         } else {
@@ -306,6 +326,7 @@ impl Viewer {
             strip_offset: 0.0,
             visible: 0..0,
             image_rect: None,
+            last_wheel_zoom: None,
             standalone,
         }
     }
@@ -539,9 +560,19 @@ impl Viewer {
 
         // RAW histogram for the current photo, once it has been shown for a moment.
         if let Some(rx) = &self.raw_rx {
-            if let Ok((id, r)) = rx.try_recv() {
-                self.raw_hist.insert(id, r);
-                self.raw_rx = None;
+            match rx.try_recv() {
+                Ok((id, r)) => {
+                    // A few hundred kept is plenty for going back and forth; each is small, but
+                    // a long session would otherwise keep one per photo looked at.
+                    if self.raw_hist.len() >= RAW_HISTOGRAMS_KEPT {
+                        self.raw_hist.clear();
+                    }
+                    self.raw_hist.insert(id, r);
+                    self.raw_rx = None;
+                }
+                // The worker stopped without an answer: let the next photo start a new one.
+                Err(mpsc::TryRecvError::Disconnected) => self.raw_rx = None,
+                Err(mpsc::TryRecvError::Empty) => {}
             }
         } else if histogram_open
             && let Some(p) = self.current()
@@ -599,7 +630,8 @@ impl Viewer {
                 continue;
             }
             if let Some(d) = self.pipeline.get(*key) {
-                let img = egui::ColorImage::from_rgba_unmultiplied(d.size, &d.rgba);
+                // Built on the worker: no pixel is converted or copied here.
+                let img = egui::ImageData::Color(Arc::clone(&d.image));
                 let opts = if key.1 == Level::Thumb {
                     TextureOptions::LINEAR
                 } else {
@@ -762,13 +794,30 @@ impl Viewer {
                 };
             }
         }
-        // Ctrl + wheel: zoom at the cursor between fit, 100 % and 200 %.
-        let (scroll, ctrl) = ui.input(|i| (i.smooth_scroll_delta.y, i.modifiers.command));
-        if response.hovered() && ctrl && scroll.abs() > 0.0 {
-            if let Some(pos) = response.hover_pos() {
+        // Ctrl + wheel: zoom at the cursor between fit, 100 % and 200 %. egui turns Ctrl +
+        // wheel into a zoom factor, never a scroll, so read the wheel events themselves; one
+        // step per notch (a touchpad sends many small events: at most one step per 200 ms).
+        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        let wheel_zoom: f32 = ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::MouseWheel {
+                        delta, modifiers, ..
+                    } if modifiers.command => Some(delta.y),
+                    _ => None,
+                })
+                .sum()
+        });
+        let cooled = self
+            .last_wheel_zoom
+            .is_none_or(|t| t.elapsed() > Duration::from_millis(200));
+        if response.hovered() && wheel_zoom.abs() > 0.0 {
+            if cooled && let Some(pos) = response.hover_pos() {
+                self.last_wheel_zoom = Some(Instant::now());
                 let at = (pos - img_rect.min) / scale_pts;
                 let before = self.zoom.scale;
-                self.zoom_step(scroll > 0.0);
+                self.zoom_step(wheel_zoom > 0.0);
                 if before.is_none() && self.zoom.scale.is_some() {
                     self.zoom.center = at;
                 }
