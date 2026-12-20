@@ -477,6 +477,28 @@ fn ctrl_wheel_zooms_one_step_per_notch() {
 }
 
 #[test]
+fn space_peek_ends_when_something_else_takes_the_keyboard() {
+    let _serial = serial();
+    let f = make_folder(10);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    assert!(h.state().viewer.as_ref().unwrap().peeking);
+    // The folder chooser opens while Space is still held: the peek ends.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
+    h.step();
+    h.step();
+    assert!(!h.state().viewer.as_ref().unwrap().peeking);
+}
+
+#[test]
 fn ctrl_plus_without_a_folder_does_not_scale_the_interface() {
     let _serial = serial();
     let mut h = harness(egui::Theme::Dark, None, None);

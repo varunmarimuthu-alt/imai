@@ -351,6 +351,12 @@ impl ImaiApp {
 
     #[allow(clippy::too_many_lines)] // one flat list of shortcuts reads best
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // Hold Space to peek at 100 % at the focus point; let go (or anything taking the
+        // keyboard: a menu, a text field, the chooser) ends the peek.
+        let space = ctx.input(|i| i.key_down(Key::Space));
+        if let Some(v) = &mut self.viewer {
+            v.peeking = false;
+        }
         // An open menu or a text field takes the keyboard first.
         if egui::Popup::is_any_open(ctx) {
             return;
@@ -464,8 +470,7 @@ impl ImaiApp {
         if zfit {
             v.fit();
         }
-        // Hold Space to peek at 100 % at the focus point.
-        v.peeking = ctx.input(|i| i.key_down(Key::Space));
+        v.peeking = space;
     }
 
     fn toggle_panel(&mut self, name: &str) {
@@ -1479,7 +1484,9 @@ impl ImaiApp {
             self.set_motion(ctx, motion);
         }
         if let Some(v) = &mut self.viewer {
-            if s.standalone_jpegs != self.settings.standalone_jpegs && v.ready {
+            // Also while photos are still being read: the setting is applied again, with
+            // the pre-capture flags, once they all are.
+            if s.standalone_jpegs != self.settings.standalone_jpegs {
                 v.set_standalone(s.standalone_jpegs);
             }
             if s.cache_mb != self.settings.cache_mb {
