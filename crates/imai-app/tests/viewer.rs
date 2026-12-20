@@ -369,6 +369,66 @@ fn a_thousand_photos_scroll_through_the_virtualised_filmstrip() {
     );
 }
 
+/// Drags the Info panel by its title by `by`.
+fn drag_info_panel(h: &mut egui_kittest::Harness<'_, imai_app::ImaiApp>, by: egui::Vec2) {
+    let title = h
+        .get(egui_kittest::kittest::by().label("Info").role(Role::Label))
+        .rect();
+    let from = title.center();
+    let to = from + by;
+    let e = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.input_mut().events.push(egui::Event::PointerMoved(from));
+    h.input_mut().events.push(e(true, from));
+    h.step();
+    for k in 1..=10u8 {
+        let t = f32::from(k) / 10.0;
+        h.input_mut()
+            .events
+            .push(egui::Event::PointerMoved(from + (to - from) * t));
+        h.step();
+    }
+    h.input_mut().events.push(e(false, to));
+    h.step();
+    h.step();
+}
+
+#[test]
+fn reset_panel_positions_moves_a_moved_panel_back() {
+    // Regression: Settings → Reset panel positions cleared the saved place, but egui kept the
+    // window where it was and the next frame saved that place again.
+    let _serial = serial();
+    let f = make_folder(10);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape); // the skipped-files pop-up
+    h.step();
+    let ctx = h.ctx.clone();
+    let before = h.state().panel_rect(&ctx, "info").unwrap();
+    drag_info_panel(&mut h, egui::vec2(-300.0, -120.0));
+    let moved = h.state().panel_rect(&ctx, "info").unwrap();
+    assert!(moved.min.x < before.min.x - 200.0, "{moved:?} {before:?}");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.step();
+    h.get_by_label("Reset panel positions").click();
+    h.step();
+    h.step();
+    h.step();
+    let after = h.state().panel_rect(&ctx, "info").unwrap();
+    // Info's default place: 45 grid units from the right edge, 56 from the bottom.
+    let screen = ctx.content_rect();
+    let default = egui::pos2(screen.max.x - 45.0 * 8.0, screen.max.y - 56.0 * 8.0);
+    assert!(
+        (after.min - default).length() < 1.0,
+        "{after:?} vs default {default:?}"
+    );
+    assert_eq!(h.state().settings.panel("info").pos, None);
+}
+
 #[test]
 fn decisions_survive_reopening_the_same_folder_at_once() {
     // The session record is written on the store's thread and read back for the reopened

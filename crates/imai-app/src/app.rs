@@ -163,6 +163,8 @@ pub struct ImaiApp {
     resume: Option<(PathBuf, Vec<(String, imai_cull::Job)>)>,
     banner_dismissed: bool,
     last_session_save: Instant,
+    /// "Reset panel positions" was pressed: put floating panels at their defaults next frame.
+    panels_reset: bool,
 }
 
 impl ImaiApp {
@@ -203,6 +205,7 @@ impl ImaiApp {
             resume: None,
             banner_dismissed: false,
             last_session_save: Instant::now(),
+            panels_reset: false,
         };
         if let Some(dir) = options.open {
             app.open_path(dir);
@@ -1231,6 +1234,7 @@ impl ImaiApp {
                     });
                 });
         }
+        let reset = std::mem::take(&mut self.panels_reset);
         for (name, title) in PANELS.iter().copied() {
             let mut state = self.settings.panel(name);
             if !state.open || state.docked {
@@ -1250,10 +1254,14 @@ impl ImaiApp {
             let pos = state.pos.map_or(default, |[x, y]| egui::pos2(x, y));
             let icon = self.icons.panel(name);
             let mut action = PanelAction::None;
-            let shown = egui::Window::new(title)
+            let mut window = egui::Window::new(title)
                 .id(egui::Id::unique(("panel", name)))
                 .title_bar(false)
-                .default_pos(pos)
+                .default_pos(pos);
+            if reset {
+                window = window.current_pos(pos);
+            }
+            let shown = window
                 .movable(true)
                 .resizable(false)
                 .constrain(true)
@@ -1456,6 +1464,9 @@ impl ImaiApp {
         });
         if reset_panels {
             s.panels.clear();
+            // egui remembers where each window was and would keep it there (and the next
+            // frame would save that place again): move them back explicitly.
+            self.panels_reset = true;
         }
         if s.theme != self.settings.theme {
             self.set_theme(ctx, s.theme);
