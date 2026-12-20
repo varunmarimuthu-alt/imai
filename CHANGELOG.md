@@ -37,6 +37,8 @@ All notable changes. Versions follow `major.minor.patch`.
   is still only on the card. Each copy is read back from the drive and compared with the
   original, an `imai-checksums.csv` list is kept in the output folder, saving again skips
   keepers already there, and a save interrupted by a removed card can be resumed.
+- Saving never copies another card's photos in place of your keepers: if a keeper is missing or
+  different when you save or resume, it is listed as not copied.
 
 ## Unreleased — 2.0.0-alpha.2 RAW engine
 
