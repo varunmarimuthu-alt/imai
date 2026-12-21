@@ -208,3 +208,28 @@ The owner then asked for:
   only). Tests: `the_filmstrip_keeps_the_shown_photo_in_the_middle_under_the_photo` (first,
   middle, last, Home, window resize, panel drag) and
   `the_filmstrip_and_the_right_panel_resize_by_their_edges_and_remember_it`.
+
+## Follow-up: the rest of issue #7 (2026-12-21)
+
+PR #23 was merged with three items of #7's scope still open; this PR builds them.
+
+- **Keep best (B):** `Viewer::keep_best`. Acts only on a fully measured burst; the sharpest is
+  picked, frames the user picked stay picked, the rest are rejected, as one `Book` action.
+  Test: `keep_best_picks_the_sharpest_rejects_the_rest_and_undoes_in_one_step`.
+- **Compare (V):** `Viewer::compare_view`, drawn in the loupe's place; tiles in pages of four
+  among the burst's shown frames; one zoom state shared by all tiles (burst frames share a size;
+  a frame of another size is fitted by the first's size, a known limit); the frames on screen
+  are queued for decoding right after the current photo. At 100 % up to four full previews are
+  decoded, which the memory-sized texture cache bounds. Test:
+  `compare_shows_the_burst_side_by_side_and_a_click_chooses_the_frame`.
+- **Session scorecard:** `imai_cull::scorecard` (pure; four unit tests with hand-computed
+  answers: groups, totals, breakdown order, findings and their thresholds, CSV quoting and
+  formula guard) and the app window. Export is a new write path: `Command::Export` through
+  `GuardedWriter::next_free` and `write_bytes`, with an `input_untouched` case
+  (`exporting_the_scorecard_writes_new_files_only_and_leaves_the_input_byte_identical`: a
+  user's file at the name is kept, `../` is refused, the input is byte-identical). App test:
+  `the_scorecard_counts_the_session_and_follows_new_marks`.
+
+Not tested: the scorecard on a real season of the owner's files (bucket edges such as the
+time-of-day bands may want tuning); findings use the capture's local hour as the camera
+recorded it, without time zones.

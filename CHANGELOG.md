@@ -53,6 +53,18 @@ All notable changes. Versions follow `major.minor.patch`.
   line shows on hover; there are no buttons). Thumbnails grow with the filmstrip, the histogram
   and close-up fit the panel, the photo takes the rest, and the sizes are kept.
 - **The filmstrip keeps the shown photo in its middle,** right under the photo.
+- **Keep best (B):** in a burst, picks the sharpest frame and rejects the rest in one step
+  (one Ctrl+Z undoes it), then moves past the burst. Frames you already picked stay picked.
+- **Compare (V):** up to four frames of a burst side by side, each with its sharpness score,
+  zoomed together (Z or double-click goes to 100 % at the focus point; drag pans them all).
+  Click a frame to pick, reject, rate or label it. Esc or V goes back.
+- **Session scorecard:** when a save finishes, and any time from File → Session scorecard. It
+  totals the session (photos, bursts, kept, rejected, keeper rate, skipped files, time span)
+  and shows kept against rejected by lens, body, focal length, shutter speed, aperture, ISO,
+  exposure compensation, AF-area mode, burst, pre-capture, time of day and sharpness, with
+  plain findings such as "Shutter speed, 1/250 s: 6 of 30 kept (20 %), fewer than the
+  session's 50 %", only when there are enough photos to mean something. Save it as CSV and
+  JSON into the output folder.
 - **Fixes from an independent review:** a second card with the same file names no longer takes
   over the first card's marks or copies; Imai never removes anything outside `Picks/` and
   `Rejects/`; an output folder that is a drive's mount point is refused; a sidecar Imai wrote
