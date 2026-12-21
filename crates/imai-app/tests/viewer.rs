@@ -576,3 +576,138 @@ fn every_photo_gets_a_sharpness_score_and_each_burst_its_sharpest() {
     h.get_by_label("Sharpness");
     h.get_by_label("Burst");
 }
+
+/// The shown photo's thumbnail sits in the middle of the filmstrip, under the photo.
+#[allow(clippy::expect_used, clippy::unwrap_used)] // a test helper
+fn assert_centred(h: &mut egui_kittest::Harness<'_, imai_app::ImaiApp>) {
+    h.step();
+    h.step();
+    let v = h.state().viewer.as_ref().unwrap();
+    let (strip, cell) = v.strip_rects().expect("a filmstrip");
+    let cell = cell.expect("the shown photo's cell is drawn");
+    let loupe = v.loupe_rect().expect("a photo area");
+    assert!(
+        (cell.center().x - strip.center().x).abs() < 1.0,
+        "cell {cell:?} not centred in {strip:?}"
+    );
+    assert!(
+        (strip.center().x - loupe.center().x).abs() < 1.0,
+        "strip {strip:?} not under the photo {loupe:?}"
+    );
+}
+
+fn drag(h: &mut egui_kittest::Harness<'_, imai_app::ImaiApp>, from: egui::Pos2, by: egui::Vec2) {
+    let to = from + by;
+    h.event(egui::Event::PointerMoved(from));
+    h.step();
+    h.step();
+    h.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    for k in 1..=8 {
+        #[allow(clippy::cast_precision_loss)]
+        let p = from + by * (k as f32 / 8.0);
+        h.event(egui::Event::PointerMoved(p));
+        h.step();
+    }
+    h.event(egui::Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    h.event(egui::Event::PointerGone);
+    h.step();
+}
+
+#[test]
+fn the_filmstrip_keeps_the_shown_photo_in_the_middle_under_the_photo() {
+    let _serial = serial();
+    let f = make_folder(30);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    assert_centred(&mut h); // the first photo
+    for _ in 0..7 {
+        h.key_press(egui::Key::ArrowRight);
+    }
+    assert_centred(&mut h);
+    h.key_press(egui::Key::End);
+    assert_centred(&mut h); // the last photo
+    h.key_press(egui::Key::Home);
+    assert_centred(&mut h);
+    // Still centred after the window and the panels change size.
+    h.set_size(egui::vec2(1000.0, 700.0));
+    assert_centred(&mut h);
+    let side = h.state().side_panel_rect().unwrap();
+    drag(
+        &mut h,
+        egui::pos2(side.min.x, side.center().y),
+        egui::vec2(-120.0, 0.0),
+    );
+    assert_centred(&mut h);
+}
+
+#[test]
+fn the_filmstrip_and_the_right_panel_resize_by_their_edges_and_remember_it() {
+    let _serial = serial();
+    let f = make_folder(6);
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), Some(settings.path()));
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.step();
+    let side = h.state().side_panel_rect().unwrap();
+    let (strip, _) = h.state().viewer.as_ref().unwrap().strip_rects().unwrap();
+    let (w0, h0) = (side.width(), strip.height());
+    let cell0 = h
+        .state()
+        .viewer
+        .as_ref()
+        .unwrap()
+        .strip_rects()
+        .unwrap()
+        .1
+        .unwrap();
+
+    drag(
+        &mut h,
+        egui::pos2(side.min.x, side.center().y),
+        egui::vec2(-100.0, 0.0),
+    );
+    drag(
+        &mut h,
+        egui::pos2(strip.center().x - 200.0, strip.min.y),
+        egui::vec2(0.0, -60.0),
+    );
+    h.step();
+    let side = h.state().side_panel_rect().unwrap();
+    let (strip, cell) = h.state().viewer.as_ref().unwrap().strip_rects().unwrap();
+    assert!(
+        side.width() > w0 + 80.0,
+        "right panel {w0} -> {}",
+        side.width()
+    );
+    assert!(
+        strip.height() > h0 + 40.0,
+        "filmstrip {h0} -> {}",
+        strip.height()
+    );
+    // Thumbnails grow with the strip; the photo takes the rest.
+    assert!(cell.unwrap().height() > cell0.height() + 40.0);
+    let loupe = h.state().viewer.as_ref().unwrap().loupe_rect().unwrap();
+    assert!(loupe.max.x <= side.min.x + 1.0 && loupe.max.y <= strip.min.y + 1.0);
+    // Nothing large marks the edges: no widget for them in the accessibility tree.
+    assert!(h.query_by_label_contains("resize").is_none());
+
+    let (sw, fh) = (
+        h.state().settings.side_width,
+        h.state().settings.filmstrip_height,
+    );
+    assert!((sw - side.width()).abs() < 2.0 && (fh - strip.height()).abs() < 2.0);
+}

@@ -93,6 +93,10 @@ pub struct Settings {
     pub import_date_folders: bool,
     /// The image editors used after culling, so the XMP sidecars suit them.
     pub editors: Vec<Editor>,
+    /// The right-hand panel's width, in points (dragged by its edge).
+    pub side_width: f32,
+    /// The filmstrip's height, in points (dragged by its edge).
+    pub filmstrip_height: f32,
 }
 
 /// An image editor the culled photos go to next. Each reads XMP sidecars its own way.
@@ -180,6 +184,8 @@ impl Default for Settings {
             import_template: imai_cull::import::DEFAULT_TEMPLATE.to_owned(),
             import_date_folders: true,
             editors: vec![Editor::Lightroom],
+            side_width: 38.0 * crate::theme::UNIT,
+            filmstrip_height: 13.0 * crate::theme::UNIT,
         }
     }
 }

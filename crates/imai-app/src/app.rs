@@ -34,8 +34,10 @@ use crate::viewer::{Opening, PANELS, Viewer};
 /// settings, then the close-up.
 const SIDE_ORDER: [&str; 3] = ["histogram", "info", "close-up"];
 
-/// The right-hand panel's width: room for the 256-wide histogram and the Info rows.
-const SIDE_WIDTH: f32 = 38.0 * UNIT;
+/// The right-hand panel's narrowest: room for the Info rows.
+const SIDE_MIN: f32 = 30.0 * UNIT;
+/// The filmstrip's lowest: thumbnails still recognisable.
+const FILMSTRIP_MIN: f32 = 9.0 * UNIT;
 use imai_cull::book::Edit;
 
 /// Options decided before the window opens.
@@ -1273,14 +1275,23 @@ impl ImaiApp {
         let p = theme::current(ui.ctx());
         let reduced = self.reduced_motion();
         let Some(v) = &mut self.viewer else { return };
-        egui::Panel::bottom("filmstrip")
+        // Resized by dragging its top edge (a thin line shows on hover); thumbnails scale with
+        // its height, which is remembered.
+        let max = (ui.ctx().content_rect().height() * 0.4).max(FILMSTRIP_MIN);
+        let shown = egui::Panel::bottom("filmstrip")
             .frame(Frame::new().fill(p.surface))
-            .exact_size(13.0 * UNIT)
+            .resizable(true)
+            .default_size(self.settings.filmstrip_height.clamp(FILMSTRIP_MIN, max))
+            .size_range(FILMSTRIP_MIN..=max)
             .show(ui, |ui| {
                 if let Some(i) = v.filmstrip(ui, reduced) {
                     v.go(i);
                 }
             });
+        let h = shown.response.rect.height().round();
+        if (h - self.settings.filmstrip_height).abs() >= 1.0 {
+            self.settings.filmstrip_height = h;
+        }
     }
 
     /// Banners above the loupe: the card is not backed up, the card was removed, a save that
@@ -1498,13 +1509,18 @@ impl ImaiApp {
             self.side_rect = None;
             return;
         }
+        // Resized by dragging its left edge (a thin line shows on hover); the histogram and
+        // close-up fit its width, which is remembered.
+        let max = (ctx.content_rect().width() * 0.5).max(SIDE_MIN);
         let shown = egui::Panel::right("side")
             .frame(
                 Frame::new()
                     .fill(p.surface)
                     .inner_margin(Margin::same(grid(1))),
             )
-            .exact_size(SIDE_WIDTH)
+            .resizable(true)
+            .default_size(self.settings.side_width.clamp(SIDE_MIN, max))
+            .size_range(SIDE_MIN..=max)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for (name, title) in open {
@@ -1522,6 +1538,10 @@ impl ImaiApp {
                 });
             });
         self.side_rect = Some(shown.response.rect);
+        let w = shown.response.rect.width().round();
+        if (w - self.settings.side_width).abs() >= 1.0 {
+            self.settings.side_width = w;
+        }
     }
 
     /// Where the right-hand panel is on screen, if shown (tests).
@@ -2465,10 +2485,12 @@ impl eframe::App for ImaiApp {
         if self.show_status_bar {
             self.status_bar(ui);
         }
+        // The right-hand panel first, so the filmstrip spans only the photo's column and its
+        // centre (the shown photo's thumbnail) sits under the photo's centre.
+        self.panels(ui, &ctx);
         if self.viewer.is_some() {
             self.filmstrip(ui);
         }
-        self.panels(ui, &ctx);
         self.central(ui, &ctx);
         if self.show_cheatsheet {
             self.cheatsheet(&ctx);

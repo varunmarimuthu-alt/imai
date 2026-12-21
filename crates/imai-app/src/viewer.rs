@@ -235,6 +235,8 @@ pub struct Viewer {
     cur_since: Instant,
     watch_rx: Option<Receiver<bool>>,
     strip_offset: f32,
+    /// The filmstrip and the shown photo's cell in the last frame (tests).
+    strip_area: Option<(Rect, Option<Rect>)>,
     visible: Vec<usize>,
     /// Image rect on screen last frame, for zoom-at-cursor.
     image_rect: Option<Rect>,
@@ -381,6 +383,7 @@ impl Viewer {
             cur_since: Instant::now(),
             watch_rx,
             strip_offset: 0.0,
+            strip_area: None,
             visible: Vec::new(),
             image_rect: None,
             last_wheel_zoom: None,
@@ -458,6 +461,11 @@ impl Viewer {
     /// Where the photo was drawn in the last frame (tests).
     pub fn loupe_rect(&self) -> Option<Rect> {
         self.loupe_area
+    }
+
+    /// The filmstrip, and the shown photo's cell in it, in the last frame (tests).
+    pub fn strip_rects(&self) -> Option<(Rect, Option<Rect>)> {
+        self.strip_area
     }
 
     /// Counts for the toolbar, recomputed only when marks, the filter or the photos change.
@@ -855,7 +863,13 @@ impl Viewer {
         let p = theme::current(ui.ctx());
         let rect = ui.available_rect_before_wrap();
         self.loupe_area = Some(rect);
-        let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        // Leave the panels' edges (right and bottom) to their resize grips.
+        let grip = edge_grip(ui);
+        let mut hit = rect;
+        hit.max -= Vec2::splat(grip);
+        let response = ui.allocate_rect(rect, Sense::hover());
+        let response =
+            response.union(ui.interact(hit, response.id.with("hit"), Sense::click_and_drag()));
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p.bg);
         let Some(photo) = self.current().cloned() else {
@@ -1043,7 +1057,11 @@ impl Viewer {
     pub fn filmstrip(&mut self, ui: &mut Ui, reduced_motion: bool) -> Option<usize> {
         let p = theme::current(ui.ctx());
         let rect = ui.available_rect_before_wrap();
-        let response = ui.allocate_rect(rect, Sense::click());
+        // Leave the top edge to the strip's resize grip.
+        let mut hit = rect;
+        hit.min.y += edge_grip(ui);
+        let response = ui.allocate_rect(rect, Sense::hover());
+        let response = response.union(ui.interact(hit, response.id.with("hit"), Sense::click()));
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p.surface);
         let order = self.order().to_vec();
@@ -1099,6 +1117,7 @@ impl Viewer {
         let hi = (last + 4).min(n).max(lo);
         self.visible = order[lo..hi].to_vec();
         let mut clicked = None;
+        self.strip_area = Some((rect, None));
         for (i, &idx) in order.iter().enumerate().take(last).skip(first) {
             let Some(photo) = self.lib.photos.get(idx).cloned() else {
                 break;
@@ -1108,6 +1127,9 @@ impl Viewer {
             let cell =
                 Rect::from_min_size(Pos2::new(x, rect.min.y + UNIT), Vec2::new(cell_w, cell_h));
             painter.rect_filled(cell, CornerRadius::same(tokens::RADIUS / 2), p.bg);
+            if i == pos {
+                self.strip_area = Some((rect, Some(cell)));
+            }
             if let Some(t) = self.textures.get((photo.id, Level::Thumb)) {
                 let s = t.resolution_vec2();
                 let k = (cell.width() / s.x).min(cell.height() / s.y);
@@ -1711,6 +1733,11 @@ fn trim(v: f64, places: usize) -> String {
 /// worker by the picker, never on the UI thread.
 pub fn is_folder(path: &Path) -> bool {
     path.is_dir()
+}
+
+/// How far from a panel's edge its resize grip reaches; clicks there are left to the grip.
+fn edge_grip(ui: &Ui) -> f32 {
+    ui.style().interaction.resize_grab_radius_side + 1.0
 }
 
 /// A photo's camera and capture time in seconds, for burst grouping.
