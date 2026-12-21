@@ -171,3 +171,40 @@ panel, since floating windows cover the photo, and for the app to look like the 
     JPEG and says so. Real NEFs get the RAW histogram, as tested in Part 3 with the owner's
     files.
 - **Status bar:** says "copying…" while writes are queued in live mode.
+
+## Follow-up: independent audit and the owner's second review (2026-12-21)
+
+Two fresh reviewers audited the PR, one for data safety and one for the app. Every confirmed
+finding is fixed and has a regression test in `crates/imai-cull/tests/audit_regressions.rs`
+(9, plus one bind-mount test that needs root and passed when run with `mount --bind`) or
+`crates/imai-app/tests/audit_regressions.rs` (8). The most serious: a second card with the same
+file names inherited the first card's marks and copies (photos are now keyed by relative path
+and size); `remove_own` could reach outside `Picks/` and `Rejects/` given a crafted session
+file (now confined); a card mounted at the output folder was accepted (mount points refused).
+
+Not fixed, judged plausible but not shown: the window between the hash check and the rename in
+`replace_own`/`remove_own` (another program writing in those microseconds), an output folder on
+the card's own drive, Windows `same_plain_file` on network shares, an XMP with a byte-order
+mark, `xmp:Rating="-1"` (Lightroom's reject) read from a card XMP, the cost of cloning marks on
+each key press, and no progress shown while quitting waits for writes.
+
+The owner then asked for:
+
+- **Sidecars per editor** (Settings → Image editors): see SECURITY.md for the names and fields.
+  darktable and Lightroom both read `DSC.xmp` with `xmp:Rating` and `xmp:Label`; digiKam
+  `DSC.NEF.xmp` with `digiKam:ColorLabel`; Capture One `xmp:Label` and `photoshop:Urgency`.
+  The digiKam and Capture One mappings come from their documentation and have not been
+  checked in those programs. Test: `sidecars_follow_the_chosen_editors`.
+- **RAW histogram first**, named above the graph. The synthetic NEFs used in tests and
+  screenshots have no decodable raw data, so they show the JPEG fallback; real files were
+  checked in Part 3.
+- **Sharpness and bursts** (`imai-vision`): variance of the Laplacian after a light blur, in
+  the focus area or the middle, on a preview decoded at about 1600 px, mapped to 0–100. Bursts
+  are frames from one camera body within one second. Scores are comparable within a burst
+  (same scene and settings); across different scenes they are a rough guide only. Not tested
+  on the owner's real bursts yet. Test: `every_photo_gets_a_sharpness_score_and_each_burst_its_sharpest`.
+- **Filmstrip centring and resizing:** the filmstrip is laid out after the right panel so it
+  spans the photo's column; the panel and strip resize by their edges (egui's thin hover line
+  only). Tests: `the_filmstrip_keeps_the_shown_photo_in_the_middle_under_the_photo` (first,
+  middle, last, Home, window resize, panel drag) and
+  `the_filmstrip_and_the_right_panel_resize_by_their_edges_and_remember_it`.

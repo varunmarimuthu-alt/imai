@@ -25,20 +25,20 @@ than a public issue. Include the Imai version, your operating system and the ste
 Nothing is ever written into the folder or card you are culling or importing from. This table
 is every place Imai writes; nothing else in the app calls a file-system write. The viewer reads the folder
 (listing, metadata, embedded previews and, for the RAW histogram, the raw data through
-`rawler`) on worker threads; files on a removable card are copied into memory first. It asks the
+`rawler`; for the sharpness score, a reduced decode of the embedded preview) on worker threads; files on a removable card are copied into memory first. It asks the
 system for free memory (to size the image cache) and the list of drives (for the folder
 chooser) through `sysinfo`, which reads system information only.
 
 | What | Where | Code |
 | --- | --- | --- |
 | Verified copies of picks (and of rejects, if chosen) with their sidecars (the camera's JPEG, an XMP from another program), in `Picks/` and `Rejects/`, each mirroring the opened folder's layout | the output folder you choose | `imai_cull::ledger` through `GuardedWriter::copy_file` |
-| XMP sidecars next to those copies (`xmp:Rating`, `xmp:Label`), merged into a copied XMP with every other tag kept | the output folder | `imai_cull::xmp` through `GuardedWriter::replace_own` |
+| XMP sidecars next to those copies (`xmp:Rating`, `xmp:Label`; `DSC.xmp`, or `DSC.NEF.xmp` with `digiKam:ColorLabel` for digiKam, plus `photoshop:Urgency` for Capture One, as chosen in Settings → Image editors), merged into a copied XMP with every other tag kept | the output folder | `imai_cull::xmp` through `GuardedWriter::replace_own` |
 | `imai-session.json`: schema version, settings, each marked photo's decision, rating and label (by relative path, size and capture time) and the ledger of files Imai wrote (path, size, xxHash3-128) | the output folder's top | `imai_cull::ledger::Ledger::save` through `GuardedWriter::replace_own` |
 | `imai-checksums.csv` (path, size, xxHash3-128, how it was verified, UTC time; appended, never rewritten), for culled and imported copies | the output folder; the import's working and backup folders | `GuardedWriter::append_checksums` |
 | Removing Imai's own earlier copy when a decision changes or is cleared, and Imai's own XMP when it no longer holds a rating or label | the output folder | `GuardedWriter::remove_own` |
 | Removing leftover temporary files (`.imai-tmp-*`, older than ten minutes) from a crash or a pulled drive | the output folder; the import's working folder | `GuardedWriter::clean_stale_temps` |
 | Imported photos and their sidecars, renamed (`{date}_{seq}_{name}` by default) and filed by date; `imai-imports.json` (each import's card name, size, hash and new name, and the next sequence number) | the working folder you choose; the copies also in the backup folder, if chosen | `imai_cull::import` through `GuardedWriter` |
-| Settings (`settings.json`: theme, cache size, panel positions, last folders, saving and import choices) and folder records (`sessions/session-<hash>.json`: each opened folder's output folder and its marks, kept until an output folder is chosen and as a spare copy) | `%APPDATA%\Imai` (Windows), `$XDG_CONFIG_HOME/imai` or `~/.config/imai` (Linux) | `imai_app::storage`: Imai-built ASCII names only, temporary file + `fsync` + rename, on its own thread |
+| Settings (`settings.json`: theme, cache size, which panels are open, the right panel's width and the filmstrip's height, image editors, last folders, saving and import choices) and folder records (`sessions/session-<hash>.json`: each opened folder's output folder and its marks, kept until an output folder is chosen and as a spare copy) | `%APPDATA%\Imai` (Windows), `$XDG_CONFIG_HOME/imai` or `~/.config/imai` (Linux) | `imai_app::storage`: Imai-built ASCII names only, temporary file + `fsync` + rename, on its own thread |
 | Logs: `imai.*.log` (rolling daily, last 14 kept) and the error log `errors.*.jsonl` (warnings and errors as JSON lines, last 90 kept; file names only, never full paths or GPS; see docs/LOGGING.md) | `%LOCALAPPDATA%\Imai\logs` (Windows), `~/Library/Logs/Imai` (macOS), `$XDG_STATE_HOME/imai/logs` or `~/.local/state/imai/logs` (Linux and other Unix) | `imai_app::logging` |
 
 Developer tools that are not shipped also write, only to paths given on their command line:
@@ -84,6 +84,13 @@ incomplete by an interrupted write is ended before new rows are added.
   `-3`, …), and the photo's sidecars follow the same number;
 - before a copy, the photo is checked against the size it had when the folder was listed, so a
   second card with the same file names is not copied in its place;
+- removals are confined to Imai's own copies under `Picks/` and `Rejects/` (and its own
+  sidecars there), whatever the session file says;
+- an output folder that is the mount point of a drive (on Linux, read from
+  `/proc/self/mountinfo`) is refused, so a card mounted at the folder Imai last used is never
+  written to;
+- photos and their records are keyed by relative path and size, so a second card with the
+  same names never inherits the first card's copies;
 - after every operation, successful or refused, the input tree is byte-identical.
 
 ## Network

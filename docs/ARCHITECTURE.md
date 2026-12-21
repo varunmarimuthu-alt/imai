@@ -49,6 +49,11 @@ targets live in `crates/imai-raw/fuzz`.
 
 Histogram, Info and Close-up are drawn in one `egui::Panel::right` (`app.rs`, `SIDE_ORDER`),
 so the loupe gets the space left of it and nothing is drawn over the photo.
+The right panel is laid out before the filmstrip (`egui::Panel::bottom`), so the strip spans
+only the photo's column and its middle cell, the shown photo, sits under the photo. Both panels
+are resizable by their edges; their sizes are kept in `Settings::side_width` and
+`filmstrip_height`. The loupe and filmstrip leave the grab radius at those edges unclaimed so
+the drag reaches the panel's resize handle.
 
 ## imai-cull
 
@@ -92,6 +97,10 @@ and `remove_own` (Imai's recorded files only, refused if changed since), `append
 - **Cull writer** (`imai-cull-writer`): `imai_cull::worker`, one per output folder; handles the
   UI's commands in order. When another folder is opened it finishes what it was sent on a
   closing thread (`imai-cull-close`), so the window never waits.
+- **Sharpness** (`imai-sharpness`, `imai_app::sharpness`): scores each photo from a reduced
+  decode of its embedded preview with `imai_vision::laplacian_variance`; the viewer asks for the
+  current burst first, then the photos nearest the current one, and groups bursts with
+  `imai_vision::group_bursts` from the camera serial and capture time.
 - **Import** (`imai-import`): `imai_cull::import`, with progress sent to the Import window.
 - `imai_cull::save_keepers` (Part 3's pipelined saver, verifying keeper *k* while *k + 1* is
   written) stays in the library for scripting.
