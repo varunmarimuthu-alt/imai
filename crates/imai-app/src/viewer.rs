@@ -1272,57 +1272,92 @@ impl Viewer {
     pub fn histogram_panel(&self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
         let Some(photo) = self.current() else { return };
-        let (w, h) = (32.0 * UNIT, 12.0 * UNIT);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, CornerRadius::same(tokens::RADIUS / 2), p.bg);
-        let raw = self.raw_hist.get(&photo.id);
-        let (series, label): (Option<[Vec<f32>; 4]>, String) = match raw {
-            Some(Ok(hist)) if hist.is_raw() => {
-                let lum: Vec<f32> = (0..256)
-                    .map(|i| {
-                        #[allow(clippy::cast_precision_loss)]
-                        let v = 0.2126 * hist.red[i] as f32
-                            + 0.7152 * hist.green[i] as f32
-                            + 0.0722 * hist.blue[i] as f32;
-                        v
-                    })
-                    .collect();
+        #[allow(clippy::cast_precision_loss)]
+        let f64s = |v: &Vec<u64>| v.iter().map(|&x| x as f32).collect::<Vec<f32>>();
+        let lum = |r: &[f32], g: &[f32], b: &[f32]| -> Vec<f32> {
+            (0..256)
+                .map(|i| 0.2126 * r[i] + 0.7152 * g[i] + 0.0722 * b[i])
+                .collect()
+        };
+        // What the graph shows, named above it; the RAW histogram whenever it can be read, the
+        // camera's JPEG only when it cannot (and why, below it).
+        let (source, source_colour, series, note): (
+            String,
+            Color32,
+            Option<[Vec<f32>; 4]>,
+            String,
+        ) = if photo.kind == Kind::Jpeg {
+            let screen = self.pipeline.get((photo.id, Level::Screen));
+            let s = screen.as_ref().and_then(|d| d.histogram.clone()).map(|hh| {
                 #[allow(clippy::cast_precision_loss)]
-                let f = |v: &Vec<u64>| v.iter().map(|&x| x as f32).collect::<Vec<f32>>();
-                (
-                    Some([lum, f(&hist.red), f(&hist.green), f(&hist.blue)]),
-                    format!(
-                        "RAW histogram · clipped R {:.1} % G {:.1} % B {:.1} %",
+                let f = |v: &Vec<u32>| v.iter().map(|&x| x as f32).collect::<Vec<f32>>();
+                [f(&hh[0]), f(&hh[1]), f(&hh[2]), f(&hh[3])]
+            });
+            ("JPEG (no RAW file)".to_owned(), p.text2, s, String::new())
+        } else {
+            match self.raw_hist.get(&photo.id) {
+                Some(Ok(hist)) => {
+                    let (r, g, b) = (f64s(&hist.red), f64s(&hist.green), f64s(&hist.blue));
+                    let l = lum(&r, &g, &b);
+                    let clipped = format!(
+                        "Clipped: R {:.1} %  G {:.1} %  B {:.1} %",
                         hist.clipped[0] * 100.0,
                         hist.clipped[1] * 100.0,
                         hist.clipped[2] * 100.0
-                    ),
-                )
-            }
-            other => {
-                let screen = self.pipeline.get((photo.id, Level::Screen));
-                let s = screen.as_ref().and_then(|d| d.histogram.clone()).map(|hh| {
-                    #[allow(clippy::cast_precision_loss)]
-                    let f = |v: &Vec<u32>| v.iter().map(|&x| x as f32).collect::<Vec<f32>>();
-                    [f(&hh[0]), f(&hh[1]), f(&hh[2]), f(&hh[3])]
-                });
-                let why = match other {
-                    _ if photo.kind == Kind::Jpeg => "JPEG histogram".to_owned(),
-                    Some(Ok(hist)) => match &hist.source {
+                    );
+                    match &hist.source {
+                        imai_raw::HistogramSource::Raw => (
+                            "RAW data".to_owned(),
+                            tokens::PICK,
+                            Some([l, r, g, b]),
+                            clipped,
+                        ),
                         imai_raw::HistogramSource::EmbeddedJpeg { reason } => {
                             // The decoder's own words go to the log; the panel stays short.
                             let short = reason.split(" (").next().unwrap_or(reason);
-                            format!("From the camera JPEG: {short}")
+                            (
+                                "Embedded JPEG (RAW could not be read)".to_owned(),
+                                tokens::SUGGEST,
+                                Some([l, r, g, b]),
+                                format!("{clipped}\n{short}"),
+                            )
                         }
-                        imai_raw::HistogramSource::Raw => String::new(),
-                    },
-                    Some(Err(e)) => format!("From the camera JPEG: {e}"),
-                    None => "From the preview; RAW histogram loading…".to_owned(),
-                };
-                (s, why)
+                    }
+                }
+                Some(Err(e)) => {
+                    // No RAW histogram at all: the preview's, said plainly.
+                    let screen = self.pipeline.get((photo.id, Level::Screen));
+                    let s = screen.as_ref().and_then(|d| d.histogram.clone()).map(|hh| {
+                        #[allow(clippy::cast_precision_loss)]
+                        let f = |v: &Vec<u32>| v.iter().map(|&x| x as f32).collect::<Vec<f32>>();
+                        [f(&hh[0]), f(&hh[1]), f(&hh[2]), f(&hh[3])]
+                    });
+                    (
+                        "Embedded JPEG (RAW could not be read)".to_owned(),
+                        tokens::SUGGEST,
+                        s,
+                        e.clone(),
+                    )
+                }
+                None => (
+                    "RAW data: reading…".to_owned(),
+                    p.text2,
+                    None,
+                    String::new(),
+                ),
             }
         };
+        ui.label(
+            RichText::new(source)
+                .font(theme::semibold(tokens::SIZE_SMALL))
+                .color(source_colour),
+        );
+        let w = ui.available_width().max(16.0 * UNIT);
+        let h = (w * 0.375).clamp(8.0 * UNIT, 20.0 * UNIT);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, CornerRadius::same(tokens::RADIUS / 2), p.bg);
+        let label = note;
         if let Some(series) = series {
             let max = series[1..]
                 .iter()
@@ -1370,12 +1405,14 @@ impl Viewer {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "Loading…",
+                "Reading…",
                 egui::FontId::proportional(tokens::SIZE_SMALL),
                 p.text2,
             );
         }
-        ui.label(RichText::new(label).small().color(p.text2));
+        if !label.is_empty() {
+            ui.label(RichText::new(label).small().color(p.text2));
+        }
     }
 
     /// The Close-up panel: 100 % around the focus point, following the current photo.
