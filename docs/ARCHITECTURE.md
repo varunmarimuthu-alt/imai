@@ -45,6 +45,11 @@ RawFile::decode_preview ─▶ zune-jpeg (DCT-scaled) ─▶ fast_image_resize �
 Every read goes through `bytes::Bytes` (bounds-checked); every walk has a hard limit. Fuzz
 targets live in `crates/imai-raw/fuzz`.
 
+## Panels
+
+Histogram, Info and Close-up are drawn in one `egui::Panel::right` (`app.rs`, `SIDE_ORDER`),
+so the loupe gets the space left of it and nothing is drawn over the photo.
+
 ## imai-cull
 
 ```

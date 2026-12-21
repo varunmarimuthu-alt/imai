@@ -32,6 +32,9 @@ All notable changes. Versions follow `major.minor.patch`.
   changed since; a file of the same name that isn't Imai's gets the next free number
   (`DSC_0001-2.NEF`) instead of being touched. Every pick is saved, including pre-capture JPEGs
   hidden by the Standalone JPEGs setting. Leftover temporary files from a crash are cleaned up.
+- **Panels sit beside the photo, never over it:** Histogram, Info (camera, lens and exposure)
+  and Close-up are stacked in a panel on the right, in that order. Each folds to its header or
+  closes (the toolbar buttons bring it back), and the choice is kept. Panels no longer float.
 - **Faster on cards:** each card file is read once for its preview, details and histogram, and
   the Close-up waits a moment on a photo before decoding its full preview.
 

@@ -129,15 +129,14 @@ Branch `rs/part-4-cull`, PR into `next`, closes #7. Owner's choices for this par
 
 ## Risks and what was not tested
 
-- **Banners under floating panels.** Floating panels are windows and draw over the top of the
-  central area, where banners are. The "Choose output folder" and failure banners can be hidden
-  under a panel at its default place (seen in the screenshots). Failures also show in red on the
-  status bar, so none is silent, but banners should move above the panels. Follow-up for #15.
+- ~~**Banners under floating panels.**~~ Resolved by the follow-up below: panels no longer
+  float.
 - **A copy changed by someone else** (edited in place) is left and reported, and no longer
   counted as Imai's. If the user then re-picks the photo, Imai copies again under the next free
   number. That is by design, but the folder can collect numbered copies.
 - **Live mode on a slow drive:** copies queue on the writer thread while culling goes on. The
-  status bar shows each write as it lands; there is no queue-length indicator yet.
+  status bar shows each write as it lands, and says "copying…" while any are queued (not yet
+  how many).
 - **Undo is per run:** after reopening, earlier steps cannot be undone (the marks are kept).
 - **XMP:** tested on Lightroom-style and hand-written files. Not tested against darktable's own
   sidecar naming (`DSC_0001.NEF.xmp`). Imai writes `DSC_0001.xmp`, which darktable can import
@@ -149,3 +148,26 @@ Branch `rs/part-4-cull`, PR into `next`, closes #7. Owner's choices for this par
   Run in CI only; not on the owner's PC.
 - `Cull::apply` clones every photo on each mark (simple, about 1 ms at 5,000); to be replaced by
   borrowing if large folders show it.
+
+## Follow-up: owner's review (2026-12-21)
+
+The owner asked for the histogram and the camera and lens settings to move into a right-hand
+panel, since floating windows cover the photo, and for the app to look like the RAW culler it is.
+
+- **Panels:** Histogram, Info and Close-up are stacked, in that order, in a fixed panel at the
+  right edge. The photo is drawn in the space left of it.
+  - Floating panels, the dock button and the "Floating / Docked" setting are removed; Settings
+    keeps "Show all panels".
+  - Old settings files still load: the `docked` and `pos` fields are ignored.
+  - The Info rows are tighter, and the Close-up sizes itself to the room left (at least 20
+    units).
+  - At 1280 × 800 the panel scrolls to reach the Close-up; on 1080p screens all three fit.
+  - Tests: `panels_sit_beside_the_photo_in_order_and_their_state_persists` (order, inside the
+    panel, photo never under it, folding persists) and `settings_from_floating_panels_still_load`.
+- **RAW first:**
+  - The screenshot folder is now Z 8 NEFs (every third RAW + JPEG) and two pre-capture JPEGs,
+    not all JPEGs. `imai_raw::fixtures::nef_with` puts real-looking previews in the NEF.
+  - Synthetic NEFs carry no decodable raw data, so their histogram falls back to the camera
+    JPEG and says so. Real NEFs get the RAW histogram, as tested in Part 3 with the owner's
+    files.
+- **Status bar:** says "copying…" while writes are queued in live mode.

@@ -32,27 +32,23 @@ impl ThemeSetting {
     }
 }
 
-/// Where a floating panel is and how it looks.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// How a panel in the right-hand panel looks. (Settings from earlier versions also hold
+/// `docked` and `pos`, from when panels could float; they are ignored.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PanelState {
     /// Shown.
     pub open: bool,
     /// Folded to its header.
     pub collapsed: bool,
-    /// Docked to the right edge instead of floating.
-    pub docked: bool,
-    /// Top-left corner when floating, in points; `None` until moved.
-    pub pos: Option<[f32; 2]>,
 }
 
-/// Every panel's default: open, floating, at its default place.
+/// Every panel's default: open and unfolded.
 impl Default for PanelState {
     fn default() -> Self {
         Self {
             open: true,
             collapsed: false,
-            docked: false,
-            pos: None,
         }
     }
 }
@@ -77,8 +73,6 @@ pub struct Settings {
     pub auto_advance: bool,
     /// Panels by name ("info", "histogram", "close-up"), positions included.
     pub panels: BTreeMap<String, PanelState>,
-    /// The panels' defaults, restored by Settings → Reset panels.
-    pub panel_defaults_docked: bool,
     /// The last folder saved to, offered first next time.
     pub last_output: Option<String>,
     /// The last folder opened.
@@ -109,7 +103,6 @@ impl Default for Settings {
             recursive: false,
             auto_advance: true,
             panels: BTreeMap::new(),
-            panel_defaults_docked: false,
             last_output: None,
             last_input: None,
             save_mode: imai_cull::worker::SaveMode::Live,
@@ -156,10 +149,7 @@ impl Settings {
 
     /// A panel's state (default if never saved).
     pub fn panel(&self, name: &str) -> PanelState {
-        self.panels.get(name).copied().unwrap_or(PanelState {
-            docked: self.panel_defaults_docked,
-            ..PanelState::default()
-        })
+        self.panels.get(name).copied().unwrap_or_default()
     }
 
     /// The cache size in bytes, given the memory available now.
@@ -184,8 +174,8 @@ mod tests {
         s.panels.insert(
             "info".into(),
             PanelState {
-                pos: Some([12.0, 34.0]),
-                ..PanelState::default()
+                open: false,
+                collapsed: true,
             },
         );
         s.read_ahead = 5;

@@ -194,6 +194,8 @@ pub struct Viewer {
     order: Vec<usize>,
     /// What `order` was computed from: (marks generation, filter, photo count).
     order_key: Option<(u64, Filter, usize)>,
+    /// Where the photo was drawn in the last frame.
+    loupe_area: Option<Rect>,
     /// Toolbar counts and what they were computed from.
     counts: (Option<(u64, Filter, usize, bool)>, session::Counts),
     /// Loupe zoom.
@@ -335,6 +337,7 @@ impl Viewer {
             order: Vec::new(),
             order_key: None,
             counts: (None, session::Counts::default()),
+            loupe_area: None,
             zoom: Zoom::default(),
             peeking: false,
             show_focus: true,
@@ -425,6 +428,11 @@ impl Viewer {
     // The library is re-sorted when metadata completes; `order` must follow it.
     fn ready_order(&self) -> bool {
         self.order.last().is_none_or(|&i| i < self.lib.photos.len())
+    }
+
+    /// Where the photo was drawn in the last frame (tests).
+    pub fn loupe_rect(&self) -> Option<Rect> {
+        self.loupe_area
     }
 
     /// Counts for the toolbar, recomputed only when marks, the filter or the photos change.
@@ -820,6 +828,7 @@ impl Viewer {
     pub fn loupe(&mut self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
         let rect = ui.available_rect_before_wrap();
+        self.loupe_area = Some(rect);
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p.bg);
@@ -1372,7 +1381,10 @@ impl Viewer {
     /// The Close-up panel: 100 % around the focus point, following the current photo.
     pub fn closeup_panel(&mut self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
-        let side = 30.0 * UNIT;
+        // As large as the panel's width allows, but shrunk to the room left below the other
+        // panels (down to 20 units) so all three fit without scrolling on a laptop screen.
+        let room = ui.clip_rect().max.y - ui.cursor().min.y - 4.0 * UNIT;
+        let side = room.clamp(20.0 * UNIT, ui.available_width().min(36.0 * UNIT));
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::same(tokens::RADIUS / 2), p.bg);

@@ -3,7 +3,7 @@
 
 //! Renders the window headless with wgpu and saves PNGs of both themes: the empty window, the
 //! menus and windows, and the viewer on a generated folder (loupe, filmstrip, panels, zoom,
-//! shortcuts sheet, folder chooser, a 1,000-photo filmstrip, docked panels, save summary), and
+//! shortcuts sheet, folder chooser, a 1,000-photo filmstrip, a folded panel, save summary), and
 //! culling: the output dialog, stars and labels, filters, the list of writes, the Import window.
 //!
 //! Needs a GPU or a software renderer (Mesa lavapipe on Linux, WARP on Windows), so it is
@@ -79,10 +79,12 @@ fn save(h: &mut Harness<'_, ImaiApp>, file: &str) {
 
 /// A photo-like JPEG: a soft sky, a branch and a bird where the fixture's focus point is
 /// (75 %, 25 %), carrying the Nikon Z 8 EXIF of `fixtures::nikon_jpeg`.
-fn bird_jpeg(hue: f32, pre: bool) -> Vec<u8> {
-    let (w, h) = (1200u32, 800u32);
+/// A bird picture, plain JPEG data at a given size (a preview or thumbnail inside a NEF).
+fn bird_image(hue: f32, w: u32, h: u32) -> Vec<u8> {
     let mut img = image::RgbImage::new(w, h);
     let (bx, by) = (0.75 * w as f32, 0.25 * h as f32);
+    // Drawn for 1200 px wide; scaled for other sizes.
+    let k = w as f32 / 1200.0;
     for (x, y, p) in img.enumerate_pixels_mut() {
         let (fx, fy) = (x as f32 / w as f32, y as f32 / h as f32);
         let sky = [
@@ -92,19 +94,20 @@ fn bird_jpeg(hue: f32, pre: bool) -> Vec<u8> {
         ];
         let mut c = sky;
         // A branch.
-        let branch_y = 0.30 * h as f32 + (fx - 0.5) * 60.0;
-        if (y as f32 - branch_y).abs() < 9.0 && fx > 0.35 {
+        let branch_y = 0.30 * h as f32 + (fx - 0.5) * 60.0 * k;
+        if (y as f32 - branch_y).abs() < 9.0 * k && fx > 0.35 {
             c = [70, 52, 38];
         }
         // The bird: body and head.
-        let dx = (x as f32 - bx) / 70.0;
-        let dy = (y as f32 - by) / 42.0;
-        let hx = (x as f32 - bx - 55.0) / 26.0;
-        let hy = (y as f32 - by + 30.0) / 24.0;
+        let dx = (x as f32 - bx) / (70.0 * k);
+        let dy = (y as f32 - by) / (42.0 * k);
+        let hx = (x as f32 - bx - 55.0 * k) / (26.0 * k);
+        let hy = (y as f32 - by + 30.0 * k) / (24.0 * k);
         if dx * dx + dy * dy < 1.0 || hx * hx + hy * hy < 1.0 {
             c = [(60.0 + 120.0 * hue) as u8, 90, (150.0 - 80.0 * hue) as u8];
         }
-        if ((x as f32 - bx - 62.0).powi(2) + (y as f32 - by + 34.0).powi(2)) < 16.0 {
+        if ((x as f32 - bx - 62.0 * k).powi(2) + (y as f32 - by + 34.0 * k).powi(2)) < 16.0 * k * k
+        {
             c = [20, 20, 20];
         }
         *p = image::Rgb(c);
@@ -112,6 +115,12 @@ fn bird_jpeg(hue: f32, pre: bool) -> Vec<u8> {
     let mut body = Vec::new();
     let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(Cursor::new(&mut body), 88);
     img.write_with_encoder(enc).unwrap();
+    body
+}
+
+/// A Nikon JPEG of a bird (a pre-capture frame, or the JPEG a camera saves with a RAW).
+fn bird_jpeg(hue: f32, pre: bool) -> Vec<u8> {
+    let body = bird_image(hue, 1200, 800);
     // Splice the Nikon EXIF segment (right after SOI) in front of the new image.
     let donor = imai_raw::fixtures::nikon_jpeg(pre);
     let seg_len = usize::from(u16::from_be_bytes([donor[4], donor[5]])) + 2;
@@ -120,7 +129,7 @@ fn bird_jpeg(hue: f32, pre: bool) -> Vec<u8> {
     out
 }
 
-/// A folder of bird photos (standalone JPEGs, every fourth a pre-capture frame), with a few
+/// A folder of bird photos (Z 8 NEFs, some RAW + JPEG, two pre-capture JPEGs), with a few
 /// decided, plus a video so the skipped list is not empty.
 fn bird_folder(n: usize) -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
@@ -128,11 +137,24 @@ fn bird_folder(n: usize) -> (tempfile::TempDir, PathBuf) {
     std::fs::create_dir_all(&root).unwrap();
     for i in 0..n {
         let hue = (i % 9) as f32 / 8.0;
-        std::fs::write(
-            root.join(format!("DSC_{:04}.JPG", 8100 + i)),
-            bird_jpeg(hue, i % 4 == 0),
-        )
-        .unwrap();
+        let name = format!("DSC_{:04}", 8100 + i);
+        if i == 1 || i == 9 {
+            // Two pre-capture frames, saved by the camera as JPEGs.
+            std::fs::write(root.join(format!("{name}.JPG")), bird_jpeg(hue, true)).unwrap();
+            continue;
+        }
+        // Z 8 NEFs; every third shot RAW + JPEG.
+        let nef = imai_raw::fixtures::nef_with(
+            1,
+            0,
+            bird_image(hue, 1200, 800),
+            bird_image(hue, 320, 212),
+            bird_image(hue, 160, 106),
+        );
+        std::fs::write(root.join(format!("{name}.NEF")), nef).unwrap();
+        if i % 3 == 0 {
+            std::fs::write(root.join(format!("{name}.JPG")), bird_jpeg(hue, false)).unwrap();
+        }
     }
     (tmp, root)
 }
@@ -250,6 +272,11 @@ fn screenshots_of_both_themes() {
         }
         h.state_mut().wait_writes(Duration::from_secs(30));
         wait(&mut h);
+        // The RAW histogram starts after a photo has been shown for 300 ms.
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(25));
+            h.step();
+        }
         save(&mut h, &format!("{name}-viewer.png"));
 
         // Filtered to picks, and the list of writes.
@@ -283,14 +310,18 @@ fn screenshots_of_both_themes() {
         h.key_press(egui::Key::F1);
         h.step();
 
-        // Panels docked to the right edge.
-        for panel in ["info", "histogram", "close-up"] {
-            let mut s = h.state().settings.panel(panel);
-            s.docked = true;
-            h.state_mut().settings.panels.insert(panel.to_owned(), s);
+        // The Close-up folded to its header, leaving the histogram and Info.
+        {
+            let mut s = h.state().settings.panel("close-up");
+            s.collapsed = true;
+            h.state_mut()
+                .settings
+                .panels
+                .insert("close-up".to_owned(), s);
         }
         wait(&mut h);
-        save(&mut h, &format!("{name}-docked.png"));
+        save(&mut h, &format!("{name}-panel-folded.png"));
+        h.state_mut().settings.panels.remove("close-up");
 
         // Save keepers: the summary.
         h.state_mut().save_now();

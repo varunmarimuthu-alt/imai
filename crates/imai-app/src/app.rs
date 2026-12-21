@@ -29,6 +29,13 @@ use crate::settings::{PanelState, Settings, ThemeSetting};
 use crate::storage::Store;
 use crate::theme::{self, UNIT, tokens};
 use crate::viewer::{Opening, PANELS, Viewer};
+
+/// The right-hand panel's order, top to bottom: the histogram first, then the camera and lens
+/// settings, then the close-up.
+const SIDE_ORDER: [&str; 3] = ["histogram", "info", "close-up"];
+
+/// The right-hand panel's width: room for the 256-wide histogram and the Info rows.
+const SIDE_WIDTH: f32 = 38.0 * UNIT;
 use imai_cull::book::Edit;
 
 /// Options decided before the window opens.
@@ -162,6 +169,8 @@ pub struct ImaiApp {
     opening: Option<Opening>,
     picker: Option<Picker>,
     summary: Option<Summary>,
+    /// The right-hand panel's place in the last frame.
+    side_rect: Option<egui::Rect>,
     /// The output dialog was offered for this folder (it is not offered again on every mark).
     output_offered: bool,
     /// The Import window.
@@ -170,8 +179,6 @@ pub struct ImaiApp {
     show_status_log: bool,
     banner_dismissed: bool,
     last_session_save: Instant,
-    /// "Reset panel positions" was pressed: put floating panels at their defaults next frame.
-    panels_reset: bool,
 }
 
 impl ImaiApp {
@@ -212,12 +219,12 @@ impl ImaiApp {
             opening: None,
             picker: None,
             summary: None,
+            side_rect: None,
             output_offered: false,
             import: None,
             show_status_log: false,
             banner_dismissed: false,
             last_session_save: Instant::now(),
-            panels_reset: false,
         };
         if let Some(dir) = options.open {
             app.open_path(dir);
@@ -1129,6 +1136,8 @@ impl ImaiApp {
                 parts.push(format!("saving {} of {t} photos", d.min(t)));
             } else if let Some(out) = v.cull.output() {
                 let mode = match v.cull.mode {
+                    // Writes still queued on the writer thread (a slow drive) show here.
+                    SaveMode::Live if v.cull.pending() > 0 => "copying…",
                     SaveMode::Live => "copying as you cull",
                     SaveMode::Batch => "copies on Save",
                 };
@@ -1432,7 +1441,8 @@ impl ImaiApp {
             "info" => {
                 egui::Grid::new("info-grid")
                     .num_columns(2)
-                    .spacing(Vec2::new(2.0 * UNIT, UNIT / 2.0))
+                    .spacing(Vec2::new(2.0 * UNIT, UNIT / 4.0))
+                    .min_row_height(2.0 * UNIT)
                     .show(ui, |ui| {
                         for (k, val) in v.info_rows() {
                             ui.label(RichText::new(k).small().color(p.text2));
@@ -1446,99 +1456,52 @@ impl ImaiApp {
         }
     }
 
-    /// The Info, Histogram and Close-up panels: floating windows (movable, collapsible,
-    /// positions saved) or docked to the right edge.
+    /// The Histogram, Info and Close-up panels, stacked in a panel at the right edge, beside
+    /// the photo rather than over it. Each can be collapsed to its header or closed (the
+    /// toolbar buttons bring it back); the choices are saved.
     fn panels(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         if self.viewer.is_none() {
             return;
         }
         let p = theme::current(ctx);
-        let docked: Vec<(&str, &str)> = PANELS
+        let open: Vec<(&str, &str)> = SIDE_ORDER
             .iter()
-            .copied()
-            .filter(|(n, _)| {
-                let s = self.settings.panel(n);
-                s.open && s.docked
-            })
+            .filter_map(|n| PANELS.iter().copied().find(|(name, _)| name == n))
+            .filter(|(n, _)| self.settings.panel(n).open)
             .collect();
-        if !docked.is_empty() {
-            egui::Panel::right("dock")
-                .frame(
-                    Frame::new()
-                        .fill(p.surface)
-                        .inner_margin(Margin::same(grid(1))),
-                )
-                .exact_size(36.0 * UNIT)
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        for (name, title) in docked {
-                            let mut state = self.settings.panel(name);
-                            let icon = self.icons.panel(name);
-                            let action = panel_header(ui, &p, title, &icon, &state);
-                            apply(&mut state, action);
-                            if !state.collapsed && state.open && state.docked {
-                                self.panel_body(ui, name);
-                            }
-                            ui.separator();
-                            self.settings.panels.insert(name.to_owned(), state);
-                        }
-                    });
-                });
+        if open.is_empty() {
+            self.side_rect = None;
+            return;
         }
-        let reset = std::mem::take(&mut self.panels_reset);
-        for (name, title) in PANELS.iter().copied() {
-            let mut state = self.settings.panel(name);
-            if !state.open || state.docked {
-                continue;
-            }
-            let screen = ctx.content_rect();
-            // Spread out so none covers another or the middle of the photo, where the subject
-            // usually is: Histogram top left, Close-up bottom left, Info bottom right.
-            let default = match name {
-                "info" => egui::pos2(
-                    screen.max.x - 45.0 * UNIT,
-                    (screen.max.y - 56.0 * UNIT).max(11.0 * UNIT),
-                ),
-                "histogram" => egui::pos2(2.0 * UNIT, 11.0 * UNIT),
-                _ => egui::pos2(2.0 * UNIT, (screen.max.y - 61.0 * UNIT).max(40.0 * UNIT)),
-            };
-            let pos = state.pos.map_or(default, |[x, y]| egui::pos2(x, y));
-            let icon = self.icons.panel(name);
-            let mut action = PanelAction::None;
-            let mut window = egui::Window::new(title)
-                .id(egui::Id::unique(("panel", name)))
-                .title_bar(false)
-                .default_pos(pos);
-            if reset {
-                window = window.current_pos(pos);
-            }
-            let shown = window
-                .movable(true)
-                .resizable(false)
-                .constrain(true)
-                .show(ctx, |ui| {
-                    action = panel_header(ui, &p, title, &icon, &state);
-                    if !state.collapsed {
-                        self.panel_body(ui, name);
+        let shown = egui::Panel::right("side")
+            .frame(
+                Frame::new()
+                    .fill(p.surface)
+                    .inner_margin(Margin::same(grid(1))),
+            )
+            .exact_size(SIDE_WIDTH)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for (name, title) in open {
+                        let mut state = self.settings.panel(name);
+                        let icon = self.icons.panel(name);
+                        let action = panel_header(ui, &p, title, &icon, state);
+                        apply(&mut state, action);
+                        if !state.collapsed && state.open {
+                            self.panel_body(ui, name);
+                        }
+                        ui.add_space(UNIT);
+                        ui.separator();
+                        self.settings.panels.insert(name.to_owned(), state);
                     }
                 });
-            if let Some(r) = shown {
-                let min = r.response.rect.min;
-                let moved = state
-                    .pos
-                    .is_none_or(|[x, y]| (x - min.x).abs() > 0.5 || (y - min.y).abs() > 0.5);
-                if moved && (state.pos.is_some() || r.response.rect.min != pos) {
-                    state.pos = Some([min.x.round(), min.y.round()]);
-                }
-            }
-            apply(&mut state, action);
-            self.settings.panels.insert(name.to_owned(), state);
-        }
+            });
+        self.side_rect = Some(shown.response.rect);
     }
 
-    /// Where a floating panel is on screen now (tests).
-    pub fn panel_rect(&self, ctx: &egui::Context, name: &str) -> Option<egui::Rect> {
-        ctx.memory(|m| m.area_rect(egui::Id::unique(("panel", name))))
+    /// Where the right-hand panel is on screen, if shown (tests).
+    pub fn side_panel_rect(&self) -> Option<egui::Rect> {
+        self.side_rect
     }
 
     /// The shortcuts sheet: every key in one overlay (? or F1).
@@ -1741,12 +1704,14 @@ impl ImaiApp {
                 );
             }
             section(ui, &p, "Panels");
-            ui.horizontal(|ui| {
-                ui.label("New panels");
-                ui.selectable_value(&mut s.panel_defaults_docked, false, "Floating");
-                ui.selectable_value(&mut s.panel_defaults_docked, true, "Docked right");
-            });
-            if ui.button("Reset panel positions").clicked() {
+            ui.label(
+                RichText::new(
+                    "Histogram, Info and Close-up sit in the right-hand panel, beside the photo.",
+                )
+                .small()
+                .color(p.text2),
+            );
+            if ui.button("Show all panels").clicked() {
                 reset_panels = true;
             }
             ui.add_space(UNIT);
@@ -1758,9 +1723,6 @@ impl ImaiApp {
         });
         if reset_panels {
             s.panels.clear();
-            // egui remembers where each window was and would keep it there (and the next
-            // frame would save that place again): move them back explicitly.
-            self.panels_reset = true;
         }
         if s.theme != self.settings.theme {
             self.set_theme(ctx, s.theme);
@@ -2337,7 +2299,6 @@ enum PanelAction {
     None,
     Close,
     ToggleCollapse,
-    ToggleDock,
 }
 
 fn apply(state: &mut PanelState, action: PanelAction) {
@@ -2345,17 +2306,16 @@ fn apply(state: &mut PanelState, action: PanelAction) {
         PanelAction::None => {}
         PanelAction::Close => state.open = false,
         PanelAction::ToggleCollapse => state.collapsed = !state.collapsed,
-        PanelAction::ToggleDock => state.docked = !state.docked,
     }
 }
 
-/// A panel header: icon, title, and collapse, dock and close buttons (painted, so no glyphs).
+/// A panel header: icon, title, and collapse and close buttons (painted, so no glyphs).
 fn panel_header(
     ui: &mut Ui,
     p: &theme::Palette,
     title: &str,
     icon: &ImageSource<'static>,
-    state: &PanelState,
+    state: PanelState,
 ) -> PanelAction {
     let mut action = PanelAction::None;
     ui.horizontal(|ui| {
@@ -2364,7 +2324,6 @@ fn panel_header(
                 .fit_to_exact_size(Vec2::splat(2.0 * UNIT))
                 .tint(p.text2),
         );
-        // Not selectable: dragging the title moves the window.
         ui.add(
             egui::Label::new(RichText::new(title).font(theme::semibold(tokens::SIZE_BODY)))
                 .selectable(false),
@@ -2372,25 +2331,6 @@ fn panel_header(
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if close_button(ui, p).on_hover_text("Close").clicked() {
                 action = PanelAction::Close;
-            }
-            let dock_tip = if state.docked {
-                "Float"
-            } else {
-                "Dock to the right edge"
-            };
-            if glyph_button(
-                ui,
-                p,
-                if state.docked {
-                    Glyph::Float
-                } else {
-                    Glyph::Dock
-                },
-                dock_tip,
-            )
-            .clicked()
-            {
-                action = PanelAction::ToggleDock;
             }
             let fold_tip = if state.collapsed {
                 "Expand"
@@ -2417,8 +2357,6 @@ fn panel_header(
 enum Glyph {
     Collapse,
     Expand,
-    Dock,
-    Float,
 }
 
 /// A 24-pt button with a painted glyph, labelled for screen readers.
@@ -2440,24 +2378,6 @@ fn glyph_button(ui: &mut Ui, p: &theme::Palette, g: Glyph, label: &str) -> egui:
         Glyph::Expand => {
             painter.line_segment([r.left_center(), r.right_center()], stroke);
             painter.line_segment([r.center_top(), r.center_bottom()], stroke);
-        }
-        Glyph::Dock => {
-            painter.rect_stroke(r, CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
-            painter.line_segment(
-                [
-                    r.right_top() - Vec2::new(3.0, 0.0),
-                    r.right_bottom() - Vec2::new(3.0, 0.0),
-                ],
-                stroke,
-            );
-        }
-        Glyph::Float => {
-            painter.rect_stroke(
-                r.shrink(1.0),
-                CornerRadius::same(1),
-                stroke,
-                egui::StrokeKind::Inside,
-            );
         }
     }
     response

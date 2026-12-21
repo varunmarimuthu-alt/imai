@@ -215,7 +215,7 @@ fn panels_show_info_and_toggle_from_the_keyboard() {
 }
 
 #[test]
-fn panel_positions_and_settings_persist_across_runs() {
+fn panels_sit_beside_the_photo_in_order_and_their_state_persists() {
     let _serial = serial();
     let f = make_folder(10);
     let settings = tempfile::tempdir().unwrap();
@@ -224,45 +224,54 @@ fn panel_positions_and_settings_persist_across_runs() {
         wait_ready(&mut h);
         h.key_press(egui::Key::Escape); // the skipped-files pop-up
         h.step();
-        // Move the Info panel by dragging its title.
-        let by = egui_kittest::kittest::by().label("Info").role(Role::Label);
-        let title = h.get(by).rect();
-        let from = title.center();
-        let to = egui::pos2(from.x - 300.0, from.y - 120.0);
-        let e = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        h.input_mut().events.push(egui::Event::PointerMoved(from));
-        h.input_mut().events.push(e(true, from));
         h.step();
-        for k in 1..=10u8 {
-            let t = f32::from(k) / 10.0;
-            h.input_mut()
-                .events
-                .push(egui::Event::PointerMoved(from + (to - from) * t));
-            h.step();
-        }
-        h.input_mut().events.push(e(false, to));
-        h.step();
-        h.step();
-        let moved = h.state().settings.panel("info").pos.unwrap();
+        // The right-hand panel holds Histogram, then Info, then Close-up, top to bottom.
+        let side = h.state().side_panel_rect().unwrap();
+        let ctx = h.ctx.clone();
+        let screen = ctx.content_rect();
         assert!(
-            moved[0] < (title.min.x - 200.0) as f32,
-            "{moved:?} {title:?}"
+            (side.max.x - screen.max.x).abs() < 1.0,
+            "{side:?} {screen:?}"
         );
+        let y = |t: &str| {
+            h.get(egui_kittest::kittest::by().label(t).role(Role::Label))
+                .rect()
+                .min
+                .y
+        };
+        let (hist, info, close) = (y("Histogram"), y("Info"), y("Close-up"));
+        assert!(hist < info && info < close, "{hist} {info} {close}");
+        for t in ["Histogram", "Info", "Close-up"] {
+            let r = h
+                .get(egui_kittest::kittest::by().label(t).role(Role::Label))
+                .rect();
+            assert!(side.contains(r.center()), "{t} {r:?} outside {side:?}");
+        }
+        // The photo is drawn left of the panel, never under it.
+        let loupe = h.state().viewer.as_ref().unwrap().loupe_rect().unwrap();
+        assert!(loupe.max.x <= side.min.x + 0.5, "{loupe:?} {side:?}");
+        // Collapse Info; it stays folded in the next run.
+        h.get_all_by_label("Collapse").next().unwrap().click();
+        h.step();
+        h.step();
         h.state_mut().settings.read_ahead = 5;
         h.state_mut().finish();
     }
     let mut h = harness(egui::Theme::Dark, Some(&f.root), Some(settings.path()));
     wait_ready(&mut h);
-    let saved = h.state().settings.panel("info").pos.unwrap();
     assert_eq!(h.state().settings.read_ahead, 5);
-    let ctx = h.ctx.clone();
-    let rect = h.state().panel_rect(&ctx, "info").unwrap();
-    assert!((rect.min.x - saved[0]).abs() < 1.0 && (rect.min.y - saved[1]).abs() < 1.0);
+    assert!(h.state().settings.panel("histogram").collapsed);
+    assert!(!h.state().settings.panel("info").collapsed);
+}
+
+#[test]
+fn settings_from_floating_panels_still_load() {
+    // Earlier versions saved `docked` and `pos` for each panel; they are ignored.
+    let s = imai_app::settings::Settings::from_json(
+        br#"{"panels":{"info":{"open":false,"collapsed":true,"docked":false,"pos":[10.0,20.0]}}}"#,
+    );
+    let info = s.panel("info");
+    assert!(!info.open && info.collapsed);
 }
 
 #[test]
@@ -415,66 +424,6 @@ fn a_thousand_photos_scroll_through_the_virtualised_filmstrip() {
         large < small * 3 / 2 + Duration::from_millis(3),
         "frame time grows with the folder: {small:?} vs {large:?}"
     );
-}
-
-/// Drags the Info panel by its title by `by`.
-fn drag_info_panel(h: &mut egui_kittest::Harness<'_, imai_app::ImaiApp>, by: egui::Vec2) {
-    let title = h
-        .get(egui_kittest::kittest::by().label("Info").role(Role::Label))
-        .rect();
-    let from = title.center();
-    let to = from + by;
-    let e = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    h.input_mut().events.push(egui::Event::PointerMoved(from));
-    h.input_mut().events.push(e(true, from));
-    h.step();
-    for k in 1..=10u8 {
-        let t = f32::from(k) / 10.0;
-        h.input_mut()
-            .events
-            .push(egui::Event::PointerMoved(from + (to - from) * t));
-        h.step();
-    }
-    h.input_mut().events.push(e(false, to));
-    h.step();
-    h.step();
-}
-
-#[test]
-fn reset_panel_positions_moves_a_moved_panel_back() {
-    // Regression: Settings → Reset panel positions cleared the saved place, but egui kept the
-    // window where it was and the next frame saved that place again.
-    let _serial = serial();
-    let f = make_folder(10);
-    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
-    wait_ready(&mut h);
-    h.key_press(egui::Key::Escape); // the skipped-files pop-up
-    h.step();
-    let ctx = h.ctx.clone();
-    let before = h.state().panel_rect(&ctx, "info").unwrap();
-    drag_info_panel(&mut h, egui::vec2(-300.0, -120.0));
-    let moved = h.state().panel_rect(&ctx, "info").unwrap();
-    assert!(moved.min.x < before.min.x - 200.0, "{moved:?} {before:?}");
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
-    h.step();
-    h.get_by_label("Reset panel positions").click();
-    h.step();
-    h.step();
-    h.step();
-    let after = h.state().panel_rect(&ctx, "info").unwrap();
-    // Info's default place: 45 grid units from the right edge, 56 from the bottom.
-    let screen = ctx.content_rect();
-    let default = egui::pos2(screen.max.x - 45.0 * 8.0, screen.max.y - 56.0 * 8.0);
-    assert!(
-        (after.min - default).length() < 1.0,
-        "{after:?} vs default {default:?}"
-    );
-    assert_eq!(h.state().settings.panel("info").pos, None);
 }
 
 #[test]
