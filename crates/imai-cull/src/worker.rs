@@ -36,6 +36,9 @@ pub enum Command {
     SaveAll(Vec<Source>),
     /// Change the mode and settings.
     Settings(SaveMode, SessionSettings),
+    /// Write these new files at the top of the output folder (the scorecard's CSV and JSON),
+    /// each under the first free name: an existing file is never replaced.
+    Export(Vec<(String, Vec<u8>)>),
 }
 
 /// Why the writer could not start: one text for the user (which may name the folders), one for
@@ -258,6 +261,22 @@ fn run(
                     changed = false;
                 }
                 let _ = tx.send(Report::SaveDone { stopped });
+            }
+            Command::Export(files) => {
+                for (name, bytes) in files {
+                    let result = w
+                        .next_free(Path::new(&name))
+                        .and_then(|dest| w.write_bytes(&dest, &bytes).map(|_| dest));
+                    send(match result {
+                        Ok(dest) => Event::Exported {
+                            dest: dest.to_string_lossy().into_owned(),
+                        },
+                        Err(e) => Event::Failed {
+                            what: name.clone(),
+                            error: e.to_string(),
+                        },
+                    });
+                }
             }
             Command::Settings(m, s) => {
                 mode = m;

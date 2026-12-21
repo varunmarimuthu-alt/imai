@@ -19,7 +19,7 @@ Imai 2 is a Cargo workspace. Arrows point from a crate to what it uses.
 | Crate | Kind | Responsibility | Unsafe |
 | --- | --- | --- | --- |
 | `imai-raw` | lib | Read-only RAW engine: format detection, embedded previews, EXIF and maker notes (focus, burst, pre-release), preview decode and resize; optional rawler full decode (true histogram, developed previews, other formats) | only in `mmap`, documented |
-| `imai-cull` | lib | Marks and undo (`book`), the output folder's ledger and reconciler (`ledger`), its writer thread (`worker`), XMP merge (`xmp`), card import (`import`), and `GuardedWriter`, the only code that writes files | forbidden |
+| `imai-cull` | lib | Marks and undo (`book`), the session scorecard (`scorecard`, pure arithmetic), the output folder's ledger and reconciler (`ledger`), its writer thread (`worker`), XMP merge (`xmp`), card import (`import`), and `GuardedWriter`, the only code that writes files | forbidden |
 | `imai-vision` | lib | Sharpness around the focus point, peaking, RAW histogram and clipping, bursts | forbidden |
 | `imai-id` | lib | Offline species identification; suggestions only; model download opt-in | forbidden |
 | `imai-app` | lib + bin `imai` | The window: eframe/egui, design system (`theme.rs`), logging, OS settings | forbidden |

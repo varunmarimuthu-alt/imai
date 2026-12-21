@@ -711,3 +711,149 @@ fn the_filmstrip_and_the_right_panel_resize_by_their_edges_and_remember_it() {
     );
     assert!((sw - side.width()).abs() < 2.0 && (fh - strip.height()).abs() < 2.0);
 }
+
+#[test]
+fn keep_best_picks_the_sharpest_rejects_the_rest_and_undoes_in_one_step() {
+    let _serial = serial();
+    let f = make_folder(8);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    pump(&mut h, |h| {
+        let v = h.state().viewer.as_ref().unwrap();
+        v.burst_of(0).is_some_and(|b| b.3)
+    });
+    let best = h.state().viewer.as_ref().unwrap().burst_of(0).unwrap().2;
+    // The user already picked another frame: it must stay picked.
+    let other = usize::from(best == 0);
+    h.state_mut().viewer.as_mut().unwrap().go(other);
+    h.key_press(egui::Key::P);
+    h.step();
+    h.step();
+    h.key_press(egui::Key::Escape); // the first decision asks where keepers go
+    h.step();
+    h.state_mut().viewer.as_mut().unwrap().go(other);
+    h.step();
+    h.key_press(egui::Key::B);
+    h.step();
+    let decisions = |h: &egui_kittest::Harness<'_, imai_app::ImaiApp>| -> Vec<Option<Decision>> {
+        let v = h.state().viewer.as_ref().unwrap();
+        v.lib
+            .photos
+            .iter()
+            .map(|p| v.cull.marks(p).decision)
+            .collect()
+    };
+    let d = decisions(&h);
+    for (i, d) in d.iter().enumerate() {
+        let want = if i == best || i == other {
+            Some(Decision::Pick)
+        } else {
+            Some(Decision::Reject)
+        };
+        assert_eq!(*d, want, "photo {i}");
+    }
+    let note = h.state().viewer.as_ref().unwrap().note.clone().unwrap();
+    assert!(
+        note.contains("the sharpest") && note.contains("1 you picked stay picked"),
+        "{note}"
+    );
+    // One Ctrl+Z undoes the whole burst.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.step();
+    let d = decisions(&h);
+    for (i, d) in d.iter().enumerate() {
+        let want = (i == other).then_some(Decision::Pick);
+        assert_eq!(*d, want, "photo {i} after undo");
+    }
+}
+
+#[test]
+fn compare_shows_the_burst_side_by_side_and_a_click_chooses_the_frame() {
+    let _serial = serial();
+    let f = make_folder(6);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.key_press(egui::Key::V);
+    pump(&mut h, |h| {
+        h.state().viewer.as_ref().unwrap().compare_rects().len() == 4
+    });
+    let tiles = h.state().viewer.as_ref().unwrap().compare_rects().to_vec();
+    assert_eq!(
+        tiles.iter().map(|t| t.0).collect::<Vec<_>>(),
+        vec![0, 1, 2, 3]
+    );
+    // Inside the photo area and not overlapping.
+    let loupe = h.state().viewer.as_ref().unwrap().loupe_rect().unwrap();
+    for (a, (_, r)) in tiles.iter().enumerate() {
+        assert!(loupe.contains_rect(*r));
+        for (_, q) in &tiles[a + 1..] {
+            assert!(!r.intersects(*q), "{r:?} overlaps {q:?}");
+        }
+    }
+    h.get_by_label("Compare DSC_0002.NEF");
+    // Click the third frame: it becomes the current photo, and P picks it.
+    let third = tiles[2].1.center();
+    h.event(egui::Event::PointerMoved(third));
+    h.event(egui::Event::PointerButton {
+        pos: third,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.event(egui::Event::PointerButton {
+        pos: third,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    h.step();
+    assert_eq!(h.state().viewer.as_ref().unwrap().cur, 2);
+    // Moving past the first four shows the next page of the burst.
+    h.key_press(egui::Key::End);
+    h.step();
+    h.step();
+    let tiles = h.state().viewer.as_ref().unwrap().compare_rects().to_vec();
+    assert_eq!(
+        tiles.iter().map(|t| t.0).collect::<Vec<_>>(),
+        vec![2, 3, 4, 5]
+    );
+    // Esc (at fit) leaves the compare view.
+    h.key_press(egui::Key::Escape);
+    h.step();
+    assert!(!h.state().viewer.as_ref().unwrap().compare);
+}
+
+#[test]
+fn the_scorecard_counts_the_session_and_follows_new_marks() {
+    let _serial = serial();
+    let f = make_folder(6);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.key_press(egui::Key::P);
+    h.step();
+    h.step();
+    h.key_press(egui::Key::Escape); // where keepers go: later
+    h.step();
+    h.key_press(egui::Key::X);
+    h.step();
+    h.state_mut().open_scorecard();
+    h.step();
+    h.step();
+    assert!(h.query_all_by_label("Session scorecard").next().is_some());
+    h.get_by_label_contains("6 photos  ·  1 burst  ·  1 kept  ·  1 rejected  ·  4 unmarked");
+    h.get_by_label_contains("None yet: findings need at least 40");
+    // Shutter speed is shown first; the generated photos are all 1/2000 s.
+    h.get_by_label_contains("1 of 2 kept (50 %)");
+    // A new mark while it is open is counted at once.
+    h.key_press(egui::Key::X);
+    h.step();
+    h.step();
+    h.get_by_label_contains("1 kept  ·  2 rejected  ·  3 unmarked");
+    // No output folder yet: saving it waits for one.
+    let b = h.get_by_label("Save as CSV and JSON");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&b).is_disabled());
+}
