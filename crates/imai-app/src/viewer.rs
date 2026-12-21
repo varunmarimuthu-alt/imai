@@ -16,11 +16,12 @@ use egui::epaint::{CornerRadius, Stroke};
 use egui::{Color32, Pos2, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui, Vec2};
 use imai_raw::ReadMode;
 
-use crate::decoder::{CARD_REMOVED, RawDecoder};
+use crate::decoder::{CARD_REMOVED, CardBytes, RawDecoder};
 use crate::library::{self, Kind, Library, PhotoMeta, StandaloneJpegs};
 use crate::pipeline::{self, Decode, Key, Level, Pipeline};
-use crate::session::{Decision, Session};
+use crate::session::{self, Cull, Decision, Filter, Pointer};
 use crate::theme::{self, UNIT, tokens};
+use imai_cull::book::Edit;
 
 /// A folder being opened: listing and card detection on a worker.
 pub struct Opening {
@@ -35,12 +36,12 @@ pub struct Opened {
     pub lib: Library,
     /// On removable media.
     pub removable: bool,
-    /// The folder's session record (decisions from an earlier run), read on the worker too.
-    pub session: Session,
+    /// The folder's record (marks and output folder from an earlier run), read on the worker.
+    pub pointer: Pointer,
 }
 
 impl Opening {
-    /// Lists `root` on a worker thread, which also takes its session record from `saved`
+    /// Lists `root` on a worker thread, which also takes its record from `saved`
     /// (a [`crate::storage::Store::read_later`] answer) and parses it.
     pub fn start(
         root: PathBuf,
@@ -60,7 +61,7 @@ impl Opening {
                         Opened {
                             lib: library::build(&r, entries, standalone),
                             removable,
-                            session: Session::new(&r, saved.as_deref()),
+                            pointer: Pointer::parse(&r, saved.as_deref()),
                         }
                     })
                     .map_err(|e| {
@@ -160,6 +161,9 @@ enum MetaMsg {
     Done,
 }
 
+/// How long a photo is shown before the Close-up decodes its full preview.
+pub const CLOSEUP_DWELL: Duration = Duration::from_millis(250);
+
 /// RAW histograms kept in memory before the oldest are forgotten.
 const RAW_HISTOGRAMS_KEPT: usize = 256;
 
@@ -182,8 +186,18 @@ pub struct Viewer {
     pub removable: bool,
     /// Copied into memory (card) or mapped (fixed disk).
     pub mode: ReadMode,
-    /// Decisions.
-    pub session: Session,
+    /// Marks, undo, and the output folder's writer.
+    pub cull: Cull,
+    /// Which photos the filmstrip shows.
+    pub filter: Filter,
+    /// Indices into `lib.photos` that the filter shows, ascending.
+    order: Vec<usize>,
+    /// What `order` was computed from: (marks generation, filter, photo count).
+    order_key: Option<(u64, Filter, usize)>,
+    /// Where the photo was drawn in the last frame.
+    loupe_area: Option<Rect>,
+    /// Toolbar counts and what they were computed from.
+    counts: (Option<(u64, Filter, usize, bool)>, session::Counts),
     /// Loupe zoom.
     pub zoom: Zoom,
     /// Space held: 100 % at the focus point.
@@ -198,6 +212,19 @@ pub struct Viewer {
     pub card_gone: bool,
     /// Read-ahead depth.
     pub read_ahead: usize,
+    /// Card files read once and shared by metadata, previews and the histogram.
+    pub card_bytes: Arc<CardBytes>,
+    /// Sharpness scores by photo id (`None`: could not be measured).
+    pub sharp: HashMap<usize, Option<u8>>,
+    /// Each shown photo's burst number (by index in `lib.photos`), once metadata is read.
+    bursts: Vec<Option<usize>>,
+    /// Each burst's sharpest frame (index in `lib.photos`) and whether every frame is scored.
+    burst_best: HashMap<usize, (usize, bool)>,
+    /// What `bursts` was computed from: (photo count, all metadata read).
+    bursts_key: Option<(usize, bool)>,
+    /// What the scorer was last asked for: (current photo, photo count, metadata read, scored).
+    score_plan: Option<(usize, usize, bool, usize)>,
+    scorer: crate::sharpness::Scorer,
     paths: Arc<RwLock<Vec<PathBuf>>>,
     pipeline: Pipeline,
     textures: Textures,
@@ -208,7 +235,9 @@ pub struct Viewer {
     cur_since: Instant,
     watch_rx: Option<Receiver<bool>>,
     strip_offset: f32,
-    visible: std::ops::Range<usize>,
+    /// The filmstrip and the shown photo's cell in the last frame (tests).
+    strip_area: Option<(Rect, Option<Rect>)>,
+    visible: Vec<usize>,
     /// Image rect on screen last frame, for zoom-at-cursor.
     image_rect: Option<Rect>,
     /// When Ctrl + wheel last stepped the zoom.
@@ -219,26 +248,43 @@ pub struct Viewer {
 impl Viewer {
     /// A viewer for a listed folder. Starts reading metadata and, for a card, watching for its
     /// removal.
+    #[allow(clippy::too_many_lines)] // the workers it starts, one after another
     pub fn new(
         ctx: &egui::Context,
         opened: Opened,
         cache_bytes: usize,
         read_ahead: usize,
         standalone: StandaloneJpegs,
+        cull: (session::SaveMode, bool),
     ) -> Self {
         let Opened {
             lib,
             removable,
-            session,
+            pointer,
         } = opened;
+        let cull = Cull::new(pointer, cull.0, cull.1);
         let mode = if removable {
             ReadMode::Copied
         } else {
             ReadMode::Mapped
         };
         let paths = Arc::new(RwLock::new(lib.paths_by_id()));
-        let decoder: Arc<dyn Decode> =
-            Arc::new(RawDecoder::new(Arc::clone(&paths), lib.root.clone(), mode));
+        // A quarter of the image cache, at least enough for a few large RAWs.
+        let card_bytes = Arc::new(CardBytes::new((cache_bytes / 4).max(512 << 20)));
+        let scorer = {
+            let c = ctx.clone();
+            crate::sharpness::Scorer::start(
+                Arc::clone(&card_bytes),
+                mode,
+                Arc::new(move || c.request_repaint()),
+            )
+        };
+        let decoder: Arc<dyn Decode> = Arc::new(RawDecoder::new(
+            Arc::clone(&paths),
+            lib.root.clone(),
+            mode,
+            Arc::clone(&card_bytes),
+        ));
         let repaint_ctx = ctx.clone();
         let on_ready: Arc<dyn Fn() + Send + Sync> = Arc::new(move || repaint_ctx.request_repaint());
         let threads = std::thread::available_parallelism()
@@ -261,12 +307,13 @@ impl Viewer {
         let workers = threads.min(4);
         let left = Arc::new(AtomicUsize::new(workers));
         for n in 0..workers {
-            let (work, next, tx, left, ctx) = (
+            let (work, next, tx, left, ctx, bytes) = (
                 Arc::clone(&work),
                 Arc::clone(&next),
                 tx.clone(),
                 Arc::clone(&left),
                 ctx.clone(),
+                Arc::clone(&card_bytes),
             );
             std::thread::Builder::new()
                 .name(format!("imai-meta-{n}"))
@@ -274,7 +321,7 @@ impl Viewer {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some((id, path)) = work.get(i) else { break };
-                        let meta = library::read_metadata(path, mode);
+                        let meta = library::metadata_of(bytes.open(path, mode));
                         if tx.send(MetaMsg::One(*id, meta)).is_err() {
                             return;
                         }
@@ -306,7 +353,12 @@ impl Viewer {
             cur: 0,
             removable,
             mode,
-            session,
+            cull,
+            filter: Filter::All,
+            order: Vec::new(),
+            order_key: None,
+            counts: (None, session::Counts::default()),
+            loupe_area: None,
             zoom: Zoom::default(),
             peeking: false,
             show_focus: true,
@@ -314,6 +366,13 @@ impl Viewer {
             meta_done: 0,
             card_gone: false,
             read_ahead,
+            card_bytes,
+            sharp: HashMap::new(),
+            bursts: Vec::new(),
+            burst_best: HashMap::new(),
+            bursts_key: None,
+            score_plan: None,
+            scorer,
             paths,
             pipeline,
             textures: Textures::default(),
@@ -324,7 +383,8 @@ impl Viewer {
             cur_since: Instant::now(),
             watch_rx,
             strip_offset: 0.0,
-            visible: 0..0,
+            strip_area: None,
+            visible: Vec::new(),
             image_rect: None,
             last_wheel_zoom: None,
             standalone,
@@ -379,31 +439,149 @@ impl Viewer {
         }
     }
 
-    /// Next photo.
-    pub fn next(&mut self) {
-        self.go(self.cur.saturating_add(1));
+    /// The photos the filter shows (indices into `lib.photos`, ascending). Recomputed only
+    /// when marks, the filter or the photos change.
+    pub fn order(&mut self) -> &[usize] {
+        let k = (self.cull.generation, self.filter, self.lib.photos.len());
+        if self.order_key != Some(k) || !self.ready_order() {
+            let f = self.filter;
+            self.order = (0..self.lib.photos.len())
+                .filter(|&i| f.matches(self.cull.marks(&self.lib.photos[i])))
+                .collect();
+            self.order_key = Some(k);
+        }
+        &self.order
     }
 
-    /// Previous photo.
+    // The library is re-sorted when metadata completes; `order` must follow it.
+    fn ready_order(&self) -> bool {
+        self.order.last().is_none_or(|&i| i < self.lib.photos.len())
+    }
+
+    /// Where the photo was drawn in the last frame (tests).
+    pub fn loupe_rect(&self) -> Option<Rect> {
+        self.loupe_area
+    }
+
+    /// The filmstrip, and the shown photo's cell in it, in the last frame (tests).
+    pub fn strip_rects(&self) -> Option<(Rect, Option<Rect>)> {
+        self.strip_area
+    }
+
+    /// Counts for the toolbar, recomputed only when marks, the filter or the photos change.
+    pub fn counts(&mut self) -> session::Counts {
+        let k = (
+            self.cull.generation,
+            self.filter,
+            self.lib.photos.len(),
+            self.ready,
+        );
+        if self.counts.0 != Some(k) {
+            self.counts = (Some(k), self.cull.counts(&self.lib.photos, self.filter));
+        }
+        self.counts.1
+    }
+
+    /// Forgets the filtered order (the photos were re-sorted or changed).
+    pub fn reorder(&mut self) {
+        self.order_key = None;
+    }
+
+    /// Sets the filter, staying on the current photo if it is shown, else the next shown one.
+    pub fn set_filter(&mut self, f: Filter) {
+        self.filter = f;
+        let cur = self.cur;
+        let order = self.order().to_vec();
+        if !order.contains(&cur)
+            && let Some(&i) = order.iter().find(|&&i| i > cur).or(order.last())
+        {
+            self.go(i);
+        }
+    }
+
+    /// Next photo the filter shows.
+    pub fn next(&mut self) {
+        let cur = self.cur;
+        if let Some(&i) = self.order().iter().find(|&&i| i > cur) {
+            self.go(i);
+        }
+    }
+
+    /// Previous photo the filter shows.
     pub fn prev(&mut self) {
-        self.go(self.cur.saturating_sub(1));
+        let cur = self.cur;
+        if let Some(&i) = self.order().iter().rev().find(|&&i| i < cur) {
+            self.go(i);
+        }
+    }
+
+    /// First / last shown photo.
+    pub fn go_end(&mut self, last: bool) {
+        let o = self.order();
+        let i = if last { o.last() } else { o.first() };
+        if let Some(&i) = i {
+            self.go(i);
+        }
     }
 
     /// Sets a decision on the current photo; with `advance`, moves on.
     pub fn decide(&mut self, d: Option<Decision>, advance: bool) {
-        if let Some(p) = self.lib.photos.get(self.cur).cloned() {
-            self.session.decide(&p, d);
-            if advance && d.is_some() {
-                self.next();
-            }
+        self.mark(Edit::Decide(d), advance && d.is_some());
+    }
+
+    /// Applies an edit to the current photo; with `advance`, moves to the next shown photo.
+    pub fn mark(&mut self, edit: Edit, advance: bool) {
+        let Some(p) = self.lib.photos.get(self.cur) else {
+            return;
+        };
+        let k = session::key(p);
+        let all = self.all_photos();
+        self.cull.apply(vec![(k, edit)], &all);
+        if advance {
+            self.next();
         }
     }
 
-    /// Undoes the last decision and shows that photo.
+    /// Applies an edit to every photo the filter shows, as one undoable step.
+    pub fn mark_shown(&mut self, edit: Edit) {
+        let order = self.order().to_vec();
+        let edits = order
+            .iter()
+            .filter_map(|&i| self.lib.photos.get(i))
+            .map(|p| (session::key(p), edit))
+            .collect();
+        let all = self.all_photos();
+        self.cull.apply(edits, &all);
+    }
+
+    /// Every photo, shown and hidden (hidden ones are still saved if marked).
+    pub fn all_photos(&self) -> Vec<library::Photo> {
+        self.lib
+            .photos
+            .iter()
+            .chain(&self.lib.hidden)
+            .cloned()
+            .collect()
+    }
+
+    /// Undoes the last action and shows that photo.
     pub fn undo(&mut self) {
-        if let Some(rel) = self.session.undo()
-            && let Some(i) = self.lib.photos.iter().position(|p| p.rel == rel)
-        {
+        let all = self.all_photos();
+        if let Some(rel) = self.cull.undo(&all) {
+            self.show_rel(&rel);
+        }
+    }
+
+    /// Redoes the last undone action and shows that photo.
+    pub fn redo(&mut self) {
+        let all = self.all_photos();
+        if let Some(rel) = self.cull.redo(&all) {
+            self.show_rel(&rel);
+        }
+    }
+
+    fn show_rel(&mut self, rel: &str) {
+        if let Some(i) = self.lib.photos.iter().position(|p| p.rel == rel) {
             self.go(i);
         }
     }
@@ -413,6 +591,7 @@ impl Viewer {
         self.standalone = s;
         let id = self.current().map(|p| p.id);
         self.lib.apply_standalone(s);
+        self.reorder();
         self.reselect(id);
     }
 
@@ -535,6 +714,7 @@ impl Viewer {
         if finished && !self.ready {
             let id = self.current().map(|p| p.id);
             self.lib.finish(self.standalone);
+            self.reorder();
             self.reselect(id);
             self.ready = true;
             tracing::info!(
@@ -547,6 +727,10 @@ impl Viewer {
         // The card.
         if let Some(rx) = &self.watch_rx {
             while let Ok(present) = rx.try_recv() {
+                if !present {
+                    // A card put back may hold other files under the same names.
+                    self.card_bytes.clear();
+                }
                 if present && self.card_gone {
                     tracing::info!("card is back");
                     self.pipeline.retry_failed();
@@ -583,10 +767,12 @@ impl Viewer {
             let (id, path, mode) = (p.id, p.path.clone(), self.mode);
             let (tx, rx) = mpsc::channel();
             let ctx2 = ctx.clone();
+            let bytes = Arc::clone(&self.card_bytes);
             if std::thread::Builder::new()
                 .name("imai-raw-histogram".into())
                 .spawn(move || {
-                    let r = imai_raw::RawFile::open_with(&path, mode)
+                    let r = bytes
+                        .open(&path, mode)
                         .and_then(|f| f.histogram())
                         .map_err(|e| e.to_string());
                     let _ = tx.send((id, r));
@@ -600,11 +786,18 @@ impl Viewer {
             ctx.request_repaint_after(Duration::from_millis(320));
         }
 
+        self.sharpness_tick();
         // What to decode, most urgent first (pipeline keys are photo ids).
-        let n = self.lib.photos.len();
-        let full = self.zoom.scale.is_some() || self.peeking || closeup_open;
+        let order = self.order().to_vec();
+        // The close-up wants the full preview only once the photo has been looked at for a
+        // moment, so moving through photos with it open does not decode every full preview.
+        let dwelt = self.cur_since.elapsed() >= CLOSEUP_DWELL;
+        if closeup_open && !dwelt {
+            ctx.request_repaint_after(CLOSEUP_DWELL);
+        }
+        let full = self.zoom.scale.is_some() || self.peeking || (closeup_open && dwelt);
         let wanted: Vec<Key> =
-            pipeline::wanted_for(self.cur, n, self.read_ahead, full, self.visible.clone())
+            pipeline::wanted_for(self.cur, &order, self.read_ahead, full, &self.visible)
                 .into_iter()
                 .filter_map(|(i, l)| self.lib.photos.get(i).map(|p| (p.id, l)))
                 .collect();
@@ -669,7 +862,14 @@ impl Viewer {
     pub fn loupe(&mut self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
         let rect = ui.available_rect_before_wrap();
-        let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        self.loupe_area = Some(rect);
+        // Leave the panels' edges (right and bottom) to their resize grips.
+        let grip = edge_grip(ui);
+        let mut hit = rect;
+        hit.max -= Vec2::splat(grip);
+        let response = ui.allocate_rect(rect, Sense::hover());
+        let response =
+            response.union(ui.interact(hit, response.id.with("hit"), Sense::click_and_drag()));
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p.bg);
         let Some(photo) = self.current().cloned() else {
@@ -857,20 +1057,36 @@ impl Viewer {
     pub fn filmstrip(&mut self, ui: &mut Ui, reduced_motion: bool) -> Option<usize> {
         let p = theme::current(ui.ctx());
         let rect = ui.available_rect_before_wrap();
-        let response = ui.allocate_rect(rect, Sense::click());
+        // Leave the top edge to the strip's resize grip.
+        let mut hit = rect;
+        hit.min.y += edge_grip(ui);
+        let response = ui.allocate_rect(rect, Sense::hover());
+        let response = response.union(ui.interact(hit, response.id.with("hit"), Sense::click()));
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p.surface);
-        let n = self.lib.photos.len();
+        let order = self.order().to_vec();
+        let n = order.len();
         if n == 0 {
-            self.visible = 0..0;
+            self.visible.clear();
+            if !self.lib.photos.is_empty() {
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("No photos match “{}”", self.filter.name()),
+                    egui::FontId::proportional(tokens::SIZE_SMALL),
+                    p.text2,
+                );
+            }
             return None;
         }
+        // The current photo's place in the shown order (where it would be, if filtered out).
+        let pos = order.partition_point(|&i| i < self.cur).min(n - 1);
         let cell_h = rect.height() - 2.0 * UNIT;
         let cell_w = (cell_h * 1.5).round();
         let gap = UNIT;
         let step = cell_w + gap;
         #[allow(clippy::cast_precision_loss)] // indices far below 2^24
-        let target = self.cur as f32 * step + cell_w / 2.0 - rect.width() / 2.0;
+        let target = pos as f32 * step + cell_w / 2.0 - rect.width() / 2.0;
         if reduced_motion || (target - self.strip_offset).abs() > rect.width() * 3.0 {
             self.strip_offset = target;
         } else {
@@ -896,10 +1112,14 @@ impl Viewer {
         let last =
             (((self.strip_offset + rect.width()) / step).ceil().max(0.0) as usize + 1).min(n);
         // Decode a little beyond the edges so scrolling shows thumbnails at once.
-        self.visible = first.saturating_sub(4)..(last + 4).min(n);
+        // Decode around the shown cells: the photos in them, not those the filter hides.
+        let lo = first.saturating_sub(4).min(n);
+        let hi = (last + 4).min(n).max(lo);
+        self.visible = order[lo..hi].to_vec();
         let mut clicked = None;
-        for i in first..last {
-            let Some(photo) = self.lib.photos.get(i).cloned() else {
+        self.strip_area = Some((rect, None));
+        for (i, &idx) in order.iter().enumerate().take(last).skip(first) {
+            let Some(photo) = self.lib.photos.get(idx).cloned() else {
                 break;
             };
             #[allow(clippy::cast_precision_loss)]
@@ -907,6 +1127,9 @@ impl Viewer {
             let cell =
                 Rect::from_min_size(Pos2::new(x, rect.min.y + UNIT), Vec2::new(cell_w, cell_h));
             painter.rect_filled(cell, CornerRadius::same(tokens::RADIUS / 2), p.bg);
+            if i == pos {
+                self.strip_area = Some((rect, Some(cell)));
+            }
             if let Some(t) = self.textures.get((photo.id, Level::Thumb)) {
                 let s = t.resolution_vec2();
                 let k = (cell.width() / s.x).min(cell.height() / s.y);
@@ -918,7 +1141,8 @@ impl Viewer {
                     Color32::WHITE,
                 );
             }
-            let decision = self.session.decision(&photo);
+            let marks = self.cull.marks(&photo);
+            let decision = marks.decision;
             let border = match decision {
                 Some(Decision::Pick) => Some(tokens::PICK),
                 Some(Decision::Reject) => Some(tokens::REJECT),
@@ -939,7 +1163,74 @@ impl Viewer {
                     Color32::from_black_alpha(90),
                 );
             }
-            if i == self.cur {
+            // Stars and label along the bottom edge.
+            if marks.rating > 0 || marks.label.is_some() {
+                let mut x = cell.min.x + UNIT / 2.0;
+                let y = cell.max.y - UNIT / 2.0 - 12.0;
+                if let Some(l) = marks.label {
+                    let c = theme::label_colour(l);
+                    painter.circle_filled(Pos2::new(x + 6.0, y + 6.0), 5.0, c);
+                    painter.circle_stroke(
+                        Pos2::new(x + 6.0, y + 6.0),
+                        5.0,
+                        Stroke::new(1.0, Color32::from_black_alpha(160)),
+                    );
+                    x += 15.0;
+                }
+                if marks.rating > 0 {
+                    let font = egui::FontId::proportional(11.0);
+                    let galley =
+                        painter.layout_no_wrap(session::stars(marks.rating), font, Color32::WHITE);
+                    let r =
+                        Rect::from_min_size(Pos2::new(x, y), galley.size() + Vec2::new(6.0, 1.0));
+                    painter.rect_filled(r, CornerRadius::same(3), Color32::from_black_alpha(170));
+                    painter.galley(r.min + Vec2::new(3.0, 0.0), galley, Color32::WHITE);
+                }
+            }
+            // Sharpness: the score bottom right; the sharpest of a burst marked top right; a
+            // line under the frames of one burst, joining them.
+            if let Some(Some(score)) = self.sharp.get(&photo.id) {
+                let font = egui::FontId::proportional(11.0);
+                let galley = painter.layout_no_wrap(score.to_string(), font, Color32::WHITE);
+                let size = galley.size() + Vec2::new(6.0, 1.0);
+                let r = Rect::from_min_size(
+                    Pos2::new(
+                        cell.max.x - UNIT / 2.0 - size.x,
+                        cell.max.y - UNIT / 2.0 - 12.0,
+                    ),
+                    size,
+                );
+                painter.rect_filled(r, CornerRadius::same(3), Color32::from_black_alpha(170));
+                painter.galley(r.min + Vec2::new(3.0, 0.0), galley, Color32::WHITE);
+            }
+            if self.is_sharpest(idx) {
+                let font = egui::FontId::proportional(10.0);
+                let galley = painter.layout_no_wrap("Sharpest".to_owned(), font, Color32::BLACK);
+                let size = galley.size() + Vec2::new(6.0, 2.0);
+                let r = Rect::from_min_size(
+                    Pos2::new(cell.max.x - UNIT / 2.0 - size.x, cell.min.y + UNIT / 2.0),
+                    size,
+                );
+                painter.rect_filled(r, CornerRadius::same(3), tokens::PICK);
+                painter.galley(r.min + Vec2::new(3.0, 1.0), galley, Color32::BLACK);
+            }
+            if let Some(b) = self.bursts.get(idx).copied().flatten() {
+                let joins_next = order
+                    .get(i + 1)
+                    .and_then(|&n| self.bursts.get(n).copied().flatten())
+                    == Some(b);
+                let right = if joins_next {
+                    cell.max.x + gap
+                } else {
+                    cell.max.x
+                };
+                let y = cell.max.y + UNIT / 2.0;
+                painter.line_segment(
+                    [Pos2::new(cell.min.x, y), Pos2::new(right, y)],
+                    Stroke::new(2.0, p.accent.gamma_multiply(0.7)),
+                );
+            }
+            if idx == self.cur {
                 painter.rect_stroke(
                     cell.expand(2.0),
                     CornerRadius::same(tokens::RADIUS / 2 + 2),
@@ -973,7 +1264,7 @@ impl Viewer {
                 && let Some(pos) = response.interact_pointer_pos()
                 && cell.contains(pos)
             {
-                clicked = Some(i);
+                clicked = Some(idx);
             }
         }
         // Wheel over the filmstrip steps through photos.
@@ -981,12 +1272,122 @@ impl Viewer {
             let s = ui.input(|i| i.smooth_scroll_delta);
             let d = if s.x.abs() > s.y.abs() { -s.x } else { -s.y };
             if d > 10.0 {
-                clicked = Some((self.cur + 1).min(n - 1));
+                clicked = order.iter().copied().find(|&i| i > self.cur);
             } else if d < -10.0 {
-                clicked = Some(self.cur.saturating_sub(1));
+                clicked = order.iter().rev().copied().find(|&i| i < self.cur);
             }
         }
         clicked
+    }
+
+    /// Takes in sharpness scores, regroups bursts when the photos change, and tells the scorer
+    /// what matters most now: the current photo's burst, then the photos nearest to it.
+    fn sharpness_tick(&mut self) {
+        let mut changed = false;
+        for (id, score) in self.scorer.poll() {
+            self.sharp.insert(id, score);
+            changed = true;
+        }
+        let key = (self.lib.photos.len(), self.ready);
+        if self.bursts_key != Some(key) {
+            self.bursts_key = Some(key);
+            self.bursts = if self.ready {
+                let shots: Vec<Option<(String, f64)>> = self.lib.photos.iter().map(shot).collect();
+                imai_vision::group_bursts(&shots, imai_vision::BURST_GAP_SECONDS)
+            } else {
+                vec![None; self.lib.photos.len()]
+            };
+            changed = true;
+        }
+        if changed {
+            self.burst_best.clear();
+            for (i, b) in self.bursts.iter().enumerate() {
+                let Some(b) = b else { continue };
+                let score = self.lib.photos.get(i).and_then(|p| self.sharp.get(&p.id));
+                let e = self.burst_best.entry(*b).or_insert((i, true));
+                match score {
+                    Some(Some(s)) => {
+                        let best = self
+                            .lib
+                            .photos
+                            .get(e.0)
+                            .and_then(|p| self.sharp.get(&p.id).copied().flatten());
+                        if e.0 == i || best.is_none_or(|bs| *s > bs) {
+                            e.0 = i;
+                        }
+                    }
+                    Some(None) => {}
+                    None => e.1 = false,
+                }
+            }
+        }
+        let plan = (
+            self.cur,
+            self.lib.photos.len(),
+            self.ready,
+            self.sharp.len(),
+        );
+        if self.score_plan.map(|p| (p.0, p.1, p.2)) != Some((plan.0, plan.1, plan.2)) {
+            self.score_plan = Some(plan);
+            let cur = self.cur;
+            let burst = self.bursts.get(cur).copied().flatten();
+            let mut idx: Vec<usize> = (0..self.lib.photos.len())
+                .filter(|&i| {
+                    let p = &self.lib.photos[i];
+                    !self.sharp.contains_key(&p.id)
+                        && p.meta
+                            .as_ref()
+                            .and_then(|m| m.inspection.as_ref())
+                            .is_some()
+                })
+                .collect();
+            idx.sort_by_key(|&i| {
+                let same = burst.is_some() && self.bursts.get(i).copied().flatten() == burst;
+                (!same, i.abs_diff(cur))
+            });
+            let jobs = idx
+                .into_iter()
+                .map(|i| {
+                    let p = &self.lib.photos[i];
+                    let focus = p
+                        .meta
+                        .as_ref()
+                        .and_then(|m| m.inspection.as_ref())
+                        .and_then(|ins| ins.metadata.focus.as_ref())
+                        .map(|f| (f.x, f.y, f.width, f.height));
+                    crate::sharpness::Job {
+                        id: p.id,
+                        path: p.path.clone(),
+                        focus,
+                    }
+                })
+                .collect();
+            self.scorer.want(jobs);
+        }
+    }
+
+    /// A shown photo's burst: (frame number from 1, frames, sharpest frame's index, every frame
+    /// scored).
+    pub fn burst_of(&self, i: usize) -> Option<(usize, usize, usize, bool)> {
+        let b = self.bursts.get(i).copied().flatten()?;
+        let members: Vec<usize> = self
+            .bursts
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| **x == Some(b))
+            .map(|(j, _)| j)
+            .collect();
+        let pos = members.iter().position(|&j| j == i)? + 1;
+        let (best, complete) = self.burst_best.get(&b).copied()?;
+        Some((pos, members.len(), best, complete))
+    }
+
+    /// Whether a shown photo is the sharpest of its (fully scored) burst.
+    pub fn is_sharpest(&self, i: usize) -> bool {
+        let Some(b) = self.bursts.get(i).copied().flatten() else {
+            return false;
+        };
+        self.burst_best.get(&b) == Some(&(i, true))
     }
 
     /// The Info panel's rows.
@@ -1054,6 +1455,23 @@ impl Viewer {
             (None, None) => "Not recorded".to_owned(),
         };
         rows.push(("Focus", focus));
+        let sharp = match self.sharp.get(&photo.id) {
+            Some(Some(s)) => format!("{s} / 100"),
+            Some(None) => "Could not be measured".to_owned(),
+            None => "Measuring…".to_owned(),
+        };
+        rows.push(("Sharpness", sharp));
+        if let Some((pos, n, best, complete)) = self.burst_of(self.cur) {
+            let tail = if !complete {
+                "finding the sharpest…".to_owned()
+            } else if best == self.cur {
+                "the sharpest".to_owned()
+            } else {
+                let name = self.lib.photos.get(best).map_or("", |p| p.name.as_str());
+                format!("sharpest: {name}")
+            };
+            rows.push(("Burst", format!("frame {pos} of {n} · {tail}")));
+        }
         if let Some(c) = &m.raw_compression {
             rows.push(("Compression", c.clone()));
         }
@@ -1072,57 +1490,92 @@ impl Viewer {
     pub fn histogram_panel(&self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
         let Some(photo) = self.current() else { return };
-        let (w, h) = (32.0 * UNIT, 12.0 * UNIT);
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, CornerRadius::same(tokens::RADIUS / 2), p.bg);
-        let raw = self.raw_hist.get(&photo.id);
-        let (series, label): (Option<[Vec<f32>; 4]>, String) = match raw {
-            Some(Ok(hist)) if hist.is_raw() => {
-                let lum: Vec<f32> = (0..256)
-                    .map(|i| {
-                        #[allow(clippy::cast_precision_loss)]
-                        let v = 0.2126 * hist.red[i] as f32
-                            + 0.7152 * hist.green[i] as f32
-                            + 0.0722 * hist.blue[i] as f32;
-                        v
-                    })
-                    .collect();
+        #[allow(clippy::cast_precision_loss)]
+        let f64s = |v: &Vec<u64>| v.iter().map(|&x| x as f32).collect::<Vec<f32>>();
+        let lum = |r: &[f32], g: &[f32], b: &[f32]| -> Vec<f32> {
+            (0..256)
+                .map(|i| 0.2126 * r[i] + 0.7152 * g[i] + 0.0722 * b[i])
+                .collect()
+        };
+        // What the graph shows, named above it; the RAW histogram whenever it can be read, the
+        // camera's JPEG only when it cannot (and why, below it).
+        let (source, source_colour, series, note): (
+            String,
+            Color32,
+            Option<[Vec<f32>; 4]>,
+            String,
+        ) = if photo.kind == Kind::Jpeg {
+            let screen = self.pipeline.get((photo.id, Level::Screen));
+            let s = screen.as_ref().and_then(|d| d.histogram.clone()).map(|hh| {
                 #[allow(clippy::cast_precision_loss)]
-                let f = |v: &Vec<u64>| v.iter().map(|&x| x as f32).collect::<Vec<f32>>();
-                (
-                    Some([lum, f(&hist.red), f(&hist.green), f(&hist.blue)]),
-                    format!(
-                        "RAW histogram · clipped R {:.1} % G {:.1} % B {:.1} %",
+                let f = |v: &Vec<u32>| v.iter().map(|&x| x as f32).collect::<Vec<f32>>();
+                [f(&hh[0]), f(&hh[1]), f(&hh[2]), f(&hh[3])]
+            });
+            ("JPEG (no RAW file)".to_owned(), p.text2, s, String::new())
+        } else {
+            match self.raw_hist.get(&photo.id) {
+                Some(Ok(hist)) => {
+                    let (r, g, b) = (f64s(&hist.red), f64s(&hist.green), f64s(&hist.blue));
+                    let l = lum(&r, &g, &b);
+                    let clipped = format!(
+                        "Clipped: R {:.1} %  G {:.1} %  B {:.1} %",
                         hist.clipped[0] * 100.0,
                         hist.clipped[1] * 100.0,
                         hist.clipped[2] * 100.0
-                    ),
-                )
-            }
-            other => {
-                let screen = self.pipeline.get((photo.id, Level::Screen));
-                let s = screen.as_ref().and_then(|d| d.histogram.clone()).map(|hh| {
-                    #[allow(clippy::cast_precision_loss)]
-                    let f = |v: &Vec<u32>| v.iter().map(|&x| x as f32).collect::<Vec<f32>>();
-                    [f(&hh[0]), f(&hh[1]), f(&hh[2]), f(&hh[3])]
-                });
-                let why = match other {
-                    _ if photo.kind == Kind::Jpeg => "JPEG histogram".to_owned(),
-                    Some(Ok(hist)) => match &hist.source {
+                    );
+                    match &hist.source {
+                        imai_raw::HistogramSource::Raw => (
+                            "RAW data".to_owned(),
+                            tokens::PICK,
+                            Some([l, r, g, b]),
+                            clipped,
+                        ),
                         imai_raw::HistogramSource::EmbeddedJpeg { reason } => {
                             // The decoder's own words go to the log; the panel stays short.
                             let short = reason.split(" (").next().unwrap_or(reason);
-                            format!("From the camera JPEG: {short}")
+                            (
+                                "Embedded JPEG (RAW could not be read)".to_owned(),
+                                tokens::SUGGEST,
+                                Some([l, r, g, b]),
+                                format!("{clipped}\n{short}"),
+                            )
                         }
-                        imai_raw::HistogramSource::Raw => String::new(),
-                    },
-                    Some(Err(e)) => format!("From the camera JPEG: {e}"),
-                    None => "From the preview; RAW histogram loading…".to_owned(),
-                };
-                (s, why)
+                    }
+                }
+                Some(Err(e)) => {
+                    // No RAW histogram at all: the preview's, said plainly.
+                    let screen = self.pipeline.get((photo.id, Level::Screen));
+                    let s = screen.as_ref().and_then(|d| d.histogram.clone()).map(|hh| {
+                        #[allow(clippy::cast_precision_loss)]
+                        let f = |v: &Vec<u32>| v.iter().map(|&x| x as f32).collect::<Vec<f32>>();
+                        [f(&hh[0]), f(&hh[1]), f(&hh[2]), f(&hh[3])]
+                    });
+                    (
+                        "Embedded JPEG (RAW could not be read)".to_owned(),
+                        tokens::SUGGEST,
+                        s,
+                        e.clone(),
+                    )
+                }
+                None => (
+                    "RAW data: reading…".to_owned(),
+                    p.text2,
+                    None,
+                    String::new(),
+                ),
             }
         };
+        ui.label(
+            RichText::new(source)
+                .font(theme::semibold(tokens::SIZE_SMALL))
+                .color(source_colour),
+        );
+        let w = ui.available_width().max(16.0 * UNIT);
+        let h = (w * 0.375).clamp(8.0 * UNIT, 20.0 * UNIT);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, CornerRadius::same(tokens::RADIUS / 2), p.bg);
+        let label = note;
         if let Some(series) = series {
             let max = series[1..]
                 .iter()
@@ -1170,18 +1623,21 @@ impl Viewer {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "Loading…",
+                "Reading…",
                 egui::FontId::proportional(tokens::SIZE_SMALL),
                 p.text2,
             );
         }
-        ui.label(RichText::new(label).small().color(p.text2));
+        if !label.is_empty() {
+            ui.label(RichText::new(label).small().color(p.text2));
+        }
     }
 
     /// The Close-up panel: 100 % around the focus point, following the current photo.
     pub fn closeup_panel(&mut self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
-        let side = 30.0 * UNIT;
+        // As wide as the panel (which the user sizes), within reason.
+        let side = ui.available_width().clamp(16.0 * UNIT, 64.0 * UNIT);
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::same(tokens::RADIUS / 2), p.bg);
@@ -1277,6 +1733,32 @@ fn trim(v: f64, places: usize) -> String {
 /// worker by the picker, never on the UI thread.
 pub fn is_folder(path: &Path) -> bool {
     path.is_dir()
+}
+
+/// How far from a panel's edge its resize grip reaches; clicks there are left to the grip.
+fn edge_grip(ui: &Ui) -> f32 {
+    ui.style().interaction.resize_grab_radius_side + 1.0
+}
+
+/// A photo's camera and capture time in seconds, for burst grouping.
+fn shot(p: &library::Photo) -> Option<(String, f64)> {
+    let m = &p.meta.as_ref()?.inspection.as_ref()?.metadata;
+    let t = m.captured.as_ref()?;
+    let camera = format!(
+        "{} {}",
+        m.model.as_deref().unwrap_or(""),
+        m.serial.as_deref().unwrap_or("")
+    );
+    Some((
+        camera,
+        imai_vision::seconds(
+            i64::from(t.year),
+            u32::from(t.month),
+            u32::from(t.day),
+            (u32::from(t.hour), u32::from(t.minute), u32::from(t.second)),
+            t.nanos,
+        ),
+    ))
 }
 
 #[cfg(test)]

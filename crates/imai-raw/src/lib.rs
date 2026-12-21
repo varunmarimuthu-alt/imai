@@ -153,10 +153,37 @@ impl RawFile {
             Ok(i) => i,
             // With full-decode, RAW files the fast parsers do not know go to rawler.
             #[cfg(feature = "full-decode")]
-            Err(RawError::NotRecognised) if has_raw_extension(path) => full::probe(path)?,
+            Err(RawError::NotRecognised) if has_raw_extension(path) => {
+                full::probe(path, map.is_copied().then(|| map.bytes()))?
+            }
             Err(e) => return Err(e),
         };
         Ok(Self { map, inspection })
+    }
+
+    /// Inspects a file whose bytes were already read into memory, so one read of a card file
+    /// serves its metadata, every preview size and its histogram.
+    ///
+    /// # Errors
+    /// [`RawError::NotRecognised`] if it is not a supported format.
+    pub fn from_shared(path: &Path, bytes: std::sync::Arc<[u8]>) -> Result<Self, RawError> {
+        let map = MappedFile::from_shared(path, bytes);
+        let inspection = match inspect(map.bytes()) {
+            Ok(i) => i,
+            #[cfg(feature = "full-decode")]
+            Err(RawError::NotRecognised) if has_raw_extension(path) => {
+                full::probe(path, Some(map.bytes()))?
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(Self { map, inspection })
+    }
+
+    /// The bytes, if they are in memory (copied or shared), for decoders that would otherwise
+    /// read the file again.
+    #[cfg(feature = "full-decode")]
+    pub(crate) fn held_bytes(&self) -> Option<&[u8]> {
+        self.map.is_copied().then(|| self.map.bytes())
     }
 
     /// True if the file was copied into memory (removable media) rather than mapped.
@@ -210,7 +237,7 @@ impl RawFile {
         if self.inspection.preview.is_none() {
             // No embedded image: with full-decode, develop one from the raw data.
             #[cfg(feature = "full-decode")]
-            return full::developed_preview(self.path(), &self.inspection, fit);
+            return full::developed_preview(self.path(), self.held_bytes(), &self.inspection, fit);
             #[cfg(not(feature = "full-decode"))]
             return Err(RawError::NoPreview);
         }
@@ -260,6 +287,6 @@ impl RawFile {
     /// [`RawError::Unsupported`] or [`RawError::Decode`].
     #[cfg(feature = "full-decode")]
     pub fn raw_histogram(&self) -> Result<full::RawHistogram, RawError> {
-        full::raw_histogram(self.path(), &self.inspection)
+        full::raw_histogram(self.path(), self.held_bytes(), &self.inspection)
     }
 }

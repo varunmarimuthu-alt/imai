@@ -27,6 +27,7 @@ egui.workspace = true
 egui_extras.workspace = true
 imai-raw = { workspace = true, features = ["full-decode"] }
 imai-cull.workspace = true
+imai-vision.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # Free memory (to size the image cache) and the list of drives and cards (the folder chooser).

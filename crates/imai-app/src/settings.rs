@@ -32,27 +32,23 @@ impl ThemeSetting {
     }
 }
 
-/// Where a floating panel is and how it looks.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// How a panel in the right-hand panel looks. (Settings from earlier versions also hold
+/// `docked` and `pos`, from when panels could float; they are ignored.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PanelState {
     /// Shown.
     pub open: bool,
     /// Folded to its header.
     pub collapsed: bool,
-    /// Docked to the right edge instead of floating.
-    pub docked: bool,
-    /// Top-left corner when floating, in points; `None` until moved.
-    pub pos: Option<[f32; 2]>,
 }
 
-/// Every panel's default: open, floating, at its default place.
+/// Every panel's default: open and unfolded.
 impl Default for PanelState {
     fn default() -> Self {
         Self {
             open: true,
             collapsed: false,
-            docked: false,
-            pos: None,
         }
     }
 }
@@ -60,6 +56,8 @@ impl Default for PanelState {
 /// The saved settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+// Independent switches, each a checkbox in Settings.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Settings {
     /// Theme.
     pub theme: ThemeSetting,
@@ -75,12 +73,95 @@ pub struct Settings {
     pub auto_advance: bool,
     /// Panels by name ("info", "histogram", "close-up"), positions included.
     pub panels: BTreeMap<String, PanelState>,
-    /// The panels' defaults, restored by Settings → Reset panels.
-    pub panel_defaults_docked: bool,
     /// The last folder saved to, offered first next time.
     pub last_output: Option<String>,
     /// The last folder opened.
     pub last_input: Option<String>,
+    /// Copy on each decision (live) or only on Save (batch).
+    pub save_mode: imai_cull::worker::SaveMode,
+    /// Copy rejects into `Rejects/` too.
+    pub copy_rejects: bool,
+    /// Import: the working folder.
+    pub import_working: Option<String>,
+    /// Import: the backup folder, if a backup is made.
+    pub import_backup: Option<String>,
+    /// Import: make a backup copy.
+    pub import_backup_on: bool,
+    /// Import: the renaming template.
+    pub import_template: String,
+    /// Import: file into date folders.
+    pub import_date_folders: bool,
+    /// The image editors used after culling, so the XMP sidecars suit them.
+    pub editors: Vec<Editor>,
+    /// The right-hand panel's width, in points (dragged by its edge).
+    pub side_width: f32,
+    /// The filmstrip's height, in points (dragged by its edge).
+    pub filmstrip_height: f32,
+}
+
+/// An image editor the culled photos go to next. Each reads XMP sidecars its own way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Editor {
+    /// Lightroom Classic and Lightroom.
+    Lightroom,
+    /// Photoshop's Camera Raw and Bridge.
+    CameraRaw,
+    /// Capture One.
+    CaptureOne,
+    /// darktable (reads `DSC_0001.xmp` on import).
+    Darktable,
+    /// digiKam (`DSC_0001.NEF.xmp` by default, its own colour-label field).
+    Digikam,
+    /// Photo Mechanic.
+    PhotoMechanic,
+    /// ON1 Photo RAW.
+    On1,
+    /// Any other editor reading Lightroom-style sidecars.
+    Other,
+}
+
+impl Editor {
+    /// Every editor, in the order Settings lists them.
+    pub const ALL: [Editor; 8] = [
+        Editor::Lightroom,
+        Editor::CameraRaw,
+        Editor::CaptureOne,
+        Editor::Darktable,
+        Editor::Digikam,
+        Editor::PhotoMechanic,
+        Editor::On1,
+        Editor::Other,
+    ];
+
+    /// Its name in Settings.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Lightroom => "Lightroom",
+            Self::CameraRaw => "Camera Raw / Bridge",
+            Self::CaptureOne => "Capture One",
+            Self::Darktable => "darktable",
+            Self::Digikam => "digiKam",
+            Self::PhotoMechanic => "Photo Mechanic",
+            Self::On1 => "ON1 Photo RAW",
+            Self::Other => "Other (Lightroom-style sidecars)",
+        }
+    }
+}
+
+/// The sidecars to write for a set of editors. With none chosen, Lightroom-style, which most
+/// editors read.
+pub fn sidecars_for(editors: &[Editor]) -> imai_cull::ledger::Sidecars {
+    let digikam = editors.contains(&Editor::Digikam);
+    let others = editors.iter().any(|e| *e != Editor::Digikam);
+    imai_cull::ledger::Sidecars {
+        stem: others || editors.is_empty(),
+        with_extension: digikam,
+        extras: imai_cull::xmp::Extras {
+            urgency: editors.contains(&Editor::CaptureOne),
+            digikam,
+            ..Default::default()
+        },
+    }
 }
 
 impl Default for Settings {
@@ -93,9 +174,18 @@ impl Default for Settings {
             recursive: false,
             auto_advance: true,
             panels: BTreeMap::new(),
-            panel_defaults_docked: false,
             last_output: None,
             last_input: None,
+            save_mode: imai_cull::worker::SaveMode::Live,
+            copy_rejects: false,
+            import_working: None,
+            import_backup: None,
+            import_backup_on: false,
+            import_template: imai_cull::import::DEFAULT_TEMPLATE.to_owned(),
+            import_date_folders: true,
+            editors: vec![Editor::Lightroom],
+            side_width: 38.0 * crate::theme::UNIT,
+            filmstrip_height: 13.0 * crate::theme::UNIT,
         }
     }
 }
@@ -133,10 +223,12 @@ impl Settings {
 
     /// A panel's state (default if never saved).
     pub fn panel(&self, name: &str) -> PanelState {
-        self.panels.get(name).copied().unwrap_or(PanelState {
-            docked: self.panel_defaults_docked,
-            ..PanelState::default()
-        })
+        self.panels.get(name).copied().unwrap_or_default()
+    }
+
+    /// The sidecars for the chosen editors.
+    pub fn sidecars(&self) -> imai_cull::ledger::Sidecars {
+        sidecars_for(&self.editors)
     }
 
     /// The cache size in bytes, given the memory available now.
@@ -161,8 +253,8 @@ mod tests {
         s.panels.insert(
             "info".into(),
             PanelState {
-                pos: Some([12.0, 34.0]),
-                ..PanelState::default()
+                open: false,
+                collapsed: true,
             },
         );
         s.read_ahead = 5;
@@ -177,5 +269,16 @@ mod tests {
         assert_eq!((wild.read_ahead, wild.cache_mb), (8, 256));
         assert_eq!(Settings::from_json(br#"{"read_ahead": 0}"#).read_ahead, 1);
         assert_eq!(Settings::from_json(br#"{"cache_mb": 0}"#).cache_mb, 0);
+    }
+
+    #[test]
+    fn editors_choose_the_sidecars() {
+        let lr = sidecars_for(&[Editor::Lightroom]);
+        assert!(lr.stem && !lr.with_extension && !lr.extras.urgency && !lr.extras.digikam);
+        let dk = sidecars_for(&[Editor::Digikam]);
+        assert!(!dk.stem && dk.with_extension && dk.extras.digikam);
+        let both = sidecars_for(&[Editor::Darktable, Editor::Digikam, Editor::CaptureOne]);
+        assert!(both.stem && both.with_extension && both.extras.urgency && both.extras.digikam);
+        assert!(sidecars_for(&[]).stem);
     }
 }

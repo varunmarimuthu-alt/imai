@@ -443,34 +443,32 @@ fn worker(shared: &Shared, decoder: &dyn Decode, on_ready: &(dyn Fn() + Send + S
     }
 }
 
-/// What the UI wants for the current photo `cur` of `n`: its screen preview, its thumbnail,
-/// read-ahead of `ahead` next and 1 previous screen previews, the full preview if zoomed, then
-/// the visible thumbnails nearest first.
+/// What the UI wants for the current photo `cur`: its screen preview, its thumbnail,
+/// read-ahead of `ahead` next and 1 previous screen previews *among the photos shown* (`order`,
+/// ascending: the filter's), the full preview if zoomed, then the `visible` thumbnails (photos
+/// in the filmstrip's cells), nearest first.
 pub fn wanted_for(
     cur: usize,
-    n: usize,
+    order: &[usize],
     ahead: usize,
     full: bool,
-    visible: std::ops::Range<usize>,
+    visible: &[usize],
 ) -> Vec<Key> {
     let mut w = Vec::new();
-    if n == 0 {
-        return w;
-    }
     if full {
         w.push((cur, Level::Full));
     }
     w.push((cur, Level::Screen));
     w.push((cur, Level::Thumb));
-    for k in 1..=ahead {
-        if cur + k < n {
-            w.push((cur + k, Level::Screen));
-        }
+    let pos = order.partition_point(|&i| i <= cur);
+    for &i in order[pos..].iter().take(ahead) {
+        w.push((i, Level::Screen));
     }
-    if cur > 0 {
-        w.push((cur - 1, Level::Screen));
+    let before = order.partition_point(|&i| i < cur);
+    if before > 0 {
+        w.push((order[before - 1], Level::Screen));
     }
-    let mut thumbs: Vec<usize> = visible.filter(|&i| i < n && i != cur).collect();
+    let mut thumbs: Vec<usize> = visible.iter().copied().filter(|&i| i != cur).collect();
     thumbs.sort_by_key(|&i| i.abs_diff(cur));
     w.extend(thumbs.into_iter().map(|i| (i, Level::Thumb)));
     w
@@ -576,7 +574,8 @@ mod tests {
         let fake = Fake::new(1, 4);
         *fake.gate.lock().unwrap() = false; // hold the worker until everything is queued
         let p = pipeline(&fake, 1, 1 << 20);
-        let wanted = wanted_for(5, 100, 3, false, 0..10);
+        let all: Vec<usize> = (0..100).collect();
+        let wanted = wanted_for(5, &all, 3, false, &all[..10]);
         p.want(&wanted);
         *fake.gate.lock().unwrap() = true;
         fake.open.notify_all();
@@ -695,7 +694,8 @@ mod tests {
     fn read_ahead_makes_the_next_photo_instant() {
         let fake = Fake::new(5, 16);
         let p = pipeline(&fake, 3, 1 << 24);
-        p.want(&wanted_for(0, 50, 3, false, 0..0));
+        let all: Vec<usize> = (0..50).collect();
+        p.want(&wanted_for(0, &all, 3, false, &[]));
         wait_until(|| p.busy() == 0);
         // Moving to the next photo: its screen preview is already cached.
         let t = Instant::now();
@@ -716,5 +716,20 @@ mod tests {
         assert_eq!(default_cache_bytes(0), 256 << 20);
         assert_eq!(default_cache_bytes(64 << 30), 4 << 30);
         assert_eq!(default_cache_bytes(8 << 30), 2 << 30);
+    }
+
+    #[test]
+    fn read_ahead_follows_the_filter() {
+        // Shown: photos 0, 40, 41, 299 (a Picks filter, say); current 40.
+        let order = [0usize, 40, 41, 299];
+        let w = wanted_for(40, &order, 3, false, &order);
+        let screens: Vec<usize> = w
+            .iter()
+            .filter(|(_, l)| *l == Level::Screen)
+            .map(|(i, _)| *i)
+            .collect();
+        assert_eq!(screens, vec![40, 41, 299, 0]);
+        let thumbs = w.iter().filter(|(_, l)| *l == Level::Thumb).count();
+        assert_eq!(thumbs, 4, "only shown photos get thumbnails");
     }
 }

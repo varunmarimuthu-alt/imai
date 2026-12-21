@@ -95,24 +95,44 @@ fn keyboard_navigation_decisions_undo_and_auto_advance() {
     assert_eq!(h.state().viewer.as_ref().unwrap().cur, 1);
     h.key_press(egui::Key::P); // pick photo 1, move to 2
     h.step();
+    h.step();
+    // The first decision asks where keepers go; closing it keeps the marks.
+    assert_eq!(
+        h.state().picker_purpose(),
+        Some(imai_app::picker::Purpose::Save)
+    );
+    h.key_press(egui::Key::Escape);
+    h.step();
+    assert_eq!(h.state().picker_purpose(), None);
+    h.get_by_label_contains("Marks are kept but not copied yet");
     h.key_press(egui::Key::X); // reject photo 2, move to 3
     h.step();
     let v = h.state().viewer.as_ref().unwrap();
     assert_eq!(v.cur, 3);
-    assert_eq!(v.session.decision(&v.lib.photos[1]), Some(Decision::Pick));
-    assert_eq!(v.session.decision(&v.lib.photos[2]), Some(Decision::Reject));
+    assert_eq!(v.cull.decision(&v.lib.photos[1]), Some(Decision::Pick));
+    assert_eq!(v.cull.decision(&v.lib.photos[2]), Some(Decision::Reject));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     h.step();
     let v = h.state().viewer.as_ref().unwrap();
     assert_eq!(v.cur, 2, "undo shows the photo it changed");
-    assert_eq!(v.session.decision(&v.lib.photos[2]), None);
+    assert_eq!(v.cull.decision(&v.lib.photos[2]), None);
     h.key_press(egui::Key::End);
     h.step();
     assert_eq!(h.state().viewer.as_ref().unwrap().cur, 29);
     h.key_press(egui::Key::Home);
     h.step();
     assert_eq!(h.state().viewer.as_ref().unwrap().cur, 0);
-    h.get_by_label_contains("1 picks · 0 rejects");
+    let c = h.state_mut().viewer.as_mut().unwrap().counts();
+    assert_eq!((c.picks, c.rejects, c.unmarked), (1, 0, 29));
+    h.get_by_label("All 30…");
+    // Redo puts the reject back.
+    h.key_press_modifiers(
+        egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+        egui::Key::Z,
+    );
+    h.step();
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(v.cull.decision(&v.lib.photos[2]), Some(Decision::Reject));
 }
 
 #[test]
@@ -195,7 +215,7 @@ fn panels_show_info_and_toggle_from_the_keyboard() {
 }
 
 #[test]
-fn panel_positions_and_settings_persist_across_runs() {
+fn panels_sit_beside_the_photo_in_order_and_their_state_persists() {
     let _serial = serial();
     let f = make_folder(10);
     let settings = tempfile::tempdir().unwrap();
@@ -204,49 +224,58 @@ fn panel_positions_and_settings_persist_across_runs() {
         wait_ready(&mut h);
         h.key_press(egui::Key::Escape); // the skipped-files pop-up
         h.step();
-        // Move the Info panel by dragging its title.
-        let by = egui_kittest::kittest::by().label("Info").role(Role::Label);
-        let title = h.get(by).rect();
-        let from = title.center();
-        let to = egui::pos2(from.x - 300.0, from.y - 120.0);
-        let e = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        h.input_mut().events.push(egui::Event::PointerMoved(from));
-        h.input_mut().events.push(e(true, from));
         h.step();
-        for k in 1..=10u8 {
-            let t = f32::from(k) / 10.0;
-            h.input_mut()
-                .events
-                .push(egui::Event::PointerMoved(from + (to - from) * t));
-            h.step();
-        }
-        h.input_mut().events.push(e(false, to));
-        h.step();
-        h.step();
-        let moved = h.state().settings.panel("info").pos.unwrap();
+        // The right-hand panel holds Histogram, then Info, then Close-up, top to bottom.
+        let side = h.state().side_panel_rect().unwrap();
+        let ctx = h.ctx.clone();
+        let screen = ctx.content_rect();
         assert!(
-            moved[0] < (title.min.x - 200.0) as f32,
-            "{moved:?} {title:?}"
+            (side.max.x - screen.max.x).abs() < 1.0,
+            "{side:?} {screen:?}"
         );
+        let y = |t: &str| {
+            h.get(egui_kittest::kittest::by().label(t).role(Role::Label))
+                .rect()
+                .min
+                .y
+        };
+        let (hist, info, close) = (y("Histogram"), y("Info"), y("Close-up"));
+        assert!(hist < info && info < close, "{hist} {info} {close}");
+        for t in ["Histogram", "Info", "Close-up"] {
+            let r = h
+                .get(egui_kittest::kittest::by().label(t).role(Role::Label))
+                .rect();
+            assert!(side.contains(r.center()), "{t} {r:?} outside {side:?}");
+        }
+        // The photo is drawn left of the panel, never under it.
+        let loupe = h.state().viewer.as_ref().unwrap().loupe_rect().unwrap();
+        assert!(loupe.max.x <= side.min.x + 0.5, "{loupe:?} {side:?}");
+        // Collapse Info; it stays folded in the next run.
+        h.get_all_by_label("Collapse").next().unwrap().click();
+        h.step();
+        h.step();
         h.state_mut().settings.read_ahead = 5;
         h.state_mut().finish();
     }
     let mut h = harness(egui::Theme::Dark, Some(&f.root), Some(settings.path()));
     wait_ready(&mut h);
-    let saved = h.state().settings.panel("info").pos.unwrap();
     assert_eq!(h.state().settings.read_ahead, 5);
-    let ctx = h.ctx.clone();
-    let rect = h.state().panel_rect(&ctx, "info").unwrap();
-    assert!((rect.min.x - saved[0]).abs() < 1.0 && (rect.min.y - saved[1]).abs() < 1.0);
+    assert!(h.state().settings.panel("histogram").collapsed);
+    assert!(!h.state().settings.panel("info").collapsed);
 }
 
 #[test]
-fn saving_keepers_copies_raws_and_sidecars_and_shows_the_summary() {
+fn settings_from_floating_panels_still_load() {
+    // Earlier versions saved `docked` and `pos` for each panel; they are ignored.
+    let s = imai_app::settings::Settings::from_json(
+        br#"{"panels":{"info":{"open":false,"collapsed":true,"docked":false,"pos":[10.0,20.0]}}}"#,
+    );
+    let info = s.panel("info");
+    assert!(!info.open && info.collapsed);
+}
+
+#[test]
+fn choosing_the_output_copies_picks_with_sidecars_into_picks() {
     let _serial = serial();
     let f = make_folder(10);
     let out = tempfile::tempdir().unwrap();
@@ -281,33 +310,52 @@ fn saving_keepers_copies_raws_and_sidecars_and_shows_the_summary() {
     v.go(i10);
     v.decide(Some(Decision::Pick), false);
     let ctx = h.ctx.clone();
-    h.state_mut().start_save(&ctx, chosen.clone());
-    pump(&mut h, |h| {
-        !h.state().is_saving() && h.state().summary().is_some()
-    });
-    let s = h.state().summary().unwrap().clone();
-    assert_eq!((s.copied, s.already), (3, 0), "{}", s.headline());
-    // The receipts are in the session record, by photo.
-    let record = &h.state().viewer.as_ref().unwrap().session.record;
-    assert_eq!(record.photos["DSC_0005.NEF"].saved.len(), 2);
-    assert_eq!(record.photos["PRE_0010.JPG"].saved.len(), 1);
+    // Live mode (the default): choosing the output copies the picks made so far.
+    h.state_mut().start_save(&ctx, &chosen);
+    h.state_mut()
+        .wait_writes(std::time::Duration::from_secs(30));
+    let picks = out.path().join("Picks");
     for name in ["DSC_0005.NEF", "DSC_0005.JPG", "PRE_0010.JPG"] {
         assert_eq!(
-            std::fs::read(out.path().join(name)).unwrap(),
+            std::fs::read(picks.join(name)).unwrap(),
             std::fs::read(f.root.join(name)).unwrap(),
             "{name}"
         );
     }
     let list = std::fs::read_to_string(out.path().join("imai-checksums.csv")).unwrap();
     assert_eq!(list.lines().count(), 4);
-    h.get_by_label_contains("3 keeper files copied and verified to");
-    // Saving again: everything is already there.
-    h.state_mut().start_save(&ctx, chosen.clone());
+    // The receipts are in the output folder's session, by photo.
+    let doc = imai_cull::ledger::SessionDoc::load(out.path())
+        .unwrap()
+        .unwrap()
+        .0;
+    // Filed by photo id (path and size).
+    let files_of = |rel: &str| {
+        doc.photos
+            .iter()
+            .find(|(id, _)| imai_cull::book::rel_of(id) == rel)
+            .map_or(0, |(_, p)| p.files.len())
+    };
+    assert_eq!(files_of("DSC_0005.NEF"), 2);
+    assert_eq!(files_of("PRE_0010.JPG"), 1);
+    // Every write was reported on the status line.
+    let v = h.state().viewer.as_ref().unwrap();
+    let copied = v
+        .cull
+        .status
+        .iter()
+        .filter(|l| l.text.starts_with("Copied "))
+        .count();
+    assert_eq!(copied, 3);
+    assert_eq!(v.cull.failures, Vec::<String>::new());
+    // Saving now (Ctrl+S) finds everything there and shows the summary.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
     pump(&mut h, |h| {
         !h.state().is_saving() && h.state().summary().is_some()
     });
-    let s = h.state().summary().unwrap();
-    assert_eq!((s.copied, s.already), (0, 3));
+    let s = h.state().summary().unwrap().clone();
+    assert_eq!(s.failed, Vec::new(), "{}", s.headline());
+    h.get_by_label_contains("copied and verified to");
     #[cfg(unix)]
     std::fs::remove_file(&chosen).unwrap();
 }
@@ -385,66 +433,6 @@ fn a_thousand_photos_scroll_through_the_virtualised_filmstrip() {
     );
 }
 
-/// Drags the Info panel by its title by `by`.
-fn drag_info_panel(h: &mut egui_kittest::Harness<'_, imai_app::ImaiApp>, by: egui::Vec2) {
-    let title = h
-        .get(egui_kittest::kittest::by().label("Info").role(Role::Label))
-        .rect();
-    let from = title.center();
-    let to = from + by;
-    let e = |pressed: bool, pos: egui::Pos2| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    h.input_mut().events.push(egui::Event::PointerMoved(from));
-    h.input_mut().events.push(e(true, from));
-    h.step();
-    for k in 1..=10u8 {
-        let t = f32::from(k) / 10.0;
-        h.input_mut()
-            .events
-            .push(egui::Event::PointerMoved(from + (to - from) * t));
-        h.step();
-    }
-    h.input_mut().events.push(e(false, to));
-    h.step();
-    h.step();
-}
-
-#[test]
-fn reset_panel_positions_moves_a_moved_panel_back() {
-    // Regression: Settings → Reset panel positions cleared the saved place, but egui kept the
-    // window where it was and the next frame saved that place again.
-    let _serial = serial();
-    let f = make_folder(10);
-    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
-    wait_ready(&mut h);
-    h.key_press(egui::Key::Escape); // the skipped-files pop-up
-    h.step();
-    let ctx = h.ctx.clone();
-    let before = h.state().panel_rect(&ctx, "info").unwrap();
-    drag_info_panel(&mut h, egui::vec2(-300.0, -120.0));
-    let moved = h.state().panel_rect(&ctx, "info").unwrap();
-    assert!(moved.min.x < before.min.x - 200.0, "{moved:?} {before:?}");
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
-    h.step();
-    h.get_by_label("Reset panel positions").click();
-    h.step();
-    h.step();
-    h.step();
-    let after = h.state().panel_rect(&ctx, "info").unwrap();
-    // Info's default place: 45 grid units from the right edge, 56 from the bottom.
-    let screen = ctx.content_rect();
-    let default = egui::pos2(screen.max.x - 45.0 * 8.0, screen.max.y - 56.0 * 8.0);
-    assert!(
-        (after.min - default).length() < 1.0,
-        "{after:?} vs default {default:?}"
-    );
-    assert_eq!(h.state().settings.panel("info").pos, None);
-}
-
 #[test]
 fn decisions_survive_reopening_the_same_folder_at_once() {
     // The session record is written on the store's thread and read back for the reopened
@@ -460,7 +448,7 @@ fn decisions_survive_reopening_the_same_folder_at_once() {
     h.state_mut().open_path(f.root.clone());
     wait_ready(&mut h);
     let v = h.state().viewer.as_ref().unwrap();
-    assert_eq!(v.session.decision(&first), Some(Decision::Pick));
+    assert_eq!(v.cull.decision(&first), Some(Decision::Pick));
 }
 
 #[test]
@@ -535,13 +523,24 @@ fn another_folder_does_not_open_while_keepers_are_being_saved() {
     let out = tempfile::tempdir().unwrap();
     let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
     wait_ready(&mut h);
-    h.state_mut()
-        .viewer
-        .as_mut()
-        .unwrap()
-        .decide(Some(Decision::Pick), false);
+    {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        let all = v.all_photos();
+        v.cull
+            .set_mode(imai_app::session::SaveMode::Batch, false, &all);
+        v.decide(Some(Decision::Pick), false);
+    }
     let ctx = h.ctx.clone();
-    h.state_mut().start_save(&ctx, out.path().to_path_buf());
+    h.state_mut().start_save(&ctx, out.path());
+    h.state_mut()
+        .wait_writes(std::time::Duration::from_secs(30));
+    h.step();
+    assert!(
+        !out.path().join("Picks").exists(),
+        "batch mode copies nothing until Save"
+    );
+    // Save starts the batch save; until its report is read, the folder stays open.
+    h.state_mut().save_now();
     assert!(h.state().is_saving());
     h.state_mut().open_path(other.root.clone());
     assert!(!h.state().is_opening(), "refused while saving");
@@ -551,4 +550,164 @@ fn another_folder_does_not_open_while_keepers_are_being_saved() {
     });
     h.state_mut().open_path(other.root.clone());
     assert!(h.state().is_opening(), "opens once the save is done");
+}
+
+#[test]
+fn every_photo_gets_a_sharpness_score_and_each_burst_its_sharpest() {
+    let _serial = serial();
+    let f = make_folder(12);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape); // the skipped-files pop-up
+    pump(&mut h, |h| {
+        let v = h.state().viewer.as_ref().unwrap();
+        v.lib.photos.iter().all(|p| v.sharp.contains_key(&p.id))
+    });
+    let v = h.state().viewer.as_ref().unwrap();
+    // The generated photos share a camera and capture time: one burst.
+    let (pos, n, best, complete) = v.burst_of(0).expect("a burst");
+    assert_eq!((pos, n), (1, v.lib.photos.len()));
+    assert!(complete);
+    let sharpest: Vec<usize> = (0..v.lib.photos.len())
+        .filter(|&i| v.is_sharpest(i))
+        .collect();
+    assert_eq!(sharpest, vec![best]);
+    h.step();
+    h.get_by_label("Sharpness");
+    h.get_by_label("Burst");
+}
+
+/// The shown photo's thumbnail sits in the middle of the filmstrip, under the photo.
+#[allow(clippy::expect_used, clippy::unwrap_used)] // a test helper
+fn assert_centred(h: &mut egui_kittest::Harness<'_, imai_app::ImaiApp>) {
+    h.step();
+    h.step();
+    let v = h.state().viewer.as_ref().unwrap();
+    let (strip, cell) = v.strip_rects().expect("a filmstrip");
+    let cell = cell.expect("the shown photo's cell is drawn");
+    let loupe = v.loupe_rect().expect("a photo area");
+    assert!(
+        (cell.center().x - strip.center().x).abs() < 1.0,
+        "cell {cell:?} not centred in {strip:?}"
+    );
+    assert!(
+        (strip.center().x - loupe.center().x).abs() < 1.0,
+        "strip {strip:?} not under the photo {loupe:?}"
+    );
+}
+
+fn drag(h: &mut egui_kittest::Harness<'_, imai_app::ImaiApp>, from: egui::Pos2, by: egui::Vec2) {
+    let to = from + by;
+    h.event(egui::Event::PointerMoved(from));
+    h.step();
+    h.step();
+    h.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    for k in 1..=8 {
+        #[allow(clippy::cast_precision_loss)]
+        let p = from + by * (k as f32 / 8.0);
+        h.event(egui::Event::PointerMoved(p));
+        h.step();
+    }
+    h.event(egui::Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    h.event(egui::Event::PointerGone);
+    h.step();
+}
+
+#[test]
+fn the_filmstrip_keeps_the_shown_photo_in_the_middle_under_the_photo() {
+    let _serial = serial();
+    let f = make_folder(30);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    assert_centred(&mut h); // the first photo
+    for _ in 0..7 {
+        h.key_press(egui::Key::ArrowRight);
+    }
+    assert_centred(&mut h);
+    h.key_press(egui::Key::End);
+    assert_centred(&mut h); // the last photo
+    h.key_press(egui::Key::Home);
+    assert_centred(&mut h);
+    // Still centred after the window and the panels change size.
+    h.set_size(egui::vec2(1000.0, 700.0));
+    assert_centred(&mut h);
+    let side = h.state().side_panel_rect().unwrap();
+    drag(
+        &mut h,
+        egui::pos2(side.min.x, side.center().y),
+        egui::vec2(-120.0, 0.0),
+    );
+    assert_centred(&mut h);
+}
+
+#[test]
+fn the_filmstrip_and_the_right_panel_resize_by_their_edges_and_remember_it() {
+    let _serial = serial();
+    let f = make_folder(6);
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), Some(settings.path()));
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.step();
+    let side = h.state().side_panel_rect().unwrap();
+    let (strip, _) = h.state().viewer.as_ref().unwrap().strip_rects().unwrap();
+    let (w0, h0) = (side.width(), strip.height());
+    let cell0 = h
+        .state()
+        .viewer
+        .as_ref()
+        .unwrap()
+        .strip_rects()
+        .unwrap()
+        .1
+        .unwrap();
+
+    drag(
+        &mut h,
+        egui::pos2(side.min.x, side.center().y),
+        egui::vec2(-100.0, 0.0),
+    );
+    drag(
+        &mut h,
+        egui::pos2(strip.center().x - 200.0, strip.min.y),
+        egui::vec2(0.0, -60.0),
+    );
+    h.step();
+    let side = h.state().side_panel_rect().unwrap();
+    let (strip, cell) = h.state().viewer.as_ref().unwrap().strip_rects().unwrap();
+    assert!(
+        side.width() > w0 + 80.0,
+        "right panel {w0} -> {}",
+        side.width()
+    );
+    assert!(
+        strip.height() > h0 + 40.0,
+        "filmstrip {h0} -> {}",
+        strip.height()
+    );
+    // Thumbnails grow with the strip; the photo takes the rest.
+    assert!(cell.unwrap().height() > cell0.height() + 40.0);
+    let loupe = h.state().viewer.as_ref().unwrap().loupe_rect().unwrap();
+    assert!(loupe.max.x <= side.min.x + 1.0 && loupe.max.y <= strip.min.y + 1.0);
+    // Nothing large marks the edges: no widget for them in the accessibility tree.
+    assert!(h.query_by_label_contains("resize").is_none());
+
+    let (sw, fh) = (
+        h.state().settings.side_width,
+        h.state().settings.filmstrip_height,
+    );
+    assert!((sw - side.width()).abs() < 2.0 && (fh - strip.height()).abs() < 2.0);
 }

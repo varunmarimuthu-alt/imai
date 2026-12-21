@@ -28,7 +28,8 @@ publish = false
 [workspace.dependencies]
 imai-raw = { path = "crates/imai-raw" }
 imai-cull = { path = "crates/imai-cull" }
-# imai-vision and imai-id join here when a crate first depends on them.
+imai-vision = { path = "crates/imai-vision" }
+# imai-id joins here when a crate first depends on it.
 
 anyhow = "1.0.100"
 thiserror = "2.0.17"
@@ -40,6 +41,8 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 tempfile = "3.23.0"
 xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+quick-xml = "0.42.0"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # No "default_fonts": egui's Ubuntu-Light is under the Ubuntu Font Licence, which is not
 # GPL-compatible. Inter is bundled instead (theme.rs).
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "wgpu", "wayland", "x11"] }

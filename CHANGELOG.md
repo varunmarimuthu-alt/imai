@@ -4,6 +4,61 @@
 
 All notable changes. Versions follow `major.minor.patch`.
 
+## Unreleased — 2.0.0-alpha.4 culling
+
+- **Culling from the keyboard:** P picks, X rejects, U clears, moving on after each decision;
+  1–5 give stars (0 clears) and 6–9 give a red, yellow, green or blue label (the same key again
+  clears it). Ctrl+Z undoes and Ctrl+Shift+Z or Ctrl+Y redoes, for single marks and for
+  "mark all shown". The toolbar shows the photo's stars and label, both clickable.
+- **Filters with counts** in the toolbar: All, Unmarked, Picks, Rejects, and a menu for
+  "3 stars or more" and each label. The filmstrip and arrow keys follow the filter.
+- **Your picks are copied as you cull.** The first decision asks where keepers go; each pick is
+  then copied into `Picks/` in that folder at once, read back from the drive and checked, with
+  its JPEG and an XMP sidecar holding the stars and label (Lightroom, Bridge and darktable read
+  it). Change your mind and Imai moves its copy; clear a mark and its copy goes. An XMP already
+  on the card is copied and merged, keeping every tag another program wrote. Prefer to copy at
+  the end? Settings → Saving → "When I save". Rejects can be copied too, into `Rejects/`.
+- **Never silent:** the status bar names every file copied, updated or removed; click it for the
+  whole list. Anything that fails stays in a red banner until you dismiss it.
+- **Pick up where you left off:** the marks and the list of copies live in the output folder
+  (`imai-session.json`), so reopening the folder or card resumes there, and photos marked while
+  the drive was unplugged are copied when it is back. Decisions from 2.0.0-alpha.3 carry over.
+- **Import from a card** (Ctrl+I): copy a card to your photo folder and, if you like, a backup
+  folder, renamed `2026-12-01_0001_DSC_0001.NEF` (or your own pattern from {date}, {seq} and
+  {name}), a folder for each day, RAW and JPEG kept together. Photos imported before are skipped.
+  Progress, speed and a verify result are shown, and the card is never changed. Opening a card
+  to cull it directly is now File → Open card.
+- **Safer copies:** Imai only ever replaces or removes files it wrote itself and that nobody has
+  changed since; a file of the same name that isn't Imai's gets the next free number
+  (`DSC_0001-2.NEF`) instead of being touched. Every pick is saved, including pre-capture JPEGs
+  hidden by the Standalone JPEGs setting. Leftover temporary files from a crash are cleaned up.
+- **Panels sit beside the photo, never over it:** Histogram, Info (camera, lens and exposure)
+  and Close-up are stacked in a panel on the right, in that order. Each folds to its header or
+  closes (the toolbar buttons bring it back), and the choice is kept. Panels no longer float.
+- **Faster on cards:** each card file is read once for its preview, details and histogram, and
+  the Close-up waits a moment on a photo before decoding its full preview.
+- **Sidecars for your editor:** Settings → Image editors asks which programs you edit in
+  (Lightroom Classic, Camera Raw, Capture One, darktable, digiKam, Photo Mechanic, ON1 or other;
+  tick as many as you use). Most read `DSC_0001.xmp`; digiKam gets `DSC_0001.NEF.xmp` and its own
+  colour-label field; Capture One also gets its colour tag. Changing the choice updates the
+  sidecars Imai already wrote.
+- **The histogram is from the RAW data.** The camera's JPEG is used only when the RAW can't be
+  read, and the line above the graph says which one you are looking at.
+- **Sharpness:** every photo gets a score out of 100, measured at the camera's focus point (or the
+  middle of the frame), shown in the filmstrip and in Info. Frames shot within a second of each
+  other form a burst: a line joins them in the filmstrip, the sharpest is marked "Sharpest",
+  and Info says "frame 4 of 24 · sharpest: DSC_8100". Scoring runs in the background, the
+  photos around you first.
+- **Resize everything:** drag the right panel's left edge or the filmstrip's top edge (a thin
+  line shows on hover; there are no buttons). Thumbnails grow with the filmstrip, the histogram
+  and close-up fit the panel, the photo takes the rest, and the sizes are kept.
+- **The filmstrip keeps the shown photo in its middle,** right under the photo.
+- **Fixes from an independent review:** a second card with the same file names no longer takes
+  over the first card's marks or copies; Imai never removes anything outside `Picks/` and
+  `Rejects/`; an output folder that is a drive's mount point is refused; a sidecar Imai wrote
+  and you deleted is written again; an import stopped part-way keeps its numbering, and a backup
+  that failed is retried next time; opening an output folder no longer pauses the window.
+
 ## Unreleased — 2.0.0-alpha.3 viewer
 
 - **Open a folder or a card** (File → Open folder, Import card, or `imai <folder>`), with

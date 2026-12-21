@@ -16,6 +16,8 @@ pub enum Purpose {
     Card,
     /// Choose where keepers are saved.
     Save,
+    /// Choose a folder for the Import window.
+    Import(crate::import::Target),
 }
 
 impl Purpose {
@@ -23,8 +25,9 @@ impl Purpose {
     pub fn title(self) -> &'static str {
         match self {
             Self::Open => "Open folder",
-            Self::Card => "Import card",
+            Self::Card => "Open card",
             Self::Save => "Save keepers to",
+            Self::Import(t) => t.title(),
         }
     }
 
@@ -33,6 +36,7 @@ impl Purpose {
         match self {
             Self::Open | Self::Card => "Open",
             Self::Save => "Save here",
+            Self::Import(_) => "Use this folder",
         }
     }
 }
@@ -146,8 +150,10 @@ impl Picker {
             self.places_rx = None;
             changed = true;
             // Import card: go straight to the first card, if there is one.
-            if self.purpose == Purpose::Card
-                && let Some(card) = self.places.iter().find(|p| p.removable)
+            if matches!(
+                self.purpose,
+                Purpose::Card | Purpose::Import(crate::import::Target::Card)
+            ) && let Some(card) = self.places.iter().find(|p| p.removable)
             {
                 let path = card.path.clone();
                 self.go(path);

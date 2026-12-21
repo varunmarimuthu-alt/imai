@@ -62,6 +62,10 @@ pub enum CullError {
     /// another program writing it). Nothing was published.
     #[error("{0} changed or disappeared while it was being copied; it was not saved")]
     SourceChanged(PathBuf),
+    /// One of Imai's own files (a copy, its sidecar, the session or an XMP) is not what Imai
+    /// recorded: it was changed or replaced since, so Imai leaves it alone.
+    #[error("{0} was changed since Imai wrote it; it was left as it is")]
+    NotOwn(PathBuf),
     /// A file-system operation failed.
     #[error("{op} {path}: {source}")]
     Io {
@@ -98,6 +102,10 @@ impl CullError {
             ),
             Self::SourceChanged(p) => format!(
                 "{} changed or disappeared while it was being copied; it was not saved",
+                name(p)
+            ),
+            Self::NotOwn(p) => format!(
+                "{} was changed since Imai wrote it; it was left as it is",
                 name(p)
             ),
             Self::Io { op, path, source } => format!("{op} {}: {source}", name(path)),
@@ -496,6 +504,186 @@ impl GuardedWriter {
         Ok(path)
     }
 
+    /// Writes `bytes` to one of Imai's own files at `dest` (the session record, an XMP sidecar
+    /// next to a copy), replacing it. This is the one exception to "never overwrite", allowed
+    /// by the owner for Imai's own files only (CLAUDE.md rule 4):
+    ///
+    /// - `expect` is the xxHash3-128 of what is there now, as Imai last wrote or read it. A
+    ///   file that differs (changed by someone else since) is refused with
+    ///   [`CullError::NotOwn`]; `None` means the file must not exist yet.
+    /// - The new contents go to a temporary file, are flushed, and are renamed over the old
+    ///   file, so a crash leaves either the old or the new version, never a mix.
+    /// - Links are refused: the target must be a plain file with no other name.
+    ///
+    /// Returns the final path and the new contents' hash.
+    ///
+    /// # Errors
+    /// Any [`CullError`]; on error the existing file is unchanged.
+    pub fn replace_own(
+        &self,
+        dest: &Path,
+        bytes: &[u8],
+        expect: Option<u128>,
+    ) -> Result<(PathBuf, u128), CullError> {
+        let (dir_parts, name) = split_destination(dest)?;
+        let dir = self.ensure_dir(&dir_parts)?;
+        let target = dir.join(&name);
+        // Ok(true): Imai's file is there as recorded; Ok(false): nothing there (never written,
+        // or deleted by the user since: written afresh, never over anything).
+        let check_current = |target: &Path| -> Result<bool, CullError> {
+            match (fs::symlink_metadata(target), expect) {
+                (Err(e), _) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+                (Err(e), _) => Err(io_err("inspect", target)(e)),
+                (Ok(_), None) => Err(CullError::Exists(target.to_path_buf())),
+                (Ok(m), Some(want)) => {
+                    if !m.file_type().is_file() || !same_plain_file(None, &m) {
+                        return Err(CullError::NotOwn(target.to_path_buf()));
+                    }
+                    let (_, have) = hash_cached(target).map_err(io_err("read", target))?;
+                    if have == want {
+                        Ok(true)
+                    } else {
+                        Err(CullError::NotOwn(target.to_path_buf()))
+                    }
+                }
+            }
+        };
+        check_current(&target)?;
+        let (tmp, mut file) = new_temp(&dir)?;
+        let result = file
+            .write_all(bytes)
+            .map_err(io_err("write", &tmp))
+            .and_then(|()| file.sync_all().map_err(io_err("fsync", &tmp)))
+            .and_then(|()| {
+                drop(file);
+                // Checked again right before the swap, to keep the window small.
+                if check_current(&target)? {
+                    fs::rename(&tmp, &target).map_err(io_err("replace", &target))
+                } else {
+                    publish_no_replace(&tmp, &target)
+                }
+            });
+        if let Err(e) = result {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+        sync_dir(&dir);
+        Ok((target, xxhash_rust::xxh3::xxh3_128(bytes)))
+    }
+
+    /// Removes one of Imai's own copies at `dest` (relative to the output root), only if it is
+    /// a plain file with no other name whose xxHash3-128 is `expect` (as Imai recorded when it
+    /// copied it). A file that is already gone counts as removed. Anything else is left alone
+    /// with [`CullError::NotOwn`]. Never touches the input: `dest` is resolved inside the output
+    /// folder like every write.
+    ///
+    /// # Errors
+    /// [`CullError::NotOwn`] if the file differs from Imai's record, or any other [`CullError`].
+    pub fn remove_own(&self, dest: &Path, expect: u128) -> Result<(), CullError> {
+        let (dir_parts, name) = split_destination(dest)?;
+        let Some(dir) = self.existing_dir(&dir_parts)? else {
+            return Ok(());
+        };
+        let target = dir.join(&name);
+        let m = match fs::symlink_metadata(&target) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(io_err("inspect", &target)(e)),
+        };
+        if !m.file_type().is_file() || !same_plain_file(None, &m) {
+            return Err(CullError::NotOwn(target));
+        }
+        let (_, have) = hash_cached(&target).map_err(io_err("read", &target))?;
+        if have != expect {
+            return Err(CullError::NotOwn(target));
+        }
+        fs::remove_file(&target).map_err(io_err("remove", &target))?;
+        sync_dir(&dir);
+        Ok(())
+    }
+
+    /// The first free name for `dest`: `dest` itself, else `stem-2.ext`, `stem-3.ext`, …
+    /// (never stacking numbers: `DSC_1-2.NEF` is followed by `DSC_1-3.NEF`).
+    ///
+    /// # Errors
+    /// [`CullError::BadDestination`] for a destination that is not a plain relative path.
+    pub fn next_free(&self, dest: &Path) -> Result<PathBuf, CullError> {
+        let (dir_parts, _) = split_destination(dest)?;
+        let dir = self.existing_dir(&dir_parts)?;
+        let taken = |p: &Path| {
+            dir.as_ref().is_some_and(|d| {
+                p.file_name()
+                    .is_some_and(|n| fs::symlink_metadata(d.join(n)).is_ok())
+            })
+        };
+        if !taken(dest) {
+            return Ok(dest.to_path_buf());
+        }
+        for n in 2..100_000u32 {
+            let candidate = numbered(dest, n);
+            if !taken(&candidate) {
+                return Ok(candidate);
+            }
+        }
+        Err(CullError::Exists(dest.to_path_buf()))
+    }
+
+    /// Removes temporary files (`.imai-tmp-*`) older than `age` anywhere in the output folder:
+    /// leftovers of a crash or a pulled drive. Newer ones may belong to another Imai at work and
+    /// are left. Returns how many were removed.
+    pub fn clean_stale_temps(&self, age: std::time::Duration) -> usize {
+        let mut removed = 0;
+        let mut stack = vec![self.output.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(read) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for e in read.flatten() {
+                let Ok(t) = e.file_type() else { continue };
+                let path = e.path();
+                if t.is_dir() {
+                    stack.push(path);
+                } else if t.is_file()
+                    && e.file_name().to_string_lossy().starts_with(".imai-tmp-")
+                    && e.metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|m| m.elapsed().ok())
+                        .is_some_and(|d| d > age)
+                    && fs::remove_file(&path).is_ok()
+                {
+                    removed += 1;
+                }
+            }
+        }
+        if removed > 0 {
+            tracing::info!(op = "clean_temps", removed, "stale temporary files removed");
+        }
+        removed
+    }
+
+    /// Resolves `output/parts…` if it exists (never creating it), checked like [`Self::ensure_dir`].
+    fn existing_dir(&self, parts: &[OsString]) -> Result<Option<PathBuf>, CullError> {
+        let input_id = match file_id(&self.input) {
+            Ok(id) => Some(id),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(io_err("inspect", &self.input)(e)),
+        };
+        let mut cur = self.output.clone();
+        for part in parts {
+            let next = cur.join(part);
+            match fs::symlink_metadata(&next) {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(io_err("inspect", &next)(e)),
+            }
+            let resolved = fs::canonicalize(&next).map_err(io_err("resolve", &next))?;
+            self.check_folder(&resolved, input_id.as_ref())?;
+            cur = resolved;
+        }
+        Ok(Some(cur))
+    }
+
     /// Writes `bytes` to `dest` (relative to the output root). Returns the final path.
     ///
     /// # Errors
@@ -556,19 +744,29 @@ impl GuardedWriter {
                 Err(e) => return Err(io_err("inspect", &next)(e)),
             }
             let resolved = fs::canonicalize(&next).map_err(io_err("resolve", &next))?;
-            self.check_inside(&resolved)?;
-            // Same folder as the input under another path (a bind mount inside the output).
-            if let Some(input_id) = &input_id
-                && file_id(&resolved).map_err(io_err("inspect", &resolved))? == *input_id
-            {
-                return Err(CullError::Escapes(resolved));
-            }
-            if !resolved.is_dir() {
-                return Err(CullError::Escapes(resolved));
-            }
+            self.check_folder(&resolved, input_id.as_ref())?;
             cur = resolved;
         }
         Ok(cur)
+    }
+
+    /// A folder inside the output that Imai may write in or remove from: inside the output and
+    /// not the input by path, not the input's folder under another path, not a mount point (a
+    /// bind mount of some folder of the card would otherwise pass both), and a folder.
+    fn check_folder(&self, resolved: &Path, input_id: Option<&FileId>) -> Result<(), CullError> {
+        self.check_inside(resolved)?;
+        if let Some(input_id) = input_id
+            && file_id(resolved).map_err(io_err("inspect", resolved))? == *input_id
+        {
+            return Err(CullError::Escapes(resolved.to_path_buf()));
+        }
+        if resolved != self.output && mounts::is_mount_point(resolved) {
+            return Err(CullError::Escapes(resolved.to_path_buf()));
+        }
+        if !resolved.is_dir() {
+            return Err(CullError::Escapes(resolved.to_path_buf()));
+        }
+        Ok(())
     }
 
     fn check_inside(&self, resolved: &Path) -> Result<(), CullError> {
@@ -844,6 +1042,26 @@ fn same_plain_file(_before: Option<&fs::Metadata>, _opened: &fs::Metadata) -> bo
     true
 }
 
+/// `dir/DSC_1.NEF` → `dir/DSC_1-n.NEF`.
+pub fn numbered(dest: &Path, n: u32) -> PathBuf {
+    let stem = dest.file_stem().map(|s| s.to_string_lossy().into_owned());
+    let ext = dest.extension().map(|s| s.to_string_lossy().into_owned());
+    let name = match (stem, ext) {
+        (Some(s), Some(e)) => format!("{s}-{n}.{e}"),
+        (Some(s), None) => format!("{s}-{n}"),
+        _ => format!("file-{n}"),
+    };
+    dest.with_file_name(name)
+}
+
+/// xxHash3-128 of a file, read through the cache (for checking Imai's own files).
+///
+/// # Errors
+/// If the file cannot be read.
+pub fn hash_file(path: &Path) -> io::Result<u128> {
+    hash_cached(path).map(|(_, h)| h)
+}
+
 /// A CSV field, quoted when it holds a comma, quote or line break.
 fn csv_field(s: &str) -> String {
     if s.contains([',', '"', '\n', '\r']) {
@@ -862,7 +1080,7 @@ fn utc_now() -> String {
 }
 
 /// Seconds since 1970 as `YYYY-MM-DDTHH:MM:SSZ` (Howard Hinnant's civil-from-days).
-fn utc_text(secs: u64) -> String {
+pub(crate) fn utc_text(secs: u64) -> String {
     let days = i64::try_from(secs / 86_400).unwrap_or(0);
     let rem = secs % 86_400;
     let z = days + 719_468;
@@ -980,15 +1198,22 @@ fn resolve_planned(path: &Path) -> Result<(PathBuf, Vec<OsString>), CullError> {
 /// FAT/exFAT, bind mounts, hard-linked mount points) compare equal. On Windows the canonical
 /// path already carries the on-disk case and resolves junctions and links, so it is the
 /// identity.
+/// A folder's identity (see [`file_id`]).
 #[cfg(unix)]
-fn file_id(path: &Path) -> io::Result<(u64, u64)> {
+type FileId = (u64, u64);
+/// A folder's identity (see [`file_id`]).
+#[cfg(not(unix))]
+type FileId = PathBuf;
+
+#[cfg(unix)]
+fn file_id(path: &Path) -> io::Result<FileId> {
     use std::os::unix::fs::MetadataExt as _;
     let meta = fs::metadata(path)?;
     Ok((meta.dev(), meta.ino()))
 }
 
 #[cfg(not(unix))]
-fn file_id(path: &Path) -> io::Result<PathBuf> {
+fn file_id(path: &Path) -> io::Result<FileId> {
     fs::canonicalize(path)
 }
 
@@ -1174,5 +1399,59 @@ mod tests {
         assert!(check_no_overlap(a, Path::new("/x/card/out")).is_err());
         assert!(check_no_overlap(a, Path::new("/x")).is_err());
         assert!(check_no_overlap(a, Path::new("/x/card-out")).is_ok());
+    }
+}
+
+/// Mount points, so a folder inside the output that is another mount (a bind mount of a card
+/// folder, say) is refused. Linux reads `/proc/self/mountinfo`; elsewhere, junctions and links
+/// are already resolved by canonicalising, and the identity check covers the rest.
+mod mounts {
+    use std::path::Path;
+
+    /// Whether `dir` (canonical) is a mount point.
+    #[cfg(target_os = "linux")]
+    pub(super) fn is_mount_point(dir: &Path) -> bool {
+        let Ok(info) = std::fs::read_to_string("/proc/self/mountinfo") else {
+            return false;
+        };
+        info.lines()
+            .filter_map(|l| l.split(' ').nth(4))
+            .any(|m| Path::new(&unescape(m)) == dir)
+    }
+
+    /// Whether `dir` is a mount point (not checked on this system).
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn is_mount_point(_dir: &Path) -> bool {
+        false
+    }
+
+    /// mountinfo writes space, tab, newline and backslash as `\ooo`.
+    #[cfg(target_os = "linux")]
+    fn unescape(s: &str) -> String {
+        let b = s.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'\\'
+                && i + 3 < b.len()
+                && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c))
+            {
+                out.push((b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0'));
+                i += 4;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    mod tests {
+        #[test]
+        fn root_is_a_mount_point_and_escapes_decode() {
+            assert!(super::is_mount_point(std::path::Path::new("/")));
+            assert_eq!(super::unescape("/media/my\\040card"), "/media/my card");
+        }
     }
 }

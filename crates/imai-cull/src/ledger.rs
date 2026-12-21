@@ -1,0 +1,926 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The ledger: every file Imai has written into an output folder, and the reconciler that
+//! makes the folder match the marks.
+//!
+//! The output folder holds `Picks/` and `Rejects/`, each mirroring the opened folder's layout,
+//! and `imai-session.json` (the marks and this ledger, with a schema version). A photo's files
+//! are its original (a RAW, or a standalone JPEG), its sidecars (the camera's JPEG, an XMP) and
+//! an XMP Imai writes for its rating and label.
+//!
+//! Reconciling one photo:
+//! 1. Work out where it belongs: `Picks/` if picked, `Rejects/` if rejected and rejects are
+//!    copied, nowhere otherwise.
+//! 2. If it is not there yet, copy the original and sidecars there (verified copies, see
+//!    [`GuardedWriter::copy_file`]). A different file already at a name gets the next free
+//!    number (`-2`, `-3`…). An identical one is recorded as *found*, not as Imai's.
+//! 3. Write the rating and label into its XMP there, merging with what the XMP already holds.
+//! 4. Only then remove Imai's earlier copies elsewhere, each only if it still has the hash Imai
+//!    recorded. Files Imai found, or that were changed since, are left alone.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::book::{Decision, Entry, Marks};
+use crate::writer::{CopyReceipt, CopyStatus, CullError, GuardedWriter, numbered};
+use crate::xmp::{self, XmpMarks};
+
+/// The session file's name, at the output folder's top.
+pub const SESSION_FILE: &str = "imai-session.json";
+/// The schema this version writes. A newer file is not opened (it may hold things this
+/// version would drop).
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Where a photo's copies go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Bin {
+    /// `Picks/`.
+    Picks,
+    /// `Rejects/`.
+    Rejects,
+}
+
+impl Bin {
+    /// The folder name.
+    pub fn dir(self) -> &'static str {
+        match self {
+            Self::Picks => "Picks",
+            Self::Rejects => "Rejects",
+        }
+    }
+}
+
+/// What kind of file a ledger line is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// The RAW or standalone JPEG.
+    Original,
+    /// A copied sidecar (the camera's JPEG).
+    Sidecar,
+    /// An XMP Imai wrote next to the copy for its rating and label. Removed again when the
+    /// photo has neither.
+    Xmp,
+    /// An XMP copied from the card (another program's), with Imai's values merged in. Kept
+    /// while the photo is in this bin.
+    #[serde(rename = "xmp_copy")]
+    XmpCopy,
+}
+
+/// One file in the output folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnFile {
+    /// Path relative to the output folder, `/`-separated.
+    pub dest: String,
+    /// Which bin it is in.
+    pub bin: Bin,
+    /// What it is.
+    pub kind: Kind,
+    /// Size in bytes.
+    pub bytes: u64,
+    /// xxHash3-128, 32 hex digits.
+    pub xxh3_128: String,
+    /// The file was already there, identical, when Imai went to copy it: it is recorded so it
+    /// is not copied again, but it is not Imai's and is never removed or replaced.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub found: bool,
+    /// The card file it was copied from (its name), for copies; empty for Imai's own XMP.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
+}
+
+impl OwnFile {
+    fn hash(&self) -> Option<u128> {
+        u128::from_str_radix(&self.xxh3_128, 16).ok()
+    }
+}
+
+/// One photo in the session file: the marks and the files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhotoDoc {
+    /// The marks and which file they belong to.
+    #[serde(flatten)]
+    pub entry: Entry,
+    /// Files in the output folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<OwnFile>,
+}
+
+/// Settings kept with the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SessionSettings {
+    /// Copy rejects into `Rejects/` (otherwise rejects are only marked).
+    #[serde(default)]
+    pub copy_rejects: bool,
+    /// Which XMP sidecars to write, for the editors the user works with.
+    #[serde(default)]
+    pub sidecars: Sidecars,
+}
+
+/// The XMP sidecars written next to each copy, chosen from the editors in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sidecars {
+    /// `DSC_0001.xmp`: Lightroom, Camera Raw, Bridge, Capture One, darktable (on import),
+    /// Photo Mechanic, ON1 and most others.
+    #[serde(default = "yes")]
+    pub stem: bool,
+    /// `DSC_0001.NEF.xmp`: digiKam's default.
+    #[serde(default)]
+    pub with_extension: bool,
+    /// Extra colour-label fields.
+    #[serde(default)]
+    pub extras: xmp::Extras,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Sidecars {
+    fn default() -> Self {
+        Self {
+            stem: true,
+            with_extension: false,
+            extras: xmp::Extras::default(),
+        }
+    }
+}
+
+impl Sidecars {
+    /// The sidecar names for a copy at `original` (output-relative).
+    pub fn names(self, original: &Path) -> Vec<PathBuf> {
+        let mut v = Vec::new();
+        if self.stem {
+            v.push(original.with_file_name(xmp_name(original)));
+        }
+        if self.with_extension {
+            let name = format!("{}.xmp", file_name(original));
+            v.push(original.with_file_name(name));
+        }
+        v
+    }
+}
+
+/// The session file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionDoc {
+    /// [`SCHEMA_VERSION`] when written.
+    pub schema_version: u32,
+    /// The Imai version that wrote it.
+    #[serde(default)]
+    pub written_by: String,
+    /// Settings.
+    #[serde(default)]
+    pub settings: SessionSettings,
+    /// Marked photos, and photos with files, by photo id (path relative to the opened folder
+    /// and size: `DCIM/DSC_0001.NEF|52428800`).
+    #[serde(default)]
+    pub photos: BTreeMap<String, PhotoDoc>,
+    /// Files whose photo is no longer marked but which Imai could not remove (changed since, or
+    /// the removal failed): kept so a later reconcile can try again or report them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orphans: Vec<OwnFile>,
+}
+
+/// Why a session file could not be opened.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    /// Written by a newer Imai.
+    #[error(
+        "this output folder's session was written by a newer Imai (schema {0}); update Imai to continue it"
+    )]
+    Newer(u32),
+    /// Not valid JSON for a session.
+    #[error("the session file is damaged: {0}")]
+    Damaged(String),
+    /// Reading it failed.
+    #[error("the session file could not be read: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+impl SessionDoc {
+    /// An empty session.
+    pub fn new(settings: SessionSettings) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            written_by: env!("CARGO_PKG_VERSION").to_owned(),
+            settings,
+            photos: BTreeMap::new(),
+            orphans: Vec::new(),
+        }
+    }
+
+    /// Parses a session file.
+    ///
+    /// # Errors
+    /// [`SessionError::Newer`] or [`SessionError::Damaged`].
+    pub fn parse(bytes: &[u8]) -> Result<Self, SessionError> {
+        #[derive(Deserialize)]
+        struct Head {
+            schema_version: u32,
+        }
+        let head: Head =
+            serde_json::from_slice(bytes).map_err(|e| SessionError::Damaged(e.to_string()))?;
+        if head.schema_version > SCHEMA_VERSION {
+            return Err(SessionError::Newer(head.schema_version));
+        }
+        serde_json::from_slice(bytes).map_err(|e| SessionError::Damaged(e.to_string()))
+    }
+
+    /// Reads `output/imai-session.json`, if there is one (a plain read; nothing is written).
+    ///
+    /// # Errors
+    /// As [`SessionDoc::parse`], or if the file exists but cannot be read.
+    pub fn load(output: &Path) -> Result<Option<(Self, u128)>, SessionError> {
+        match std::fs::read(output.join(SESSION_FILE)) {
+            Ok(b) => Ok(Some((Self::parse(&b)?, xxhash_rust::xxh3::xxh3_128(&b)))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The marks, for [`crate::book::Book::from_entries`].
+    pub fn entries(&self) -> BTreeMap<String, Entry> {
+        self.photos
+            .iter()
+            .filter(|(_, p)| !p.entry.marks.is_empty())
+            .map(|(rel, p)| (rel.clone(), p.entry.clone()))
+            .collect()
+    }
+
+    /// Pretty JSON.
+    pub fn to_json(&self) -> Vec<u8> {
+        let mut v = serde_json::to_vec_pretty(self).unwrap_or_default();
+        v.push(b'\n');
+        v
+    }
+}
+
+impl crate::book::HasBytes for PhotoDoc {
+    fn bytes(&self) -> u64 {
+        self.entry.bytes
+    }
+}
+
+/// The card files of one photo, as read when the folder was opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    /// Path relative to the opened folder, `/`-separated (the original's).
+    pub rel: String,
+    /// The original.
+    pub path: PathBuf,
+    /// Its size.
+    pub bytes: u64,
+    /// Its capture time, if known.
+    pub captured: Option<String>,
+    /// Sidecars next to it (the camera's JPEG, an XMP), copied with it.
+    pub sidecars: Vec<PathBuf>,
+}
+
+impl Source {
+    /// The id it is filed under (relative path and size).
+    pub fn id(&self) -> String {
+        crate::book::photo_id(&self.rel, self.bytes)
+    }
+}
+
+/// One thing the writer did or failed to do, for the status line. Every write is reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// A verified copy was made.
+    Copied {
+        /// Output-relative path.
+        dest: String,
+        /// Read back from the drive (not the cache).
+        from_disk: bool,
+    },
+    /// An identical file was already there.
+    AlreadyThere {
+        /// Output-relative path.
+        dest: String,
+    },
+    /// An XMP sidecar was written or updated.
+    Xmp {
+        /// Output-relative path.
+        dest: String,
+    },
+    /// Imai's earlier copy was removed (the photo moved to another bin or was unmarked).
+    Removed {
+        /// Output-relative path.
+        dest: String,
+    },
+    /// A file was left as it was: changed since Imai wrote it, or found there.
+    Left {
+        /// Output-relative path.
+        dest: String,
+        /// Why.
+        why: String,
+    },
+    /// The session file was written.
+    SessionSaved,
+    /// Something failed. Nothing is silent: the UI shows these until dismissed.
+    Failed {
+        /// The photo or file it concerns (a name, never a full path).
+        what: String,
+        /// The error.
+        error: String,
+    },
+}
+
+impl Event {
+    /// Whether this is a failure.
+    pub fn is_failure(&self) -> bool {
+        matches!(self, Self::Failed { .. })
+    }
+}
+
+/// Where a photo belongs with these marks.
+pub fn bin_for(marks: Marks, settings: SessionSettings) -> Option<Bin> {
+    match marks.decision {
+        Some(Decision::Pick) => Some(Bin::Picks),
+        Some(Decision::Reject) if settings.copy_rejects => Some(Bin::Rejects),
+        _ => None,
+    }
+}
+
+fn slash(p: &Path) -> String {
+    p.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn is_xmp(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xmp"))
+}
+
+/// `Picks/sub/DSC_1.NEF` from bin and the photo's relative path, with the file name replaced.
+fn dest_in(bin: Bin, rel: &str, name: &str) -> PathBuf {
+    let mut p = PathBuf::from(bin.dir());
+    let rel = Path::new(rel);
+    if let Some(parent) = rel.parent() {
+        p.push(parent);
+    }
+    p.push(name);
+    p
+}
+
+/// The XMP name next to an original: `DSC_1.NEF` → `DSC_1.xmp` (as Lightroom names it).
+fn xmp_name(original: &Path) -> String {
+    let stem = original
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    format!("{stem}.xmp")
+}
+
+/// The ledger and the session file it is kept in.
+#[derive(Debug)]
+pub struct Ledger {
+    doc: SessionDoc,
+    /// Hash of the session file on disk, as last written or read (`None`: no file yet).
+    on_disk: Option<u128>,
+}
+
+impl Ledger {
+    /// The ledger for an output folder: its session file if it has one, else an empty one.
+    ///
+    /// # Errors
+    /// [`SessionError`] if the file is newer or damaged; the caller should not write to this
+    /// folder then.
+    pub fn open(output: &Path, settings: SessionSettings) -> Result<Self, SessionError> {
+        Ok(match SessionDoc::load(output)? {
+            Some((mut doc, hash)) => {
+                doc.photos = crate::book::rekey(std::mem::take(&mut doc.photos));
+                Self {
+                    doc,
+                    on_disk: Some(hash),
+                }
+            }
+            None => Self {
+                doc: SessionDoc::new(settings),
+                on_disk: None,
+            },
+        })
+    }
+
+    /// The session document.
+    pub fn doc(&self) -> &SessionDoc {
+        &self.doc
+    }
+
+    /// Changes the settings (applied at the next reconcile of each photo).
+    pub fn set_settings(&mut self, s: SessionSettings) {
+        self.doc.settings = s;
+    }
+
+    /// Records a photo's marks (no disk access).
+    pub fn set_marks(&mut self, src: &Source, marks: Marks) {
+        let p = self.doc.photos.entry(src.id()).or_insert_with(|| PhotoDoc {
+            entry: Entry {
+                bytes: src.bytes,
+                captured: src.captured.clone(),
+                marks: Marks::default(),
+            },
+            files: Vec::new(),
+        });
+        p.entry.bytes = src.bytes;
+        p.entry.captured.clone_from(&src.captured);
+        p.entry.marks = marks;
+    }
+
+    /// The photo's recorded marks, by photo id.
+    pub fn marks(&self, id: &str) -> Marks {
+        self.doc
+            .photos
+            .get(id)
+            .map(|p| p.entry.marks)
+            .unwrap_or_default()
+    }
+
+    /// Makes the output folder match the photo's recorded marks. Returns what was done.
+    pub fn reconcile(&mut self, w: &GuardedWriter, src: &Source) -> Vec<Event> {
+        let mut events = Vec::new();
+        let id = src.id();
+        let marks = self.marks(&id);
+        let want = bin_for(marks, self.doc.settings);
+        let mut files = self
+            .doc
+            .photos
+            .get_mut(&id)
+            .map(|p| std::mem::take(&mut p.files))
+            .unwrap_or_default();
+        let mut receipts = Vec::new();
+
+        let original_in = |files: &[OwnFile], bin: Bin| {
+            files
+                .iter()
+                .find(|f| f.bin == bin && f.kind == Kind::Original)
+                .map(|f| PathBuf::from(&f.dest))
+        };
+        if let Some(bin) = want {
+            match original_in(&files, bin) {
+                None => copy_in(w, src, bin, &mut files, &mut receipts, &mut events),
+                // Sidecars that failed to copy before are tried again.
+                Some(orig) => {
+                    copy_sidecars(w, src, bin, &orig, &mut files, &mut receipts, &mut events);
+                }
+            }
+            // A copy that lands where an orphan of Imai's is (an earlier copy whose removal
+            // failed) takes it back as Imai's own, so it is not removed later.
+            for f in &mut files {
+                if let Some(i) = self
+                    .doc
+                    .orphans
+                    .iter()
+                    .position(|o| o.dest == f.dest && o.xxh3_128 == f.xxh3_128)
+                {
+                    self.doc.orphans.remove(i);
+                    f.found = false;
+                }
+            }
+            if original_in(&files, bin).is_some() {
+                write_xmp(
+                    w,
+                    bin,
+                    marks,
+                    self.doc.settings.sidecars,
+                    &mut files,
+                    &mut events,
+                );
+            }
+        }
+        // Earlier copies in the other bin (or all, if unmarked): only once the photo is safely
+        // in its new bin. If that copy failed, the earlier one stays.
+        let placed = want.is_none_or(|bin| original_in(&files, bin).is_some());
+        let mut kept = Vec::with_capacity(files.len());
+        for f in files {
+            if Some(f.bin) == want || !placed {
+                kept.push(f);
+            } else if !remove(w, &f, &mut events) {
+                self.doc.orphans.push(f);
+            }
+        }
+        if let Some(p) = self.doc.photos.get_mut(&id) {
+            p.files = kept;
+            if p.files.is_empty() && p.entry.marks.is_empty() {
+                self.doc.photos.remove(&id);
+            }
+        }
+        if !receipts.is_empty()
+            && let Err(e) = w.append_checksums(&receipts)
+        {
+            events.push(Event::Failed {
+                what: crate::writer::CHECKSUM_FILE.to_owned(),
+                error: e.log_text(),
+            });
+        }
+        events
+    }
+
+    /// Tries again to remove orphaned files (Imai's, whose photo is no longer marked).
+    pub fn retry_orphans(&mut self, w: &GuardedWriter) -> Vec<Event> {
+        let mut events = Vec::new();
+        let orphans = std::mem::take(&mut self.doc.orphans);
+        for f in orphans {
+            // Never one a photo's record refers to now.
+            let live = self
+                .doc
+                .photos
+                .values()
+                .any(|p| p.files.iter().any(|x| x.dest == f.dest));
+            if live {
+                continue;
+            }
+            if !remove(w, &f, &mut events) {
+                self.doc.orphans.push(f);
+            }
+        }
+        events
+    }
+
+    /// Writes the session file (replacing Imai's previous one, only if it is unchanged).
+    ///
+    /// # Errors
+    /// Any [`CullError`]: [`CullError::NotOwn`] if someone else changed the file since.
+    pub fn save(&mut self, w: &GuardedWriter) -> Result<(), CullError> {
+        let (_, hash) =
+            w.replace_own(Path::new(SESSION_FILE), &self.doc.to_json(), self.on_disk)?;
+        self.on_disk = Some(hash);
+        Ok(())
+    }
+}
+
+/// Copies the original and its sidecars into `bin`. On a name taken by a different file, the
+/// whole set moves to the next free number, so the sidecars keep the original's name.
+fn copy_in(
+    w: &GuardedWriter,
+    src: &Source,
+    bin: Bin,
+    files: &mut Vec<OwnFile>,
+    receipts: &mut Vec<CopyReceipt>,
+    events: &mut Vec<Event>,
+) {
+    // The same file that was listed: a second card from the same camera has the same names.
+    match std::fs::metadata(&src.path) {
+        Ok(m) if m.len() == src.bytes => {}
+        _ => {
+            tracing::warn!(op = "cull_copy", file = %file_name(&src.path), "missing or another size since the folder was opened");
+            events.push(Event::Failed {
+                what: file_name(&src.path),
+                error: "it is missing or has another size since the folder was opened; not copied"
+                    .into(),
+            });
+            return;
+        }
+    }
+    let base = dest_in(bin, &src.rel, &file_name(&src.path));
+    let mut n = 1;
+    let original = loop {
+        let dest = if n == 1 {
+            base.clone()
+        } else {
+            numbered(&base, n)
+        };
+        match w.copy_file(&src.path, &dest) {
+            Ok(r) => break (dest, r),
+            Err(CullError::Exists(_)) if n < 10_000 => n += 1,
+            Err(e) => {
+                tracing::error!(op = "cull_copy", file = %file_name(&src.path), error = %e.log_text());
+                events.push(Event::Failed {
+                    what: file_name(&src.path),
+                    error: e.log_text(),
+                });
+                return;
+            }
+        }
+    };
+    let (orig_dest, r) = original;
+    record(
+        files,
+        events,
+        receipts,
+        (bin, Kind::Original, &file_name(&src.path)),
+        &orig_dest,
+        r,
+    );
+    copy_sidecars(w, src, bin, &orig_dest, files, receipts, events);
+}
+
+/// Where a sidecar's copy goes: next to the original's copy, following its number
+/// (`DSC_1-3.NEF` → `DSC_1-3.JPG`). An XMP is named after the original's copy in its own form:
+/// `DSC_1.NEF.xmp` (digiKam, darktable) stays so, `DSC_1.xmp` likewise.
+fn sidecar_dest(src: &Source, orig_dest: &Path, side: &Path) -> PathBuf {
+    if is_xmp(side) {
+        let ext_style = side
+            .file_stem()
+            .is_some_and(|s| Path::new(s).extension().is_some());
+        return if ext_style {
+            orig_dest.with_file_name(format!("{}.xmp", file_name(orig_dest)))
+        } else {
+            orig_dest.with_file_name(xmp_name(orig_dest))
+        };
+    }
+    if file_name(orig_dest) == file_name(&src.path) {
+        return orig_dest.with_file_name(file_name(side));
+    }
+    let stem = orig_dest
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = side
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    orig_dest.with_file_name(format!("{stem}{ext}"))
+}
+
+/// Copies the photo's sidecars that are not in `bin` yet (all of them after a new copy; any
+/// that failed before, on a later reconcile).
+fn copy_sidecars(
+    w: &GuardedWriter,
+    src: &Source,
+    bin: Bin,
+    orig_dest: &Path,
+    files: &mut Vec<OwnFile>,
+    receipts: &mut Vec<CopyReceipt>,
+    events: &mut Vec<Event>,
+) {
+    for side in &src.sidecars {
+        let name = file_name(side);
+        if files.iter().any(|f| f.bin == bin && f.from == name) {
+            continue;
+        }
+        let mut dest = sidecar_dest(src, orig_dest, side);
+        let kind = if is_xmp(side) {
+            Kind::XmpCopy
+        } else {
+            Kind::Sidecar
+        };
+        let result = match w.copy_file(side, &dest) {
+            Err(CullError::Exists(_)) => w.next_free(&dest).and_then(|d| {
+                dest = d;
+                w.copy_file(side, &dest)
+            }),
+            other => other,
+        };
+        match result {
+            Ok(r) => record(files, events, receipts, (bin, kind, &name), &dest, r),
+            Err(e) => {
+                tracing::error!(op = "cull_copy", file = %name, error = %e.log_text());
+                events.push(Event::Failed {
+                    what: name,
+                    error: e.log_text(),
+                });
+            }
+        }
+    }
+}
+
+fn record(
+    files: &mut Vec<OwnFile>,
+    events: &mut Vec<Event>,
+    receipts: &mut Vec<CopyReceipt>,
+    (bin, kind, from): (Bin, Kind, &str),
+    dest: &Path,
+    r: CopyReceipt,
+) {
+    let found = r.status == CopyStatus::AlreadySaved;
+    let dest_s = slash(dest);
+    events.push(if found {
+        Event::AlreadyThere {
+            dest: dest_s.clone(),
+        }
+    } else {
+        Event::Copied {
+            dest: dest_s.clone(),
+            from_disk: r.verified == crate::writer::Verified::FromDisk,
+        }
+    });
+    files.push(OwnFile {
+        dest: dest_s,
+        bin,
+        kind,
+        bytes: r.bytes,
+        xxh3_128: r.hash_hex(),
+        found,
+        from: from.to_owned(),
+    });
+    receipts.push(r);
+}
+
+/// Puts the rating and label into each XMP sidecar the chosen editors read, next to the
+/// original's copy in `bin`, and removes Imai's own sidecars under names no longer chosen.
+fn write_xmp(
+    w: &GuardedWriter,
+    bin: Bin,
+    marks: Marks,
+    sidecars: Sidecars,
+    files: &mut Vec<OwnFile>,
+    events: &mut Vec<Event>,
+) {
+    let Some(orig) = files
+        .iter()
+        .find(|f| f.bin == bin && f.kind == Kind::Original)
+        .map(|f| PathBuf::from(&f.dest))
+    else {
+        return;
+    };
+    let targets: Vec<String> = sidecars.names(&orig).iter().map(|p| slash(p)).collect();
+    for t in &targets {
+        write_one(w, bin, marks, sidecars.extras, t, files, events);
+    }
+    // Imai's own sidecar under a name no longer chosen (the editor setting changed).
+    let stale: Vec<usize> = files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            f.bin == bin && f.kind == Kind::Xmp && !f.found && !targets.contains(&f.dest)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    for i in stale.into_iter().rev() {
+        let f = files.remove(i);
+        if !remove(w, &f, events) {
+            files.push(f);
+        }
+    }
+}
+
+/// One sidecar at `dest`: merged into the file there if Imai has one (its own or copied from
+/// the card), written fresh otherwise, removed if Imai's own and nothing is left to say.
+#[allow(clippy::too_many_lines)] // one sidecar from start to finish; split, the cases hide
+fn write_one(
+    w: &GuardedWriter,
+    bin: Bin,
+    marks: Marks,
+    extras: xmp::Extras,
+    dest: &str,
+    files: &mut Vec<OwnFile>,
+    events: &mut Vec<Event>,
+) {
+    let want = XmpMarks {
+        rating: marks.rating,
+        label: marks.label,
+    };
+    let existing = files.iter().position(|f| {
+        f.bin == bin && matches!(f.kind, Kind::Xmp | Kind::XmpCopy) && f.dest == dest
+    });
+    // Imai's own XMP with nothing left to say: remove it rather than leave an empty one.
+    if let Some(i) = existing
+        && want == XmpMarks::default()
+        && files[i].kind == Kind::Xmp
+        && !files[i].found
+    {
+        let f = files.remove(i);
+        if !remove(w, &f, events) {
+            files.push(f);
+        }
+        return;
+    }
+    let (bytes, expect) = if let Some(i) = existing {
+        let f = &files[i];
+        if f.found {
+            // Not Imai's: leave it.
+            return;
+        }
+        let path = w.output_root().join(&f.dest);
+        let current = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                events.push(Event::Failed {
+                    what: file_name(&path),
+                    error: e.to_string(),
+                });
+                return;
+            }
+        };
+        let extras = xmp::Extras {
+            clear_unchosen: f.kind == Kind::Xmp,
+            ..extras
+        };
+        match xmp::merge_with(&current, want, extras) {
+            // Unchanged: nothing to write.
+            Ok(b) if b == current => return,
+            Ok(b) => (b, f.hash()),
+            Err(e) => {
+                events.push(Event::Left {
+                    dest: f.dest.clone(),
+                    why: e.to_string(),
+                });
+                return;
+            }
+        }
+    } else {
+        if want == XmpMarks::default() {
+            return;
+        }
+        (xmp::fresh_with(want, extras), None)
+    };
+    let dest_path = PathBuf::from(dest);
+    match w.replace_own(&dest_path, &bytes, expect) {
+        Ok((_, hash)) => {
+            events.push(Event::Xmp {
+                dest: dest.to_owned(),
+            });
+            let line = OwnFile {
+                dest: dest.to_owned(),
+                bin,
+                kind: existing.map_or(Kind::Xmp, |i| files[i].kind),
+                bytes: bytes.len() as u64,
+                xxh3_128: format!("{hash:032x}"),
+                found: false,
+                from: existing.map(|i| files[i].from.clone()).unwrap_or_default(),
+            };
+            match existing {
+                Some(i) => files[i] = line,
+                None => files.push(line),
+            }
+        }
+        Err(CullError::Exists(_)) if existing.is_none() => {
+            // Another program's sidecar under this name: recorded as found, left alone.
+            events.push(Event::Left {
+                dest: dest.to_owned(),
+                why: "another program's sidecar is already there".into(),
+            });
+            files.push(OwnFile {
+                dest: dest.to_owned(),
+                bin,
+                kind: Kind::Xmp,
+                bytes: 0,
+                xxh3_128: String::new(),
+                found: true,
+                from: String::new(),
+            });
+        }
+        Err(e) => {
+            tracing::error!(op = "cull_xmp", file = %file_name(&dest_path), error = %e.log_text());
+            if let (Some(i), CullError::NotOwn(_)) = (existing, &e) {
+                // Changed by another program since: no longer Imai's to update.
+                files[i].found = true;
+            }
+            events.push(Event::Failed {
+                what: file_name(&dest_path),
+                error: e.log_text(),
+            });
+        }
+    }
+}
+
+/// Removes one of Imai's files. Returns `true` if it is gone or was never Imai's (nothing left
+/// to track), `false` if it should be kept as an orphan and tried again.
+fn remove(w: &GuardedWriter, f: &OwnFile, events: &mut Vec<Event>) -> bool {
+    // Only ever inside Picks/ or Rejects/ (a hand-edited session cannot point elsewhere).
+    let in_bins = [Bin::Picks, Bin::Rejects]
+        .iter()
+        .any(|b| f.dest.starts_with(&format!("{}/", b.dir())));
+    if !in_bins {
+        events.push(Event::Left {
+            dest: f.dest.clone(),
+            why: "it is outside Picks and Rejects".into(),
+        });
+        return true;
+    }
+    if f.found {
+        events.push(Event::Left {
+            dest: f.dest.clone(),
+            why: "it was there before Imai".into(),
+        });
+        return true;
+    }
+    let Some(hash) = f.hash() else {
+        return true;
+    };
+    match w.remove_own(Path::new(&f.dest), hash) {
+        Ok(()) => {
+            events.push(Event::Removed {
+                dest: f.dest.clone(),
+            });
+            true
+        }
+        Err(CullError::NotOwn(_)) => {
+            events.push(Event::Left {
+                dest: f.dest.clone(),
+                why: "it was changed since Imai wrote it".into(),
+            });
+            true
+        }
+        Err(e) => {
+            tracing::error!(op = "cull_remove", file = %f.dest.rsplit('/').next().unwrap_or_default(), error = %e.log_text());
+            events.push(Event::Failed {
+                what: f.dest.rsplit('/').next().unwrap_or_default().to_owned(),
+                error: e.log_text(),
+            });
+            false
+        }
+    }
+}

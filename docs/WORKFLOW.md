@@ -10,13 +10,30 @@ part's prompt builds its piece of this; when a prompt and this page disagree, as
 update the page.
 
 ```
-open folder / card ──▶ read every file ──▶ cull ──▶ copy keepers ──▶ scorecard
-   (Part 3)            (imai-raw)        (Part 3-5)    (Part 3)       (Part 4, grows later)
+import card (optional) ──▶ open folder / card ──▶ read every file ──▶ cull ──▶ copy keepers ──▶ scorecard
+       (Part 4)                 (Part 3)            (imai-raw)       (Part 3-5)  (Part 3-4)   (grows later)
 ```
+
+## 0. Import a card (optional, Part 4)
+
+File → Import card (Ctrl+I) copies a card to a working folder before culling, for those who
+want the photos on the computer first (`imai_cull::import`, reusable by Ferry):
+
+- the card is the writer's input: read only, never written, renamed or deleted;
+- each photo and its sidecars (same name: the camera's JPEG, an XMP) move together and share
+  one sequence number; names follow a template, default `{date}_{seq}_{name}`
+  (`2026-12-01_0001_DSC_0001.NEF`), filed in a folder per capture day if wanted;
+- an optional backup folder gets a second, independently verified copy from the card;
+- files imported before (same name and size, then the same xxHash3-128) are skipped, and
+  sequence numbers are never reused in that working folder (`imai-imports.json`);
+- every copy is verified as for keepers and listed in `imai-checksums.csv`; the window shows
+  progress, speed and *Verified: N files copied and checked*, or what failed. A card pulled out
+  part-way keeps everything already copied; importing again copies only the rest.
 
 ## 1. Open a folder or a card (Part 3)
 
-- File → Open folder or Import card. The input is read-only, always.
+- File → Open folder or Open card (or cull the folder an import just filled). The input is
+  read-only, always.
 - **Where the files are from decides how they are read.** On a removable card
   (`imai_raw::media::is_removable`, once per folder): files are copied into memory before
   reading (`ReadMode::Copied`), and a banner says *Don't remove the card until the import
@@ -51,22 +68,48 @@ Z 8 files: 1.4 ms per file to open, inspect and make a thumbnail.
 - **Unsupported raw data never blocks culling.** The embedded JPEG is shown and judged; the
   decision applies to the original file.
 
-## 3. Cull (Part 3; bursts and sharpness in Part 4; aids in Part 5)
+## 3. Cull (Parts 3–4; bursts, sharpness and aids later)
 
-Pick, reject or clear, with auto-advance and undo. Bursts are grouped (Part 4); compare and
-survey views, zoom on the focus point, focus peaking and the histogram help judge.
+- **Decide:** P pick, X reject, U clear, moving on after each (auto-advance, in Settings).
+- **Rate and label:** 1–5 stars, 0 clears; 6–9 red, yellow, green, blue (the same key again
+  clears). Both show in the toolbar (clickable) and on the filmstrip.
+- **Undo and redo** (Ctrl+Z; Ctrl+Shift+Z or Ctrl+Y) for single marks and for batches ("mark all
+  shown"), up to 1,000 steps. Undo shows the photo it changed.
+- **Filters** in the toolbar with counts: All, Unmarked, Picks, Rejects, "n stars or more", a
+  label. The filmstrip and arrow keys follow the filter; a photo that stops matching (picked
+  while showing Unmarked) is left behind as you move on.
+- A mark belongs to one file: its relative path, size and capture time. Another card's
+  `DSC_0001.NEF` at the same path starts unmarked.
+
+Bursts, compare and survey views, focus peaking and the like come in later parts.
 
 Focus boxes are shown only where Imai is sure of them: not in automatic AF-area modes (Nikon
 Auto, Canon Auto / Face + Tracking / Whole Area, Sony Wide), not for Canon compacts.
 
-## 4. Save (Part 3)
+## 4. Save (Parts 3–4)
 
-Keepers are **copied, never moved**, through `GuardedWriter`, into the chosen output folder:
+The first decision asks for the output folder (closing the chooser keeps the marks and shows a
+banner until one is chosen). From then on one writer thread per output folder
+(`imai_cull::worker`) makes the folder match the marks:
 
-- a RAW keeper copies the **RAW file**, even when only its JPEG could be shown (HE*, damaged
-  raw data). Its JPEG partner is copied too, if there was one;
-- a pre-capture JPEG keeper copies the JPEG;
-- rejects go to a Rejects folder only if the user turns that on.
+- **As I cull** (default): each change is copied at once. **When I save** (Settings → Saving):
+  marks are recorded and Save keepers (Ctrl+S) copies them all, with a summary.
+- Picks go to `Picks/`, rejects to `Rejects/` if *Copy rejects too* is on, each mirroring the
+  opened folder's layout. Keepers are **copied, never moved**, through `GuardedWriter`:
+  - a RAW keeper copies the **RAW file**, even when only its JPEG could be shown (HE*, damaged
+    raw data), with its JPEG partner and any XMP from another program;
+  - a pre-capture JPEG keeper copies the JPEG, also when Standalone JPEGs hides it.
+- **XMP sidecars** next to each copy carry the stars (`xmp:Rating`) and label (`xmp:Label`),
+  merged into a copied XMP with every other tag kept (keywords, develop settings). Imai's own
+  XMP is removed again if the photo loses both.
+- **Changing a decision** copies to the new folder first, then removes Imai's earlier copy, only
+  if it still has the hash Imai recorded (`GuardedWriter::remove_own`); clearing a mark removes
+  it. A file someone else changed, or that was already there, is left and reported.
+- **The status line reports every write**; failures stay in a red banner until dismissed.
+- **The session** (`imai-session.json` in the output folder: marks and the ledger of Imai's
+  files, with a schema version) is resumed when the folder or card is opened again (Imai's
+  settings folder remembers each input's output). Marks made while the output drive was away are
+  copied when it is back.
 
 **Every keeper copy is verified** (`GuardedWriter::copy_file`): the source is hashed with
 xxHash3-128 as it is read (the card is read once), the copy is flushed, read back from the
@@ -80,16 +123,16 @@ copy is still checked and marked *verified from cache*.
   path, size, xxh3-128, how it was verified, UTC time. Saving again appends; earlier rows are
   never rewritten. Ferry and other tools can re-check the keepers from it.
 - **Saving again.** A keeper already in the output folder with the same size and hash counts as
-  *already saved*. A different file under that name is never overwritten: the conflict is shown
-  and the user chooses to skip or save under a numbered name.
+  *already there* (recorded as found, never Imai's to remove). A different file under that name
+  is never overwritten: the photo and its sidecars take the next free number (`DSC_0001-2.NEF`,
+  then `-3`), never `-2-2`.
 - **Save summary**, with numbers: *142 keepers copied and verified to D:\Photos\2026-12-20.
   1,388 other files (rejects, skipped files, videos) are only on the card.* It lists any keeper
   verified only from cache, and any keeper not copied.
-- **Card pulled out mid-save.** A source read error or a vanished card stops the save after the
-  current file; no partial or unverified file is left. The summary lists the keepers not
-  copied, and the decisions stay in the session record. When the same card comes back (same
-  volume, same files by name, size and capture time), *Resume saving* copies only the missing
-  keepers.
+- **Card pulled out mid-save.** A read error fails that photo (reported, nothing partial or
+  unverified is left) and the marks stay. When the same card comes back (same files by name,
+  size and capture time), opening it, or Save keepers, copies only what is missing. Leftover
+  temporary files from a crash are removed at the next start (older than ten minutes).
 
 ## 5. The scorecard (after culling; first version in Part 4)
 

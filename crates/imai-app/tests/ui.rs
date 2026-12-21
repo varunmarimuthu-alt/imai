@@ -109,7 +109,7 @@ fn toolbar_icon_buttons_have_accessible_names() {
     h.run();
     for name in [
         "Open folder (Ctrl+O)",
-        "Import card (Ctrl+I)",
+        "Import from a card (Ctrl+I)",
         "Pick (P)",
         "Reject (X)",
         "Clear decision (U)",
@@ -293,7 +293,7 @@ fn shortcuts_read_cmd_on_macos_everywhere() {
     h.ctx.set_os(egui::os::OperatingSystem::Mac);
     h.run();
     // Toolbar names, the Shortcuts panel and the empty state all follow the platform.
-    for name in ["Import card (Cmd+I)", "Settings (Cmd+,)"] {
+    for name in ["Import from a card (Cmd+I)", "Settings (Cmd+,)"] {
         let by = egui_kittest::kittest::by().role(Role::Button).label(name);
         assert!(h.query(by).is_some(), "no button named {name:?}");
     }

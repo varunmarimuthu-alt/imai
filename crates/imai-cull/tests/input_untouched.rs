@@ -484,3 +484,157 @@ fn failed_and_abandoned_copies_leave_the_input_byte_identical() {
     assert!(left.is_empty(), "no final or temporary files: {left:?}");
     assert_eq!(snapshot(&f.input), before);
 }
+
+#[test]
+fn replacing_and_removing_own_files_leave_the_input_byte_identical() {
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    let dest = Path::new("Picks/DSC_0001.xmp");
+
+    // Create, replace with the right hash, refuse with a wrong one or when it must be new.
+    let (_, h1) = w.replace_own(dest, b"one", None).unwrap();
+    assert!(matches!(
+        w.replace_own(dest, b"x", None),
+        Err(CullError::Exists(_))
+    ));
+    let (_, h2) = w.replace_own(dest, b"two", Some(h1)).unwrap();
+    assert!(matches!(
+        w.replace_own(dest, b"three", Some(h1)),
+        Err(CullError::NotOwn(_))
+    ));
+    assert_eq!(fs::read(f.output.join(dest)).unwrap(), b"two");
+
+    // A file changed by someone else is not removed; Imai's own is.
+    fs::write(f.output.join("Picks/other.NEF"), b"user's file").unwrap();
+    let other = xxhash_rust::xxh3::xxh3_128(b"something else");
+    assert!(matches!(
+        w.remove_own(Path::new("Picks/other.NEF"), other),
+        Err(CullError::NotOwn(_))
+    ));
+    assert!(f.output.join("Picks/other.NEF").exists());
+    w.remove_own(dest, h2).unwrap();
+    assert!(!f.output.join(dest).exists());
+    // Already gone counts as removed.
+    w.remove_own(dest, h2).unwrap();
+
+    // Never reaches the input, even with a matching hash.
+    let card = f.input.join("DCIM/100NZ8__/DSC_0002.NEF");
+    let card_hash = xxhash_rust::xxh3::xxh3_128(&fs::read(&card).unwrap());
+    assert!(
+        w.remove_own(Path::new("../card/DCIM/100NZ8__/DSC_0002.NEF"), card_hash)
+            .is_err()
+    );
+    assert!(
+        w.replace_own(Path::new("../card/empty.bin"), b"x", None)
+            .is_err()
+    );
+
+    assert_eq!(snapshot(&f.input), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn removing_through_a_link_into_the_input_is_refused() {
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    fs::create_dir_all(f.output.join("Picks")).unwrap();
+    let card = f.input.join("DCIM/100NZ8__/DSC_0002.NEF");
+    let card_hash = xxhash_rust::xxh3::xxh3_128(&fs::read(&card).unwrap());
+    // A link to the card's folder, and a link to a card file, inside the output.
+    std::os::unix::fs::symlink(f.input.join("DCIM"), f.output.join("Picks/DCIM")).unwrap();
+    std::os::unix::fs::symlink(&card, f.output.join("Picks/link.NEF")).unwrap();
+    assert!(
+        w.remove_own(Path::new("Picks/DCIM/100NZ8__/DSC_0002.NEF"), card_hash)
+            .is_err()
+    );
+    assert!(matches!(
+        w.remove_own(Path::new("Picks/link.NEF"), card_hash),
+        Err(CullError::NotOwn(_))
+    ));
+    assert!(
+        w.replace_own(Path::new("Picks/link.NEF"), b"x", Some(card_hash))
+            .is_err()
+    );
+    // A hard link to a card file is refused too (it has another name).
+    if fs::hard_link(&card, f.output.join("Picks/hard.NEF")).is_ok() {
+        assert!(matches!(
+            w.remove_own(Path::new("Picks/hard.NEF"), card_hash),
+            Err(CullError::NotOwn(_))
+        ));
+    }
+    assert_eq!(snapshot(&f.input), before);
+}
+
+#[test]
+fn culling_and_importing_leave_the_card_byte_identical() {
+    use imai_cull::book::{Decision, Marks};
+    use imai_cull::import::{ImportFile, ImportPlan, import};
+    use imai_cull::ledger::{Ledger, SessionSettings, Source};
+
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    let settings = SessionSettings {
+        copy_rejects: true,
+        ..SessionSettings::default()
+    };
+    let mut ledger = Ledger::open(w.output_root(), settings).unwrap();
+    let dcim = f.input.join("DCIM/100NZ8__");
+    let src = Source {
+        rel: "DCIM/100NZ8__/DSC_0000.NEF".into(),
+        path: dcim.join("DSC_0000.NEF"),
+        bytes: fs::metadata(dcim.join("DSC_0000.NEF")).unwrap().len(),
+        captured: None,
+        sidecars: vec![dcim.join("DSC_0000.JPG")],
+    };
+    for marks in [
+        Marks {
+            decision: Some(Decision::Pick),
+            rating: 3,
+            label: None,
+        },
+        Marks {
+            decision: Some(Decision::Reject),
+            rating: 3,
+            label: None,
+        },
+        Marks::default(),
+    ] {
+        ledger.set_marks(&src, marks);
+        let events = ledger.reconcile(&w, &src);
+        assert!(events.iter().all(|e| !e.is_failure()), "{events:?}");
+        ledger.save(&w).unwrap();
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let plan = ImportPlan {
+        card: f.input.clone(),
+        working: tmp.path().join("work"),
+        backup: Some(tmp.path().join("backup")),
+        template: imai_cull::import::DEFAULT_TEMPLATE.into(),
+        date_folders: true,
+    };
+    let files: Vec<ImportFile> = fs::read_dir(&dcim)
+        .unwrap()
+        .map(|e| {
+            let p = e.unwrap().path();
+            ImportFile {
+                bytes: fs::metadata(&p).unwrap().len(),
+                path: p,
+            }
+        })
+        .collect();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let r = import(
+        &plan,
+        &files,
+        &|_| Some("2026-12-01".into()),
+        &mut |_| {},
+        &stop,
+    )
+    .unwrap();
+    assert!(r.all_verified(), "{r:?}");
+    assert_eq!(snapshot(&f.input), before);
+}

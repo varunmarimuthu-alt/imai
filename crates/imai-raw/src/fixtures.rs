@@ -453,10 +453,25 @@ pub fn nikon_note(
 /// Nikon Z 8 NEF: thumbnail in IFD0, full-size JPEG in `SubIFD0`, `PreviewIFD` in the maker note.
 pub fn nef(orientation: u16, nef_compression: u16) -> Vec<u8> {
     let (pw, ph) = expect::PREVIEW;
-    let sub0 = jpeg_pair(
-        Spec::default().with(0x00FE, Val::Long(vec![1])),
+    nef_with(
+        orientation,
+        nef_compression,
         jpeg(pw, ph),
-    );
+        jpeg(320, 212),
+        jpeg(expect::THUMB.0, expect::THUMB.1),
+    )
+}
+
+/// [`nef`] with given JPEGs as its full-size preview, maker-note preview (320 × 212) and
+/// thumbnail (160 × 106), for pictures that look like photos, as in the app's screenshots.
+pub fn nef_with(
+    orientation: u16,
+    nef_compression: u16,
+    preview: Vec<u8>,
+    note_preview: Vec<u8>,
+    thumbnail: Vec<u8>,
+) -> Vec<u8> {
+    let sub0 = jpeg_pair(Spec::default().with(0x00FE, Val::Long(vec![1])), preview);
     let raw = Spec::default()
         .with(0x00FE, Val::Long(vec![0]))
         .with(0x0103, Val::Short(vec![34713]))
@@ -466,11 +481,11 @@ pub fn nef(orientation: u16, nef_compression: u16) -> Vec<u8> {
         false,
         nef_compression,
         NefCompressionTag::Z51,
-        Some(jpeg(320, 212)),
+        Some(note_preview),
     );
     let i0 = jpeg_pair(
         ifd0("NIKON CORPORATION", "NIKON Z 8", orientation),
-        jpeg(expect::THUMB.0, expect::THUMB.1),
+        thumbnail,
     )
     .with(0x014A, Val::SubIfds(vec![sub0, raw]))
     .with(0x8769, Val::Ifd(Box::new(exif_ifd(Some(Val::Undef(note))))))
