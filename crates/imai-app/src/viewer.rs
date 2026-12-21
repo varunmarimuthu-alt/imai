@@ -224,7 +224,7 @@ pub struct Viewer {
     cur_since: Instant,
     watch_rx: Option<Receiver<bool>>,
     strip_offset: f32,
-    visible: std::ops::Range<usize>,
+    visible: Vec<usize>,
     /// Image rect on screen last frame, for zoom-at-cursor.
     image_rect: Option<Rect>,
     /// When Ctrl + wheel last stepped the zoom.
@@ -356,7 +356,7 @@ impl Viewer {
             cur_since: Instant::now(),
             watch_rx,
             strip_offset: 0.0,
-            visible: 0..0,
+            visible: Vec::new(),
             image_rect: None,
             last_wheel_zoom: None,
             standalone,
@@ -754,7 +754,7 @@ impl Viewer {
         }
 
         // What to decode, most urgent first (pipeline keys are photo ids).
-        let n = self.lib.photos.len();
+        let order = self.order().to_vec();
         // The close-up wants the full preview only once the photo has been looked at for a
         // moment, so moving through photos with it open does not decode every full preview.
         let dwelt = self.cur_since.elapsed() >= CLOSEUP_DWELL;
@@ -763,7 +763,7 @@ impl Viewer {
         }
         let full = self.zoom.scale.is_some() || self.peeking || (closeup_open && dwelt);
         let wanted: Vec<Key> =
-            pipeline::wanted_for(self.cur, n, self.read_ahead, full, self.visible.clone())
+            pipeline::wanted_for(self.cur, &order, self.read_ahead, full, &self.visible)
                 .into_iter()
                 .filter_map(|(i, l)| self.lib.photos.get(i).map(|p| (p.id, l)))
                 .collect();
@@ -1023,7 +1023,7 @@ impl Viewer {
         let order = self.order().to_vec();
         let n = order.len();
         if n == 0 {
-            self.visible = 0..0;
+            self.visible.clear();
             if !self.lib.photos.is_empty() {
                 painter.text(
                     rect.center(),
@@ -1068,10 +1068,10 @@ impl Viewer {
         let last =
             (((self.strip_offset + rect.width()) / step).ceil().max(0.0) as usize + 1).min(n);
         // Decode a little beyond the edges so scrolling shows thumbnails at once.
-        // Decode around the shown cells, as photo indices.
-        let lo = order[first.saturating_sub(4).min(n - 1)];
-        let hi = order[(last + 4).min(n) - 1];
-        self.visible = lo..hi + 1;
+        // Decode around the shown cells: the photos in them, not those the filter hides.
+        let lo = first.saturating_sub(4).min(n);
+        let hi = (last + 4).min(n).max(lo);
+        self.visible = order[lo..hi].to_vec();
         let mut clicked = None;
         for (i, &idx) in order.iter().enumerate().take(last).skip(first) {
             let Some(photo) = self.lib.photos.get(idx).cloned() else {
@@ -1418,10 +1418,8 @@ impl Viewer {
     /// The Close-up panel: 100 % around the focus point, following the current photo.
     pub fn closeup_panel(&mut self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
-        // As large as the panel's width allows, but shrunk to the room left below the other
-        // panels (down to 20 units) so all three fit without scrolling on a laptop screen.
-        let room = ui.clip_rect().max.y - ui.cursor().min.y - 4.0 * UNIT;
-        let side = room.clamp(20.0 * UNIT, ui.available_width().min(36.0 * UNIT));
+        // As wide as the panel (which the user sizes), within reason.
+        let side = ui.available_width().clamp(16.0 * UNIT, 64.0 * UNIT);
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::same(tokens::RADIUS / 2), p.bg);

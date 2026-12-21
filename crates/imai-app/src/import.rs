@@ -196,7 +196,14 @@ impl ImportWindow {
         let spawned = std::thread::Builder::new()
             .name("imai-import".into())
             .spawn(move || {
-                let files = card_files(&plan.card);
+                let files = match card_files(&plan.card) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        let _ = tx.send(Msg::Done(Err(e)));
+                        c.request_repaint();
+                        return;
+                    }
+                };
                 let ptx = tx.clone();
                 let pc = c.clone();
                 let r = imai_cull::import::import(
@@ -401,11 +408,13 @@ fn folder_button(ui: &mut Ui, path: Option<&Path>, empty: &str) -> egui::Respons
 }
 
 /// Photos and sidecars on the card (RAW, JPEG, XMP), in every folder.
-pub fn card_files(card: &Path) -> Vec<ImportFile> {
-    let Ok(entries) = crate::library::list(card, true) else {
-        return Vec::new();
-    };
-    entries
+///
+/// # Errors
+/// If the card cannot be read (pulled out, no permission): said, never taken as empty.
+pub fn card_files(card: &Path) -> Result<Vec<ImportFile>, String> {
+    let entries =
+        crate::library::list(card, true).map_err(|e| format!("the card could not be read: {e}"))?;
+    Ok(entries
         .into_iter()
         .filter(|e| {
             let ext = e
@@ -422,7 +431,7 @@ pub fn card_files(card: &Path) -> Vec<ImportFile> {
             path: e.rel.iter().fold(card.to_path_buf(), |p, c| p.join(c)),
             bytes: e.bytes,
         })
-        .collect()
+        .collect())
 }
 
 /// A photo's capture date (`YYYY-MM-DD`), read into memory as on a card.

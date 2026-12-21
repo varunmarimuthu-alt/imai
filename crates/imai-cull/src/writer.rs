@@ -528,9 +528,11 @@ impl GuardedWriter {
         let (dir_parts, name) = split_destination(dest)?;
         let dir = self.ensure_dir(&dir_parts)?;
         let target = dir.join(&name);
-        let check_current = |target: &Path| -> Result<(), CullError> {
+        // Ok(true): Imai's file is there as recorded; Ok(false): nothing there (never written,
+        // or deleted by the user since: written afresh, never over anything).
+        let check_current = |target: &Path| -> Result<bool, CullError> {
             match (fs::symlink_metadata(target), expect) {
-                (Err(e), None) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                (Err(e), _) if e.kind() == io::ErrorKind::NotFound => Ok(false),
                 (Err(e), _) => Err(io_err("inspect", target)(e)),
                 (Ok(_), None) => Err(CullError::Exists(target.to_path_buf())),
                 (Ok(m), Some(want)) => {
@@ -539,7 +541,7 @@ impl GuardedWriter {
                     }
                     let (_, have) = hash_cached(target).map_err(io_err("read", target))?;
                     if have == want {
-                        Ok(())
+                        Ok(true)
                     } else {
                         Err(CullError::NotOwn(target.to_path_buf()))
                     }
@@ -555,11 +557,10 @@ impl GuardedWriter {
             .and_then(|()| {
                 drop(file);
                 // Checked again right before the swap, to keep the window small.
-                check_current(&target)?;
-                if expect.is_none() {
-                    publish_no_replace(&tmp, &target)
-                } else {
+                if check_current(&target)? {
                     fs::rename(&tmp, &target).map_err(io_err("replace", &target))
+                } else {
+                    publish_no_replace(&tmp, &target)
                 }
             });
         if let Err(e) = result {
@@ -663,6 +664,11 @@ impl GuardedWriter {
 
     /// Resolves `output/parts…` if it exists (never creating it), checked like [`Self::ensure_dir`].
     fn existing_dir(&self, parts: &[OsString]) -> Result<Option<PathBuf>, CullError> {
+        let input_id = match file_id(&self.input) {
+            Ok(id) => Some(id),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(io_err("inspect", &self.input)(e)),
+        };
         let mut cur = self.output.clone();
         for part in parts {
             let next = cur.join(part);
@@ -672,10 +678,7 @@ impl GuardedWriter {
                 Err(e) => return Err(io_err("inspect", &next)(e)),
             }
             let resolved = fs::canonicalize(&next).map_err(io_err("resolve", &next))?;
-            self.check_inside(&resolved)?;
-            if !resolved.is_dir() {
-                return Err(CullError::Escapes(resolved));
-            }
+            self.check_folder(&resolved, input_id.as_ref())?;
             cur = resolved;
         }
         Ok(Some(cur))
@@ -741,19 +744,29 @@ impl GuardedWriter {
                 Err(e) => return Err(io_err("inspect", &next)(e)),
             }
             let resolved = fs::canonicalize(&next).map_err(io_err("resolve", &next))?;
-            self.check_inside(&resolved)?;
-            // Same folder as the input under another path (a bind mount inside the output).
-            if let Some(input_id) = &input_id
-                && file_id(&resolved).map_err(io_err("inspect", &resolved))? == *input_id
-            {
-                return Err(CullError::Escapes(resolved));
-            }
-            if !resolved.is_dir() {
-                return Err(CullError::Escapes(resolved));
-            }
+            self.check_folder(&resolved, input_id.as_ref())?;
             cur = resolved;
         }
         Ok(cur)
+    }
+
+    /// A folder inside the output that Imai may write in or remove from: inside the output and
+    /// not the input by path, not the input's folder under another path, not a mount point (a
+    /// bind mount of some folder of the card would otherwise pass both), and a folder.
+    fn check_folder(&self, resolved: &Path, input_id: Option<&FileId>) -> Result<(), CullError> {
+        self.check_inside(resolved)?;
+        if let Some(input_id) = input_id
+            && file_id(resolved).map_err(io_err("inspect", resolved))? == *input_id
+        {
+            return Err(CullError::Escapes(resolved.to_path_buf()));
+        }
+        if resolved != self.output && mounts::is_mount_point(resolved) {
+            return Err(CullError::Escapes(resolved.to_path_buf()));
+        }
+        if !resolved.is_dir() {
+            return Err(CullError::Escapes(resolved.to_path_buf()));
+        }
+        Ok(())
     }
 
     fn check_inside(&self, resolved: &Path) -> Result<(), CullError> {
@@ -1185,15 +1198,22 @@ fn resolve_planned(path: &Path) -> Result<(PathBuf, Vec<OsString>), CullError> {
 /// FAT/exFAT, bind mounts, hard-linked mount points) compare equal. On Windows the canonical
 /// path already carries the on-disk case and resolves junctions and links, so it is the
 /// identity.
+/// A folder's identity (see [`file_id`]).
 #[cfg(unix)]
-fn file_id(path: &Path) -> io::Result<(u64, u64)> {
+type FileId = (u64, u64);
+/// A folder's identity (see [`file_id`]).
+#[cfg(not(unix))]
+type FileId = PathBuf;
+
+#[cfg(unix)]
+fn file_id(path: &Path) -> io::Result<FileId> {
     use std::os::unix::fs::MetadataExt as _;
     let meta = fs::metadata(path)?;
     Ok((meta.dev(), meta.ino()))
 }
 
 #[cfg(not(unix))]
-fn file_id(path: &Path) -> io::Result<PathBuf> {
+fn file_id(path: &Path) -> io::Result<FileId> {
     fs::canonicalize(path)
 }
 
@@ -1379,5 +1399,59 @@ mod tests {
         assert!(check_no_overlap(a, Path::new("/x/card/out")).is_err());
         assert!(check_no_overlap(a, Path::new("/x")).is_err());
         assert!(check_no_overlap(a, Path::new("/x/card-out")).is_ok());
+    }
+}
+
+/// Mount points, so a folder inside the output that is another mount (a bind mount of a card
+/// folder, say) is refused. Linux reads `/proc/self/mountinfo`; elsewhere, junctions and links
+/// are already resolved by canonicalising, and the identity check covers the rest.
+mod mounts {
+    use std::path::Path;
+
+    /// Whether `dir` (canonical) is a mount point.
+    #[cfg(target_os = "linux")]
+    pub(super) fn is_mount_point(dir: &Path) -> bool {
+        let Ok(info) = std::fs::read_to_string("/proc/self/mountinfo") else {
+            return false;
+        };
+        info.lines()
+            .filter_map(|l| l.split(' ').nth(4))
+            .any(|m| Path::new(&unescape(m)) == dir)
+    }
+
+    /// Whether `dir` is a mount point (not checked on this system).
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn is_mount_point(_dir: &Path) -> bool {
+        false
+    }
+
+    /// mountinfo writes space, tab, newline and backslash as `\ooo`.
+    #[cfg(target_os = "linux")]
+    fn unescape(s: &str) -> String {
+        let b = s.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'\\'
+                && i + 3 < b.len()
+                && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c))
+            {
+                out.push((b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0'));
+                i += 4;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    mod tests {
+        #[test]
+        fn root_is_a_mount_point_and_escapes_decode() {
+            assert!(super::is_mount_point(std::path::Path::new("/")));
+            assert_eq!(super::unescape("/media/my\\040card"), "/media/my card");
+        }
     }
 }

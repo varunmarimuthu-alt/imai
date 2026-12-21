@@ -116,6 +116,16 @@ pub struct Imported {
     pub xxh3_128: String,
     /// Where it went, relative to the working folder.
     pub dest: String,
+    /// Its photo on the card (folder and name without extension), so a RAW and its JPEG
+    /// imported in two runs still share one number.
+    #[serde(default)]
+    pub group: String,
+    /// The sequence number it was given.
+    #[serde(default)]
+    pub seq: u32,
+    /// A verified copy is in the backup folder too.
+    #[serde(default)]
+    pub backed_up: bool,
 }
 
 /// The import record of a working folder.
@@ -238,6 +248,13 @@ pub fn import(
         Some(b) => Some(GuardedWriter::new(&plan.card, b).map_err(|e| format!("backup: {e}"))?),
         None => None,
     };
+    // A backup inside the working folder, or the same folder, would be no second copy.
+    if let Some(b) = &backup {
+        let (wr, br) = (work.output_root(), b.output_root());
+        if wr.starts_with(br) || br.starts_with(wr) {
+            return Err("the backup folder must be separate from the photo folder".to_owned());
+        }
+    }
     work.clean_stale_temps(std::time::Duration::from_mins(10));
     let (mut record, mut on_disk) = load_record(work.output_root())?;
     if record.schema_version == 0 {
@@ -252,7 +269,8 @@ pub fn import(
         ..ImportProgress::default()
     };
     let started = Instant::now();
-    'groups: for group in groups(files) {
+    // Stop is honoured between photos, never between a RAW and its JPEG.
+    for group in groups(files) {
         if stop.load(Ordering::Relaxed) {
             report.stopped = true;
             break;
@@ -268,15 +286,51 @@ pub fn import(
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let mut seq: Option<u32> = None;
+        let group_key = {
+            let rel = original
+                .path
+                .strip_prefix(&plan.card)
+                .unwrap_or(&original.path);
+            let folder = rel
+                .parent()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            format!("{folder}/{}", stem.to_lowercase())
+        };
+        // A photo partly imported before (stopped, or a failure) keeps its number.
+        let mut seq: Option<u32> = record
+            .files
+            .iter()
+            .find(|i| i.group == group_key)
+            .map(|i| i.seq);
         for f in &group {
-            if stop.load(Ordering::Relaxed) {
-                report.stopped = true;
-                break 'groups;
-            }
             let card_name = file_name(&f.path);
-            if already_imported(&record, work.output_root(), f, &card_name) {
+            if let Some(i) = already_imported(&record, work.output_root(), f, &card_name) {
                 report.skipped += 1;
+                // Imported before, but its backup copy failed or was never made: make it now.
+                if let Some(b) = &backup
+                    && !record.files[i].backed_up
+                {
+                    let rel = PathBuf::from(&record.files[i].dest);
+                    match copy_one(b, &f.path, &rel) {
+                        Ok(_) => {
+                            report.backed_up += 1;
+                            record.files[i].backed_up = true;
+                            match save_record(&work, &record, on_disk) {
+                                Ok(h) => on_disk = Some(h),
+                                Err(e) => {
+                                    report.failed.push((IMPORTS_FILE.to_owned(), e.log_text()));
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            tracing::error!(op = "import_backup", file = %card_name, error = %e.log_text());
+                            report
+                                .failed
+                                .push((card_name.clone(), format!("backup: {}", e.log_text())));
+                        }
+                    }
+                }
             } else {
                 let s = *seq.get_or_insert_with(|| {
                     let s = record.next_seq;
@@ -303,10 +357,18 @@ pub fn import(
                             bytes: f.bytes,
                             xxh3_128: format!("{hash:032x}"),
                             dest,
+                            group: group_key.clone(),
+                            seq: s,
+                            backed_up: false,
                         });
                         if let Some(b) = &backup {
                             match copy_one(b, &f.path, &rel) {
-                                Ok(_) => report.backed_up += 1,
+                                Ok(_) => {
+                                    report.backed_up += 1;
+                                    if let Some(last) = record.files.last_mut() {
+                                        last.backed_up = true;
+                                    }
+                                }
                                 Err(e) => {
                                     tracing::error!(op = "import_backup", file = %card_name, error = %e.log_text());
                                     report.failed.push((
@@ -377,22 +439,30 @@ fn copy_one(w: &GuardedWriter, src: &Path, rel: &Path) -> Result<(String, u128, 
     ))
 }
 
-/// Same name and size as an earlier import, whose copy is still there, and the same hash.
-fn already_imported(record: &ImportRecord, root: &Path, f: &ImportFile, card_name: &str) -> bool {
-    let candidates: Vec<&Imported> = record
+/// Same name and size as an earlier import, whose copy is still there, and the same hash:
+/// that record's index.
+fn already_imported(
+    record: &ImportRecord,
+    root: &Path,
+    f: &ImportFile,
+    card_name: &str,
+) -> Option<usize> {
+    let candidates: Vec<usize> = record
         .files
         .iter()
-        .filter(|i| i.bytes == f.bytes && i.card_name.eq_ignore_ascii_case(card_name))
-        .filter(|i| std::fs::metadata(root.join(&i.dest)).is_ok_and(|m| m.len() == f.bytes))
+        .enumerate()
+        .filter(|(_, i)| i.bytes == f.bytes && i.card_name.eq_ignore_ascii_case(card_name))
+        .filter(|(_, i)| std::fs::metadata(root.join(&i.dest)).is_ok_and(|m| m.len() == f.bytes))
+        .map(|(n, _)| n)
         .collect();
     if candidates.is_empty() {
-        return false;
+        return None;
     }
-    let Ok(hash) = crate::writer::hash_file(&f.path) else {
-        return false;
-    };
+    let hash = crate::writer::hash_file(&f.path).ok()?;
     let hex = format!("{hash:032x}");
-    candidates.iter().any(|i| i.xxh3_128 == hex)
+    candidates
+        .into_iter()
+        .find(|&n| record.files[n].xxh3_128 == hex)
 }
 
 fn load_record(root: &Path) -> Result<(ImportRecord, Option<u128>), String> {

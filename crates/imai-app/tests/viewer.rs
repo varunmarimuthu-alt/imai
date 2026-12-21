@@ -329,8 +329,15 @@ fn choosing_the_output_copies_picks_with_sidecars_into_picks() {
         .unwrap()
         .unwrap()
         .0;
-    assert_eq!(doc.photos["DSC_0005.NEF"].files.len(), 2);
-    assert_eq!(doc.photos["PRE_0010.JPG"].files.len(), 1);
+    // Filed by photo id (path and size).
+    let files_of = |rel: &str| {
+        doc.photos
+            .iter()
+            .find(|(id, _)| imai_cull::book::rel_of(id) == rel)
+            .map_or(0, |(_, p)| p.files.len())
+    };
+    assert_eq!(files_of("DSC_0005.NEF"), 2);
+    assert_eq!(files_of("PRE_0010.JPG"), 1);
     // Every write was reported on the status line.
     let v = h.state().viewer.as_ref().unwrap();
     let copied = v
@@ -525,6 +532,8 @@ fn another_folder_does_not_open_while_keepers_are_being_saved() {
     }
     let ctx = h.ctx.clone();
     h.state_mut().start_save(&ctx, out.path());
+    h.state_mut()
+        .wait_writes(std::time::Duration::from_secs(30));
     h.step();
     assert!(
         !out.path().join("Picks").exists(),

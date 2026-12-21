@@ -323,7 +323,13 @@ impl ImaiApp {
             }
         }
         if let Some(v) = &mut self.viewer {
-            v.cull.poll();
+            // The photo list is only needed when an output folder has just opened.
+            let all = if v.cull.is_attaching() {
+                v.all_photos()
+            } else {
+                Vec::new()
+            };
+            v.cull.poll(&all);
             if let Some(s) = v.cull.summary.take() {
                 self.summary = Some(s);
             }
@@ -357,15 +363,11 @@ impl ImaiApp {
         let Some(out) = v.cull.pointer.output.clone().map(PathBuf::from) else {
             return;
         };
-        if !out.is_dir() {
-            // A drive not plugged in: marks are kept and sent when it is chosen again.
-            v.cull.output_error = Some(format!("{} is not available", out.display()));
-            return;
-        }
-        let all = v.all_photos();
+        // Checked on the opening thread: a drive not plugged in leaves the marks kept, to be
+        // sent when it is back or another folder is chosen.
         let root = v.lib.root.clone();
         let repaint = repaint_fn(ctx);
-        if v.cull.attach(&root, &out, &all, repaint).is_ok() {
+        if v.cull.attach(&root, &out, true, repaint).is_ok() {
             self.output_offered = true;
         }
     }
@@ -629,11 +631,18 @@ impl ImaiApp {
     /// Opens `output` as the folder's output: its session is resumed, and every mark made so
     /// far is copied there (in live mode).
     pub fn start_save(&mut self, ctx: &egui::Context, output: &Path) {
+        // The output chooser, if open, has been answered.
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.purpose == Purpose::Save)
+        {
+            self.picker = None;
+        }
         let repaint = repaint_fn(ctx);
         let Some(v) = &mut self.viewer else { return };
-        let all = v.all_photos();
         let root = v.lib.root.clone();
-        match v.cull.attach(&root, output, &all, repaint) {
+        match v.cull.attach(&root, output, false, repaint) {
             Ok(()) => {
                 self.settings.last_output = Some(output.to_string_lossy().into_owned());
                 // The status bar names the output folder from now on.
@@ -962,6 +971,13 @@ impl ImaiApp {
                         .selectable(false),
                 )
                 .on_hover_text(format!("{} ({n})", session::stars(n)));
+            star_resp.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    true,
+                    format!("{n} {}", if n == 1 { "star" } else { "stars" }),
+                )
+            });
             if star_resp.clicked() {
                 edit = Some(Edit::Rate(if marks.rating == n { 0 } else { n }));
             }
@@ -980,6 +996,14 @@ impl ImaiApp {
                 painter.circle_stroke(rect.center(), 6.0, Stroke::new(2.0, colour));
             }
             let key = session::label_key(l).unwrap_or_default();
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::CheckBox,
+                    true,
+                    on,
+                    format!("{} label", l.as_str()),
+                )
+            });
             if resp
                 .on_hover_text(format!("{} label ({key})", l.as_str()))
                 .clicked()
@@ -2501,7 +2525,8 @@ impl ImaiApp {
     /// Waits until the output folder's writer has handled every mark sent so far (tests).
     pub fn wait_writes(&mut self, timeout: Duration) {
         if let Some(v) = &mut self.viewer {
-            v.cull.wait_idle(timeout);
+            let all = v.all_photos();
+            v.cull.wait_idle_for(&all, timeout);
             if let Some(s) = v.cull.summary.take() {
                 self.summary = Some(s);
             }

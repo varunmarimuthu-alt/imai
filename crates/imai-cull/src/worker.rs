@@ -59,6 +59,11 @@ impl std::fmt::Display for StartError {
 pub enum Report {
     /// Something was written, found, removed or failed.
     Event(Event),
+    /// A [`Command::SaveAll`] ended: every photo done, or stopped part-way.
+    SaveDone {
+        /// Stopped before the end.
+        stopped: bool,
+    },
     /// A command finished; the output matches the marks sent so far (in live mode).
     Idle,
 }
@@ -221,14 +226,18 @@ fn run(
                 }
             }
             Command::SaveAll(sources) => {
-                progress.stop.store(false, Ordering::Relaxed);
+                // `stop` is cleared by the sender before it queues the save, so a Stop pressed
+                // while this waited behind other commands still counts.
                 progress.total.store(sources.len(), Ordering::Relaxed);
                 progress.done.store(0, Ordering::Relaxed);
                 for e in ledger.retry_orphans(w) {
                     send(e);
                 }
-                for src in &sources {
+                let mut stopped = false;
+                let mut last_save = std::time::Instant::now();
+                for (n, src) in sources.iter().enumerate() {
                     if progress.stop.load(Ordering::Relaxed) {
+                        stopped = true;
                         break;
                     }
                     for e in ledger.reconcile(w, src) {
@@ -236,8 +245,19 @@ fn run(
                     }
                     changed = true;
                     progress.done.fetch_add(1, Ordering::Relaxed);
+                    // A long save keeps the session on disk as it goes, so a crash or power
+                    // cut forgets no copy already made.
+                    if (n + 1) % 25 == 0 || last_save.elapsed() > Duration::from_secs(5) {
+                        save_session(w, &mut ledger, &send);
+                        last_save = std::time::Instant::now();
+                    }
                     repaint();
                 }
+                if changed {
+                    save_session(w, &mut ledger, &send);
+                    changed = false;
+                }
+                let _ = tx.send(Report::SaveDone { stopped });
             }
             Command::Settings(m, s) => {
                 mode = m;
@@ -248,18 +268,22 @@ fn run(
             }
         }
         if changed {
-            match ledger.save(w) {
-                Ok(()) => send(Event::SessionSaved),
-                Err(e) => {
-                    tracing::error!(op = "cull_session", error = %e.log_text());
-                    send(Event::Failed {
-                        what: crate::ledger::SESSION_FILE.to_owned(),
-                        error: e.log_text(),
-                    });
-                }
-            }
+            save_session(w, &mut ledger, &send);
         }
         let _ = tx.send(Report::Idle);
         repaint();
+    }
+}
+
+fn save_session(w: &GuardedWriter, ledger: &mut Ledger, send: &dyn Fn(Event)) {
+    match ledger.save(w) {
+        Ok(()) => send(Event::SessionSaved),
+        Err(e) => {
+            tracing::error!(op = "cull_session", error = %e.log_text());
+            send(Event::Failed {
+                what: crate::ledger::SESSION_FILE.to_owned(),
+                error: e.log_text(),
+            });
+        }
     }
 }

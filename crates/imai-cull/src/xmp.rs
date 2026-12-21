@@ -198,6 +198,20 @@ pub fn fresh_with(marks: XmpMarks, extras: Extras) -> Vec<u8> {
     .into_bytes()
 }
 
+/// The namespace bindings an element declares: (prefix, URI).
+fn decls(e: &BytesStart<'_>) -> Vec<(String, String)> {
+    e.attributes()
+        .with_checks(false)
+        .flatten()
+        .filter_map(|a| {
+            a.key
+                .0
+                .strip_prefix("xmlns:")
+                .map(|p| (p.to_owned(), a.value.to_string()))
+        })
+        .collect()
+}
+
 fn local(qname: &str) -> (&str, &str) {
     qname.split_once(':').unwrap_or(("", qname))
 }
@@ -275,37 +289,57 @@ pub fn merge_with(existing: &[u8], marks: XmpMarks, extras: Extras) -> Result<Ve
     };
     let rdf_prefix = rdf_prefixes[0].clone();
 
-    let ours = |e: &BytesStart<'_>| -> Result<BytesStart<'static>, XmpError> {
-        let mut out = BytesStart::new(e.name().0.to_owned());
-        for a in e.attributes().with_checks(false) {
-            let a = a.map_err(|e| XmpError::Xml(e.to_string()))?;
-            if is_managed(a.key.0) {
-                continue;
-            }
-            out.push_attribute(a);
-        }
-        let mut declared: Vec<&str> = Vec::new();
-        for m in &managed {
-            let prefix = if let Some(p) = prefixes_of(m.ns).first() {
-                p.clone()
-            } else {
-                if m.value.is_none() {
-                    // Nothing to write in a namespace the file does not use.
+    // Imai's values go on the first Description, under a prefix bound *in scope there* (on it
+    // or an ancestor). A binding elsewhere in the file (exiftool writes one Description per
+    // namespace) does not count: the namespace is then declared on this Description.
+    let ours =
+        |e: &BytesStart<'_>, scope: &[(String, String)]| -> Result<BytesStart<'static>, XmpError> {
+            let mut out = BytesStart::new(e.name().0.to_owned());
+            let mut in_scope: Vec<(String, String)> = scope.to_vec();
+            in_scope.extend(decls(e));
+            for a in e.attributes().with_checks(false) {
+                let a = a.map_err(|e| XmpError::Xml(e.to_string()))?;
+                if is_managed(a.key.0) {
                     continue;
                 }
-                // Declared here, on the Description, under Imai's usual prefix.
-                if !declared.contains(&m.ns) {
-                    declared.push(m.ns);
-                    out.push_attribute((format!("xmlns:{}", m.prefix).as_str(), m.ns));
-                }
-                m.prefix.to_owned()
-            };
-            if let Some(v) = &m.value {
+                out.push_attribute(a);
+            }
+            let mut added: Vec<(String, &str)> = Vec::new();
+            for m in &managed {
+                let Some(v) = &m.value else { continue };
+                // The innermost binding wins, so search from the end.
+                let bound = in_scope
+                    .iter()
+                    .rev()
+                    .find(|(_, uri)| uri == m.ns)
+                    .map(|(p, _)| p.clone())
+                    .or_else(|| {
+                        added
+                            .iter()
+                            .find(|(_, uri)| *uri == m.ns)
+                            .map(|(p, _)| p.clone())
+                    });
+                let prefix = if let Some(p) = bound {
+                    p
+                } else {
+                    // Imai's usual prefix, unless that name is taken here by another namespace.
+                    let taken = |p: &str| {
+                        in_scope.iter().any(|(q, _)| q == p) || added.iter().any(|(q, _)| q == p)
+                    };
+                    let mut p = m.prefix.to_owned();
+                    let mut n = 1;
+                    while taken(&p) {
+                        p = format!("{}{n}", m.prefix);
+                        n += 1;
+                    }
+                    out.push_attribute((format!("xmlns:{p}").as_str(), m.ns));
+                    added.push((p.clone(), m.ns));
+                    p
+                };
                 out.push_attribute((format!("{prefix}:{}", m.local).as_str(), v.as_str()));
             }
-        }
-        Ok(out)
-    };
+            Ok(out)
+        };
     let strip = |e: &BytesStart<'_>| -> Result<BytesStart<'static>, XmpError> {
         let mut out = BytesStart::new(e.name().0.to_owned());
         for a in e.attributes().with_checks(false) {
@@ -323,6 +357,7 @@ pub fn merge_with(existing: &[u8], marks: XmpMarks, extras: Extras) -> Result<Ve
     let mut buf = Vec::new();
     let mut done = false; // our values written
     let mut skip_depth = 0usize; // inside an old managed element
+    let mut scopes: Vec<Vec<(String, String)>> = Vec::new(); // namespace bindings, per open element
     loop {
         let ev = reader
             .read_event_into(&mut buf)
@@ -349,30 +384,44 @@ pub fn merge_with(existing: &[u8], marks: XmpMarks, extras: Extras) -> Result<Ve
                 continue;
             }
             Event::Start(e) if is_rdf(e.name().0, "Description") => {
-                if done {
-                    Event::Start(strip(&e)?)
+                let scope: Vec<(String, String)> = scopes.iter().flatten().cloned().collect();
+                let out = if done {
+                    strip(&e)?
                 } else {
                     done = true;
-                    Event::Start(ours(&e)?)
-                }
+                    ours(&e, &scope)?
+                };
+                scopes.push(decls(&out));
+                Event::Start(out)
             }
             Event::Empty(e) if is_rdf(e.name().0, "Description") => {
+                let scope: Vec<(String, String)> = scopes.iter().flatten().cloned().collect();
                 if done {
                     Event::Empty(strip(&e)?)
                 } else {
                     done = true;
-                    Event::Empty(ours(&e)?)
+                    Event::Empty(ours(&e, &scope)?)
                 }
             }
             Event::End(e) if is_rdf(e.name().0, "RDF") && !done => {
                 // No Description at all: add one before </rdf:RDF>.
                 done = true;
+                scopes.pop();
+                let scope: Vec<(String, String)> = scopes.iter().flatten().cloned().collect();
                 let mut d = BytesStart::new(format!("{rdf_prefix}:Description"));
                 d.push_attribute((format!("{rdf_prefix}:about").as_str(), ""));
-                let d = ours(&d)?;
+                let d = ours(&d, &scope)?;
                 writer
                     .write_event(Event::Empty(d))
                     .map_err(|e| XmpError::Xml(e.to_string()))?;
+                Event::End(e.into_owned())
+            }
+            Event::Start(e) => {
+                scopes.push(decls(&e));
+                Event::Start(e.into_owned())
+            }
+            Event::End(e) => {
+                scopes.pop();
                 Event::End(e.into_owned())
             }
             other => other.into_owned(),
@@ -608,5 +657,40 @@ mod tests {
             "{cleared}"
         );
         assert!(cleared.contains("Valparai"));
+    }
+
+    #[test]
+    fn values_go_under_a_prefix_bound_where_they_are_written() {
+        // exiftool style: one Description per namespace, xmp bound only on the second.
+        let src = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:format>image/x-nikon-nef</dc:format></rdf:Description>
+<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="1" xmp:CreatorTool="Z 8"/>
+</rdf:RDF></x:xmpmeta>"#;
+        let marks = XmpMarks {
+            rating: 4,
+            label: Some(Label::Red),
+        };
+        let out = String::from_utf8(merge(src.as_bytes(), marks).unwrap()).unwrap();
+        let first = out.split("</rdf:Description>").next().unwrap();
+        assert!(
+            first.contains("xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\""),
+            "{out}"
+        );
+        assert!(first.contains("xmp:Rating=\"4\""), "{out}");
+        assert!(out.contains("xmp:CreatorTool=\"Z 8\""), "{out}");
+        assert!(!out.contains("xmp:Rating=\"1\""), "{out}");
+        assert_eq!(read(out.as_bytes()).unwrap(), marks);
+        // A prefix named xmp bound to something else gets another name.
+        let clash = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:xmp="urn:not-xmp" xmp:Other="keep"/></rdf:RDF></x:xmpmeta>"#;
+        let out = String::from_utf8(merge(clash.as_bytes(), marks).unwrap()).unwrap();
+        assert!(
+            out.contains("xmlns:xmp1=\"http://ns.adobe.com/xap/1.0/\""),
+            "{out}"
+        );
+        assert!(
+            out.contains("xmp1:Rating=\"4\"") && out.contains("xmp:Other=\"keep\""),
+            "{out}"
+        );
     }
 }

@@ -84,6 +84,33 @@ pub struct PhotoKey {
     pub captured: Option<String>,
 }
 
+/// The key a photo is filed under: its relative path and size (`DCIM/DSC_0001.NEF|52428800`).
+/// Two cards' `DSC_0001.NEF` at the same path have different sizes, so they never share an
+/// entry, a ledger record or a copy.
+pub fn photo_id(rel: &str, bytes: u64) -> String {
+    format!("{rel}|{bytes}")
+}
+
+/// The relative path of a photo id (everything before the last `|`).
+pub fn rel_of(id: &str) -> &str {
+    match id.rsplit_once('|') {
+        Some((rel, n)) if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() => rel,
+        _ => id,
+    }
+}
+
+/// Whether `id` is already a photo id rather than an older path-only key.
+pub fn is_photo_id(id: &str) -> bool {
+    rel_of(id).len() != id.len()
+}
+
+impl PhotoKey {
+    /// The id this photo is filed under.
+    pub fn id(&self) -> String {
+        photo_id(&self.rel, self.bytes)
+    }
+}
+
 /// What the book keeps for one photo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
@@ -104,6 +131,31 @@ impl Entry {
                 (Some(a), Some(b)) => a == b,
                 _ => true,
             }
+    }
+}
+
+/// Files entries kept under a path alone under `path|size`.
+pub fn rekey<V: HasBytes>(map: BTreeMap<String, V>) -> BTreeMap<String, V> {
+    map.into_iter()
+        .map(|(k, v)| {
+            if is_photo_id(&k) {
+                (k, v)
+            } else {
+                (photo_id(&k, v.bytes()), v)
+            }
+        })
+        .collect()
+}
+
+/// Something filed with the size of its photo.
+pub trait HasBytes {
+    /// The photo's size.
+    fn bytes(&self) -> u64;
+}
+
+impl HasBytes for Entry {
+    fn bytes(&self) -> u64 {
+        self.bytes
     }
 }
 
@@ -137,11 +189,27 @@ pub struct Book {
 pub const UNDO_DEPTH: usize = 1000;
 
 impl Book {
-    /// A book holding `entries` (from a session file), with nothing to undo.
+    /// A book holding `entries` (from a session file), with nothing to undo. Entries filed
+    /// under a path alone (older files) are filed under their photo id.
     pub fn from_entries(entries: BTreeMap<String, Entry>) -> Self {
         Self {
-            entries,
+            entries: rekey(entries),
             ..Self::default()
+        }
+    }
+
+    /// Takes in entries this book does not have yet (from the output folder's session), keeping
+    /// the undo history. Entries the book already has win; `cleared` ids (unmarked here since)
+    /// are not taken.
+    pub fn absorb(
+        &mut self,
+        entries: BTreeMap<String, Entry>,
+        cleared: &std::collections::BTreeSet<String>,
+    ) {
+        for (id, e) in rekey(entries) {
+            if !cleared.contains(&id) {
+                self.entries.entry(id).or_insert(e);
+            }
         }
     }
 
@@ -153,7 +221,7 @@ impl Book {
     /// The marks for a photo (empty if it is unmarked or is a different file now).
     pub fn marks(&self, key: &PhotoKey) -> Marks {
         self.entries
-            .get(&key.rel)
+            .get(&key.id())
             .filter(|e| e.matches(key))
             .map(|e| e.marks)
             .unwrap_or_default()
@@ -228,10 +296,10 @@ impl Book {
 
     fn set(&mut self, key: &PhotoKey, marks: Marks) {
         if marks.is_empty() {
-            self.entries.remove(&key.rel);
+            self.entries.remove(&key.id());
         } else {
             self.entries.insert(
-                key.rel.clone(),
+                key.id(),
                 Entry {
                     bytes: key.bytes,
                     captured: key.captured.clone(),

@@ -103,7 +103,13 @@ fn a_full_cull_of_500_files_end_to_end() {
     h.get_by_role_and_label(Role::Button, "Save here").click();
     h.step();
     assert_eq!(h.state().picker_purpose(), None);
-    assert!(h.state().viewer.as_ref().unwrap().cull.output().is_some());
+    // The output folder opens on a worker thread.
+    pump(&mut h, |h| {
+        h.state()
+            .viewer
+            .as_ref()
+            .is_some_and(|v| v.cull.output().is_some())
+    });
 
     // Cull the rest from the keyboard, with auto-advance.
     let mut guard = 0;
