@@ -202,6 +202,8 @@ pub struct Viewer {
     pub zoom: Zoom,
     /// Space held: 100 % at the focus point.
     pub peeking: bool,
+    /// A one-line note for the status bar, cleared when the photo changes.
+    pub note: Option<String>,
     /// Show the focus box on the loupe.
     pub show_focus: bool,
     /// Metadata read for every photo, and the library sorted by time.
@@ -369,6 +371,7 @@ impl Viewer {
             card_bytes,
             sharp: HashMap::new(),
             bursts: Vec::new(),
+            note: None,
             burst_best: HashMap::new(),
             bursts_key: None,
             score_plan: None,
@@ -432,6 +435,7 @@ impl Viewer {
         if i != self.cur {
             self.cur = i;
             self.cur_since = Instant::now();
+            self.note = None;
             if self.zoom.scale.is_some() {
                 // Keep the zoom level, re-centred on the new photo's focus point.
                 self.zoom.center = self.focus_center().unwrap_or(Vec2::ZERO);
@@ -1380,6 +1384,77 @@ impl Viewer {
         let pos = members.iter().position(|&j| j == i)? + 1;
         let (best, complete) = self.burst_best.get(&b).copied()?;
         Some((pos, members.len(), best, complete))
+    }
+
+    /// The shown photos in photo `i`'s burst, in order (empty for a single shot).
+    pub fn burst_members(&self, i: usize) -> Vec<usize> {
+        let Some(b) = self.bursts.get(i).copied().flatten() else {
+            return Vec::new();
+        };
+        self.bursts
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| **x == Some(b))
+            .map(|(j, _)| j)
+            .collect()
+    }
+
+    /// Keep best (B): picks the sharpest frame of the current photo's burst and rejects the
+    /// others, as one undoable step, then moves to the photo after the burst. Frames the user
+    /// already picked stay picked, so a second keeper is never thrown away. Does nothing (and
+    /// says why) for a single shot or a burst still being measured.
+    pub fn keep_best(&mut self) {
+        let members = self.burst_members(self.cur);
+        let Some((_, n, best, complete)) = self.burst_of(self.cur) else {
+            self.note = Some(if members.is_empty() {
+                "Keep best: this photo is not part of a burst".to_owned()
+            } else {
+                "Keep best: still measuring this burst".to_owned()
+            });
+            return;
+        };
+        if !complete {
+            self.note = Some("Keep best: still measuring this burst".to_owned());
+            return;
+        }
+        let mut edits = Vec::new();
+        let mut kept = 0usize;
+        for &j in &members {
+            let Some(p) = self.lib.photos.get(j) else {
+                continue;
+            };
+            let d = if j == best {
+                Some(Decision::Pick)
+            } else if self.cull.marks(p).decision == Some(Decision::Pick) {
+                kept += 1;
+                continue;
+            } else {
+                Some(Decision::Reject)
+            };
+            edits.push((session::key(p), Edit::Decide(d)));
+        }
+        let all = self.all_photos();
+        self.cull.apply(edits, &all);
+        let name = self
+            .lib
+            .photos
+            .get(best)
+            .map(|p| p.rel.rsplit('/').next().unwrap_or(&p.rel).to_owned())
+            .unwrap_or_default();
+        let rejected = n - 1 - kept;
+        let note = if kept > 0 {
+            format!(
+                "Kept {name}, the sharpest; rejected {rejected} ({kept} you picked stay picked)"
+            )
+        } else {
+            format!("Kept {name}, the sharpest; rejected {rejected}")
+        };
+        // On to the first shown photo after the burst.
+        let last = members.last().copied().unwrap_or(self.cur);
+        if let Some(&next) = self.order().iter().find(|&&i| i > last) {
+            self.go(next);
+        }
+        self.note = Some(note);
     }
 
     /// Whether a shown photo is the sharpest of its (fully scored) burst.

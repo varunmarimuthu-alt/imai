@@ -711,3 +711,59 @@ fn the_filmstrip_and_the_right_panel_resize_by_their_edges_and_remember_it() {
     );
     assert!((sw - side.width()).abs() < 2.0 && (fh - strip.height()).abs() < 2.0);
 }
+
+#[test]
+fn keep_best_picks_the_sharpest_rejects_the_rest_and_undoes_in_one_step() {
+    let _serial = serial();
+    let f = make_folder(8);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    pump(&mut h, |h| {
+        let v = h.state().viewer.as_ref().unwrap();
+        v.burst_of(0).is_some_and(|b| b.3)
+    });
+    let best = h.state().viewer.as_ref().unwrap().burst_of(0).unwrap().2;
+    // The user already picked another frame: it must stay picked.
+    let other = usize::from(best == 0);
+    h.state_mut().viewer.as_mut().unwrap().go(other);
+    h.key_press(egui::Key::P);
+    h.step();
+    h.step();
+    h.key_press(egui::Key::Escape); // the first decision asks where keepers go
+    h.step();
+    h.state_mut().viewer.as_mut().unwrap().go(other);
+    h.step();
+    h.key_press(egui::Key::B);
+    h.step();
+    let decisions = |h: &egui_kittest::Harness<'_, imai_app::ImaiApp>| -> Vec<Option<Decision>> {
+        let v = h.state().viewer.as_ref().unwrap();
+        v.lib
+            .photos
+            .iter()
+            .map(|p| v.cull.marks(p).decision)
+            .collect()
+    };
+    let d = decisions(&h);
+    for (i, d) in d.iter().enumerate() {
+        let want = if i == best || i == other {
+            Some(Decision::Pick)
+        } else {
+            Some(Decision::Reject)
+        };
+        assert_eq!(*d, want, "photo {i}");
+    }
+    let note = h.state().viewer.as_ref().unwrap().note.clone().unwrap();
+    assert!(
+        note.contains("the sharpest") && note.contains("1 you picked stay picked"),
+        "{note}"
+    );
+    // One Ctrl+Z undoes the whole burst.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.step();
+    let d = decisions(&h);
+    for (i, d) in d.iter().enumerate() {
+        let want = (i == other).then_some(Decision::Pick);
+        assert_eq!(*d, want, "photo {i} after undo");
+    }
+}

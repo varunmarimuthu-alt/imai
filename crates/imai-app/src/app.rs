@@ -511,6 +511,9 @@ impl ImaiApp {
         if k(Key::U) {
             v.decide(None, false);
         }
+        if k(Key::B) {
+            v.keep_best();
+        }
         // 1–5 stars, 0 clears; 6–9 labels (the same key again clears it).
         for (key, n) in [
             (Key::Num0, 0u8),
@@ -1186,6 +1189,9 @@ impl ImaiApp {
             if v.card_gone {
                 parts.push(crate::decoder::CARD_REMOVED.to_owned());
             }
+            if let Some(n) = &v.note {
+                parts.push(n.clone());
+            }
         }
         if !self.status.is_empty() {
             parts.push(self.status.clone());
@@ -1558,6 +1564,11 @@ impl ImaiApp {
             ("P".into(), "Pick"),
             ("X".into(), "Reject"),
             ("U".into(), "Clear decision"),
+            (
+                "B".into(),
+                "Keep best: pick the burst's sharpest, reject the rest",
+            ),
+            ("V".into(), "Compare the burst side by side"),
             ("1 – 5  0".into(), "Stars; 0 clears"),
             ("6  7  8  9".into(), "Red, yellow, green, blue label"),
             (shortcut_text(ctx, &UNDO), "Undo"),
