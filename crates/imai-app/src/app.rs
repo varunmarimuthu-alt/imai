@@ -286,7 +286,7 @@ impl ImaiApp {
             self.opening = None;
             match result {
                 Ok(opened) => {
-                    let viewer = Viewer::new(
+                    let mut viewer = Viewer::new(
                         ctx,
                         opened,
                         self.settings.cache_bytes(self.available_memory),
@@ -294,6 +294,7 @@ impl ImaiApp {
                         self.settings.standalone_jpegs,
                         (self.settings.save_mode, self.settings.copy_rejects),
                     );
+                    viewer.cull.sidecars = self.settings.sidecars();
                     self.status = if viewer.is_empty() && viewer.ready {
                         "No photos in this folder.".to_owned()
                     } else {
@@ -1650,12 +1651,52 @@ impl ImaiApp {
                 });
             ui.label(
                 RichText::new(
-                    "Picks go to Picks/ in the output folder, with an XMP sidecar holding the \
+                    "Picks go to Picks/ in the output folder, with XMP sidecars holding the \
                      rating and label. Changing a decision moves Imai's copy; the card is never \
                      changed.",
                 )
                 .small()
                 .color(p.text2),
+            );
+            section(ui, &p, "Image editors");
+            ui.label(
+                RichText::new(
+                    "Which editors do you open the picks in? Sidecars are written so each reads \
+                     the stars and labels.",
+                )
+                .small()
+                .color(p.text2),
+            );
+            egui::Grid::new("settings-editors")
+                .num_columns(2)
+                .spacing(Vec2::new(3.0 * UNIT, UNIT / 2.0))
+                .show(ui, |ui| {
+                    for (i, e) in crate::settings::Editor::ALL.into_iter().enumerate() {
+                        let mut on = s.editors.contains(&e);
+                        if ui.checkbox(&mut on, e.name()).changed() {
+                            if on {
+                                s.editors.push(e);
+                            } else {
+                                s.editors.retain(|x| *x != e);
+                            }
+                        }
+                        if i % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            let sc = s.sidecars();
+            let mut names = Vec::new();
+            if sc.stem {
+                names.push("DSC_0001.xmp");
+            }
+            if sc.with_extension {
+                names.push("DSC_0001.NEF.xmp");
+            }
+            ui.label(
+                RichText::new(format!("Writes {}", names.join(" and ")))
+                    .small()
+                    .color(p.text2),
             );
             section(ui, &p, "Speed and memory");
             egui::Grid::new("settings-cache")
@@ -1745,6 +1786,10 @@ impl ImaiApp {
             {
                 let all = v.all_photos();
                 v.cull.set_mode(s.save_mode, s.copy_rejects, &all);
+            }
+            if s.editors != self.settings.editors {
+                let all = v.all_photos();
+                v.cull.set_sidecars(s.sidecars(), &all);
             }
         }
         self.settings = s;

@@ -576,7 +576,10 @@ fn culling_and_importing_leave_the_card_byte_identical() {
     let f = fixture();
     let before = snapshot(&f.input);
     let w = GuardedWriter::new(&f.input, &f.output).unwrap();
-    let settings = SessionSettings { copy_rejects: true };
+    let settings = SessionSettings {
+        copy_rejects: true,
+        ..SessionSettings::default()
+    };
     let mut ledger = Ledger::open(w.output_root(), settings).unwrap();
     let dcim = f.input.join("DCIM/100NZ8__");
     let src = Source {

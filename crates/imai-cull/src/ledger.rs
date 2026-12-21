@@ -112,6 +112,53 @@ pub struct SessionSettings {
     /// Copy rejects into `Rejects/` (otherwise rejects are only marked).
     #[serde(default)]
     pub copy_rejects: bool,
+    /// Which XMP sidecars to write, for the editors the user works with.
+    #[serde(default)]
+    pub sidecars: Sidecars,
+}
+
+/// The XMP sidecars written next to each copy, chosen from the editors in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sidecars {
+    /// `DSC_0001.xmp`: Lightroom, Camera Raw, Bridge, Capture One, darktable (on import),
+    /// Photo Mechanic, ON1 and most others.
+    #[serde(default = "yes")]
+    pub stem: bool,
+    /// `DSC_0001.NEF.xmp`: digiKam's default.
+    #[serde(default)]
+    pub with_extension: bool,
+    /// Extra colour-label fields.
+    #[serde(default)]
+    pub extras: xmp::Extras,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Sidecars {
+    fn default() -> Self {
+        Self {
+            stem: true,
+            with_extension: false,
+            extras: xmp::Extras::default(),
+        }
+    }
+}
+
+impl Sidecars {
+    /// The sidecar names for a copy at `original` (output-relative).
+    pub fn names(self, original: &Path) -> Vec<PathBuf> {
+        let mut v = Vec::new();
+        if self.stem {
+            v.push(original.with_file_name(xmp_name(original)));
+        }
+        if self.with_extension {
+            let name = format!("{}.xmp", file_name(original));
+            v.push(original.with_file_name(name));
+        }
+        v
+    }
 }
 
 /// The session file.
@@ -408,7 +455,14 @@ impl Ledger {
                 .iter()
                 .any(|f| f.bin == bin && f.kind == Kind::Original)
             {
-                write_xmp(w, bin, marks, &mut files, &mut events);
+                write_xmp(
+                    w,
+                    bin,
+                    marks,
+                    self.doc.settings.sidecars,
+                    &mut files,
+                    &mut events,
+                );
             }
         }
         // Earlier copies in the other bin (or all, if unmarked): only after the new copies.
@@ -517,7 +571,15 @@ fn copy_in(
         };
         // An XMP is named after the original's copy, so a numbered original keeps its XMP.
         if is_xmp(side) {
-            dest = orig_dest.with_file_name(xmp_name(&orig_dest));
+            // `DSC_1.NEF.xmp` (digiKam, darktable) keeps that form; `DSC_1.xmp` its own.
+            let ext_style = side
+                .file_stem()
+                .is_some_and(|s| Path::new(s).extension().is_some());
+            dest = if ext_style {
+                orig_dest.with_file_name(format!("{}.xmp", file_name(&orig_dest)))
+            } else {
+                orig_dest.with_file_name(xmp_name(&orig_dest))
+            };
         }
         let kind = if is_xmp(side) {
             Kind::XmpCopy
@@ -576,11 +638,52 @@ fn record(
     receipts.push(r);
 }
 
-/// Puts the rating and label into the XMP next to the original's copy in `bin`.
+/// Puts the rating and label into each XMP sidecar the chosen editors read, next to the
+/// original's copy in `bin`, and removes Imai's own sidecars under names no longer chosen.
 fn write_xmp(
     w: &GuardedWriter,
     bin: Bin,
     marks: Marks,
+    sidecars: Sidecars,
+    files: &mut Vec<OwnFile>,
+    events: &mut Vec<Event>,
+) {
+    let Some(orig) = files
+        .iter()
+        .find(|f| f.bin == bin && f.kind == Kind::Original)
+        .map(|f| PathBuf::from(&f.dest))
+    else {
+        return;
+    };
+    let targets: Vec<String> = sidecars.names(&orig).iter().map(|p| slash(p)).collect();
+    for t in &targets {
+        write_one(w, bin, marks, sidecars.extras, t, files, events);
+    }
+    // Imai's own sidecar under a name no longer chosen (the editor setting changed).
+    let stale: Vec<usize> = files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            f.bin == bin && f.kind == Kind::Xmp && !f.found && !targets.contains(&f.dest)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    for i in stale.into_iter().rev() {
+        let f = files.remove(i);
+        if !remove(w, &f, events) {
+            files.push(f);
+        }
+    }
+}
+
+/// One sidecar at `dest`: merged into the file there if Imai has one (its own or copied from
+/// the card), written fresh otherwise, removed if Imai's own and nothing is left to say.
+fn write_one(
+    w: &GuardedWriter,
+    bin: Bin,
+    marks: Marks,
+    extras: xmp::Extras,
+    dest: &str,
     files: &mut Vec<OwnFile>,
     events: &mut Vec<Event>,
 ) {
@@ -588,9 +691,9 @@ fn write_xmp(
         rating: marks.rating,
         label: marks.label,
     };
-    let existing = files
-        .iter()
-        .position(|f| f.bin == bin && matches!(f.kind, Kind::Xmp | Kind::XmpCopy));
+    let existing = files.iter().position(|f| {
+        f.bin == bin && matches!(f.kind, Kind::Xmp | Kind::XmpCopy) && f.dest == dest
+    });
     // Imai's own XMP with nothing left to say: remove it rather than leave an empty one.
     if let Some(i) = existing
         && want == XmpMarks::default()
@@ -603,61 +706,53 @@ fn write_xmp(
         }
         return;
     }
-    let (dest, bytes, expect) = if let Some(i) = existing {
-        {
-            let f = &files[i];
-            if f.found {
-                // Not Imai's: leave it, and say so once per reconcile that would change it.
+    let (bytes, expect) = if let Some(i) = existing {
+        let f = &files[i];
+        if f.found {
+            // Not Imai's: leave it.
+            return;
+        }
+        let path = w.output_root().join(&f.dest);
+        let current = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                events.push(Event::Failed {
+                    what: file_name(&path),
+                    error: e.to_string(),
+                });
                 return;
             }
-            let path = w.output_root().join(&f.dest);
-            let current = match std::fs::read(&path) {
-                Ok(b) => b,
-                Err(e) => {
-                    events.push(Event::Failed {
-                        what: file_name(&path),
-                        error: e.to_string(),
-                    });
-                    return;
-                }
-            };
-            if xmp::read(&current).is_ok_and(|m| m == want) {
+        };
+        let extras = xmp::Extras {
+            clear_unchosen: f.kind == Kind::Xmp,
+            ..extras
+        };
+        match xmp::merge_with(&current, want, extras) {
+            // Unchanged: nothing to write.
+            Ok(b) if b == current => return,
+            Ok(b) => (b, f.hash()),
+            Err(e) => {
+                events.push(Event::Left {
+                    dest: f.dest.clone(),
+                    why: e.to_string(),
+                });
                 return;
-            }
-            match xmp::merge(&current, want) {
-                Ok(b) => (PathBuf::from(&f.dest), b, f.hash()),
-                Err(e) => {
-                    events.push(Event::Left {
-                        dest: f.dest.clone(),
-                        why: e.to_string(),
-                    });
-                    return;
-                }
             }
         }
     } else {
-        {
-            if want == XmpMarks::default() {
-                return;
-            }
-            let Some(orig) = files
-                .iter()
-                .find(|f| f.bin == bin && f.kind == Kind::Original)
-            else {
-                return;
-            };
-            let orig = PathBuf::from(&orig.dest);
-            (orig.with_file_name(xmp_name(&orig)), xmp::fresh(want), None)
+        if want == XmpMarks::default() {
+            return;
         }
+        (xmp::fresh_with(want, extras), None)
     };
-    match w.replace_own(&dest, &bytes, expect) {
+    let dest_path = PathBuf::from(dest);
+    match w.replace_own(&dest_path, &bytes, expect) {
         Ok((_, hash)) => {
-            let dest_s = slash(&dest);
             events.push(Event::Xmp {
-                dest: dest_s.clone(),
+                dest: dest.to_owned(),
             });
             let line = OwnFile {
-                dest: dest_s,
+                dest: dest.to_owned(),
                 bin,
                 kind: existing.map_or(Kind::Xmp, |i| files[i].kind),
                 bytes: bytes.len() as u64,
@@ -669,14 +764,29 @@ fn write_xmp(
                 None => files.push(line),
             }
         }
+        Err(CullError::Exists(_)) if existing.is_none() => {
+            // Another program's sidecar under this name: recorded as found, left alone.
+            events.push(Event::Left {
+                dest: dest.to_owned(),
+                why: "another program's sidecar is already there".into(),
+            });
+            files.push(OwnFile {
+                dest: dest.to_owned(),
+                bin,
+                kind: Kind::Xmp,
+                bytes: 0,
+                xxh3_128: String::new(),
+                found: true,
+            });
+        }
         Err(e) => {
-            tracing::error!(op = "cull_xmp", file = %file_name(&dest), error = %e.log_text());
+            tracing::error!(op = "cull_xmp", file = %file_name(&dest_path), error = %e.log_text());
             if let (Some(i), CullError::NotOwn(_)) = (existing, &e) {
                 // Changed by another program since: no longer Imai's to update.
                 files[i].found = true;
             }
             events.push(Event::Failed {
-                what: file_name(&dest),
+                what: file_name(&dest_path),
                 error: e.log_text(),
             });
         }

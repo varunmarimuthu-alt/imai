@@ -226,6 +226,11 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
         } else if is_jpeg(&ext) {
             jpegs.push((e, folder, stem));
         } else if ext == "xmp" {
+            // `DSC_1.NEF.xmp` (digiKam, darktable) belongs to `DSC_1.NEF`, like `DSC_1.xmp`.
+            let stem = match stem.rsplit_once('.') {
+                Some((base, inner)) if is_raw(inner) || is_jpeg(inner) => base.to_owned(),
+                _ => stem,
+            };
             xmps.push((e, folder, stem));
         } else if !is_quiet(&name, &ext) {
             let reason = match ext.as_str() {

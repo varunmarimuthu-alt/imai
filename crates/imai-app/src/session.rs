@@ -22,6 +22,7 @@ use std::time::Instant;
 
 use imai_cull::book::{Book, Change, Edit, Entry, PhotoKey};
 pub use imai_cull::book::{Decision, Marks};
+pub use imai_cull::ledger::Sidecars;
 use imai_cull::ledger::{Event, SessionSettings, Source};
 pub use imai_cull::worker::SaveMode;
 use imai_cull::worker::{Command, CullWorker, Report};
@@ -357,6 +358,8 @@ pub struct Cull {
     pub mode: SaveMode,
     /// Copy rejects too.
     pub copy_rejects: bool,
+    /// The XMP sidecars to write (from Settings → Image editors).
+    pub sidecars: Sidecars,
     /// A batch save in progress, collecting its summary.
     saving: Option<Summary>,
     /// The summary of the last batch save, to show.
@@ -390,6 +393,7 @@ impl Cull {
             last_write: None,
             mode,
             copy_rejects,
+            sidecars: Sidecars::default(),
             saving: None,
             summary: None,
             generation: 0,
@@ -416,6 +420,7 @@ impl Cull {
     fn settings(&self) -> SessionSettings {
         SessionSettings {
             copy_rejects: self.copy_rejects,
+            sidecars: self.sidecars,
         }
     }
 
@@ -640,6 +645,26 @@ impl Cull {
                 .map(|p| p.rel.clone())
                 .collect();
             self.unsent.extend(rejects);
+            self.flush(photos);
+        }
+    }
+
+    /// Changes which XMP sidecars are written. In live mode every photo with copies is brought
+    /// up to date now (new sidecars written, Imai's own under names no longer chosen removed).
+    pub fn set_sidecars(&mut self, sidecars: Sidecars, photos: &[Photo]) {
+        if sidecars == self.sidecars {
+            return;
+        }
+        self.sidecars = sidecars;
+        let settings = self.settings();
+        self.send(Command::Settings(self.mode, settings));
+        if self.mode == SaveMode::Live {
+            let marked: Vec<String> = photos
+                .iter()
+                .filter(|p| self.decision(p).is_some())
+                .map(|p| p.rel.clone())
+                .collect();
+            self.unsent.extend(marked);
             self.flush(photos);
         }
     }

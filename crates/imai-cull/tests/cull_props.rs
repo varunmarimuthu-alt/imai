@@ -309,7 +309,10 @@ fn the_writer_thread_in_live_and_batch_modes() {
     let wd = world();
     let card_before = files(&wd.input);
     let noop: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
-    let settings = SessionSettings { copy_rejects: true };
+    let settings = SessionSettings {
+        copy_rejects: true,
+        ..SessionSettings::default()
+    };
     let (worker, doc) = CullWorker::start(
         &wd.input,
         &wd.output,
@@ -465,4 +468,72 @@ fn a_newer_session_file_is_not_opened() {
     .err()
     .unwrap();
     assert!(err.user.contains("newer"), "{err}");
+}
+
+#[test]
+fn sidecars_follow_the_chosen_editors() {
+    use imai_cull::ledger::Sidecars;
+    let wd = world();
+    let w = GuardedWriter::new(&wd.input, &wd.output).unwrap();
+    let all = Sidecars {
+        stem: true,
+        with_extension: true,
+        extras: imai_cull::xmp::Extras {
+            urgency: true,
+            digikam: true,
+            ..Default::default()
+        },
+    };
+    let mut ledger = Ledger::open(
+        w.output_root(),
+        SessionSettings {
+            sidecars: all,
+            ..SessionSettings::default()
+        },
+    )
+    .unwrap();
+    let s = &wd.card[0];
+    let marks = Marks {
+        decision: Some(Decision::Pick),
+        rating: 4,
+        label: Some(Label::Green),
+    };
+    ledger.set_marks(s, marks);
+    let ev = ledger.reconcile(&w, s);
+    assert!(ev.iter().all(|e| !e.is_failure()), "{ev:?}");
+    let dir = wd
+        .output
+        .join("Picks")
+        .join(Path::new(&s.rel).parent().unwrap());
+    let lr = fs::read_to_string(dir.join("DSC_0000.xmp")).unwrap();
+    let dk = fs::read_to_string(dir.join("DSC_0000.NEF.xmp")).unwrap();
+    for x in [&lr, &dk] {
+        assert!(
+            x.contains("Rating=\"4\"") && x.contains("Label=\"Green\""),
+            "{x}"
+        );
+        assert!(
+            x.contains("Urgency=\"2\"") && x.contains("ColorLabel=\"4\""),
+            "{x}"
+        );
+    }
+    // Back to Lightroom only: Imai's DSC_0000.NEF.xmp goes, DSC_0000.xmp loses the extras.
+    ledger.set_settings(SessionSettings::default());
+    let ev = ledger.reconcile(&w, s);
+    assert!(ev.iter().all(|e| !e.is_failure()), "{ev:?}");
+    assert!(!dir.join("DSC_0000.NEF.xmp").exists());
+    let lr = fs::read_to_string(dir.join("DSC_0000.xmp")).unwrap();
+    assert!(!lr.contains("Urgency") && !lr.contains("ColorLabel") && lr.contains("Rating=\"4\""));
+    // A sidecar another program left under a chosen name is left alone and reported once.
+    fs::write(dir.join("DSC_0000.NEF.xmp"), b"digiKam's own").unwrap();
+    ledger.set_settings(SessionSettings {
+        sidecars: all,
+        ..SessionSettings::default()
+    });
+    let ev = ledger.reconcile(&w, s);
+    assert!(ev.iter().all(|e| !e.is_failure()), "{ev:?}");
+    assert_eq!(
+        fs::read(dir.join("DSC_0000.NEF.xmp")).unwrap(),
+        b"digiKam's own"
+    );
 }

@@ -91,6 +91,73 @@ pub struct Settings {
     pub import_template: String,
     /// Import: file into date folders.
     pub import_date_folders: bool,
+    /// The image editors used after culling, so the XMP sidecars suit them.
+    pub editors: Vec<Editor>,
+}
+
+/// An image editor the culled photos go to next. Each reads XMP sidecars its own way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Editor {
+    /// Lightroom Classic and Lightroom.
+    Lightroom,
+    /// Photoshop's Camera Raw and Bridge.
+    CameraRaw,
+    /// Capture One.
+    CaptureOne,
+    /// darktable (reads `DSC_0001.xmp` on import).
+    Darktable,
+    /// digiKam (`DSC_0001.NEF.xmp` by default, its own colour-label field).
+    Digikam,
+    /// Photo Mechanic.
+    PhotoMechanic,
+    /// ON1 Photo RAW.
+    On1,
+    /// Any other editor reading Lightroom-style sidecars.
+    Other,
+}
+
+impl Editor {
+    /// Every editor, in the order Settings lists them.
+    pub const ALL: [Editor; 8] = [
+        Editor::Lightroom,
+        Editor::CameraRaw,
+        Editor::CaptureOne,
+        Editor::Darktable,
+        Editor::Digikam,
+        Editor::PhotoMechanic,
+        Editor::On1,
+        Editor::Other,
+    ];
+
+    /// Its name in Settings.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Lightroom => "Lightroom",
+            Self::CameraRaw => "Camera Raw / Bridge",
+            Self::CaptureOne => "Capture One",
+            Self::Darktable => "darktable",
+            Self::Digikam => "digiKam",
+            Self::PhotoMechanic => "Photo Mechanic",
+            Self::On1 => "ON1 Photo RAW",
+            Self::Other => "Other (Lightroom-style sidecars)",
+        }
+    }
+}
+
+/// The sidecars to write for a set of editors. With none chosen, Lightroom-style, which most
+/// editors read.
+pub fn sidecars_for(editors: &[Editor]) -> imai_cull::ledger::Sidecars {
+    let digikam = editors.contains(&Editor::Digikam);
+    let others = editors.iter().any(|e| *e != Editor::Digikam);
+    imai_cull::ledger::Sidecars {
+        stem: others || editors.is_empty(),
+        with_extension: digikam,
+        extras: imai_cull::xmp::Extras {
+            urgency: editors.contains(&Editor::CaptureOne),
+            digikam,
+            ..Default::default()
+        },
+    }
 }
 
 impl Default for Settings {
@@ -112,6 +179,7 @@ impl Default for Settings {
             import_backup_on: false,
             import_template: imai_cull::import::DEFAULT_TEMPLATE.to_owned(),
             import_date_folders: true,
+            editors: vec![Editor::Lightroom],
         }
     }
 }
@@ -152,6 +220,11 @@ impl Settings {
         self.panels.get(name).copied().unwrap_or_default()
     }
 
+    /// The sidecars for the chosen editors.
+    pub fn sidecars(&self) -> imai_cull::ledger::Sidecars {
+        sidecars_for(&self.editors)
+    }
+
     /// The cache size in bytes, given the memory available now.
     pub fn cache_bytes(&self, available: u64) -> usize {
         if self.cache_mb == 0 {
@@ -190,5 +263,16 @@ mod tests {
         assert_eq!((wild.read_ahead, wild.cache_mb), (8, 256));
         assert_eq!(Settings::from_json(br#"{"read_ahead": 0}"#).read_ahead, 1);
         assert_eq!(Settings::from_json(br#"{"cache_mb": 0}"#).cache_mb, 0);
+    }
+
+    #[test]
+    fn editors_choose_the_sidecars() {
+        let lr = sidecars_for(&[Editor::Lightroom]);
+        assert!(lr.stem && !lr.with_extension && !lr.extras.urgency && !lr.extras.digikam);
+        let dk = sidecars_for(&[Editor::Digikam]);
+        assert!(!dk.stem && dk.with_extension && dk.extras.digikam);
+        let both = sidecars_for(&[Editor::Darktable, Editor::Digikam, Editor::CaptureOne]);
+        assert!(both.stem && both.with_extension && both.extras.urgency && both.extras.digikam);
+        assert!(sidecars_for(&[]).stem);
     }
 }
