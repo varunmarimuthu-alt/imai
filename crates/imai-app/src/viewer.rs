@@ -204,6 +204,10 @@ pub struct Viewer {
     pub peeking: bool,
     /// A one-line note for the status bar, cleared when the photo changes.
     pub note: Option<String>,
+    /// Compare view (V): the current photo's burst side by side.
+    pub compare: bool,
+    /// Where each compare tile was drawn in the last frame, with its photo (tests).
+    compare_tiles: Vec<(usize, Rect)>,
     /// Show the focus box on the loupe.
     pub show_focus: bool,
     /// Metadata read for every photo, and the library sorted by time.
@@ -372,6 +376,8 @@ impl Viewer {
             sharp: HashMap::new(),
             bursts: Vec::new(),
             note: None,
+            compare: false,
+            compare_tiles: Vec::new(),
             burst_best: HashMap::new(),
             bursts_key: None,
             score_plan: None,
@@ -805,6 +811,28 @@ impl Viewer {
                 .into_iter()
                 .filter_map(|(i, l)| self.lib.photos.get(i).map(|p| (p.id, l)))
                 .collect();
+        let wanted = if self.compare {
+            // The compare frames right after the current photo, at the size they are drawn.
+            let set = self.compare_set();
+            let mut w: Vec<Key> = Vec::with_capacity(wanted.len() + 2 * set.len());
+            w.extend(wanted.iter().take(3).copied());
+            for &i in &set {
+                if let Some(p) = self.lib.photos.get(i) {
+                    if self.zoom.scale.is_some() {
+                        w.push((p.id, Level::Full));
+                    }
+                    w.push((p.id, Level::Screen));
+                }
+            }
+            for k in wanted.into_iter().skip(3) {
+                if !w.contains(&k) {
+                    w.push(k);
+                }
+            }
+            w
+        } else {
+            wanted
+        };
         self.pipeline.want(&wanted);
 
         // Upload what is ready, current photo first; a few others per frame so a frame never
@@ -876,6 +904,10 @@ impl Viewer {
             response.union(ui.interact(hit, response.id.with("hit"), Sense::click_and_drag()));
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p.bg);
+        if self.compare && self.compare_view(ui, rect, &response) {
+            return;
+        }
+        self.compare_tiles.clear();
         let Some(photo) = self.current().cloned() else {
             return;
         };
@@ -1455,6 +1487,218 @@ impl Viewer {
             self.go(next);
         }
         self.note = Some(note);
+    }
+
+    /// The most frames the compare view shows at once.
+    pub const COMPARE_MAX: usize = 4;
+
+    /// The frames the compare view shows: up to four of the current photo's burst, among the
+    /// photos the filter shows, in pages that keep still while you move within them.
+    pub fn compare_set(&mut self) -> Vec<usize> {
+        let cur = self.cur;
+        let shown: std::collections::HashSet<usize> = self.order().iter().copied().collect();
+        let members: Vec<usize> = self
+            .burst_members(cur)
+            .into_iter()
+            .filter(|i| shown.contains(i))
+            .collect();
+        if members.len() < 2 {
+            return Vec::new();
+        }
+        let k = members.len().min(Self::COMPARE_MAX);
+        let pos = members.iter().position(|&j| j == cur).unwrap_or(0);
+        let start = ((pos / k) * k).min(members.len() - k);
+        members[start..start + k].to_vec()
+    }
+
+    /// Turns the compare view on or off (V); says why when the photo has no burst to compare.
+    pub fn toggle_compare(&mut self) {
+        if self.compare {
+            self.compare = false;
+        } else if self.compare_set().is_empty() {
+            self.note = Some("Compare: this photo is not part of a burst".to_owned());
+        } else {
+            self.compare = true;
+        }
+    }
+
+    /// Where the compare tiles were drawn in the last frame, with their photos (tests).
+    pub fn compare_rects(&self) -> &[(usize, Rect)] {
+        &self.compare_tiles
+    }
+
+    /// The compare view: the burst's frames side by side at the same zoom and place (fit, or
+    /// 100 % at the current frame's focus point; drag pans them all). Click a frame to make it
+    /// the current one, so P, X, stars and labels apply to it.
+    #[allow(clippy::too_many_lines, clippy::many_single_char_names)] // one drawing, top to bottom
+    fn compare_view(&mut self, ui: &mut Ui, rect: Rect, response: &egui::Response) -> bool {
+        let set = self.compare_set();
+        if set.is_empty() {
+            self.compare = false;
+            self.note = Some("Compare: this photo is not part of a burst".to_owned());
+            return false;
+        }
+        let p = theme::current(ui.ctx());
+        let painter = ui.painter_at(rect);
+        let ppp = ui.ctx().pixels_per_point();
+        let n = set.len();
+        // Two frames side by side; three or four in a 2 × 2 grid when the area is not wide.
+        let wide = rect.width() > rect.height() * 2.2;
+        let (cols, rows) = if n <= 2 || wide {
+            (n, 1)
+        } else {
+            (2, n.div_ceil(2))
+        };
+        let gap = UNIT / 2.0;
+        #[allow(clippy::cast_precision_loss)] // at most four tiles
+        let tile = Vec2::new(
+            (rect.width() - gap * (cols as f32 + 1.0)) / cols as f32,
+            (rect.height() - gap * (rows as f32 + 1.0)) / rows as f32,
+        );
+        let full = self.full_size();
+        let zoom = self.zoom;
+        let mut tiles = Vec::with_capacity(n);
+        let mut clicked = None;
+        let mut pan_scale = None;
+        for (k, &idx) in set.iter().enumerate() {
+            let Some(photo) = self.lib.photos.get(idx).cloned() else {
+                continue;
+            };
+            #[allow(clippy::cast_precision_loss)]
+            let min = rect.min
+                + Vec2::new(
+                    gap + (k % cols) as f32 * (tile.x + gap),
+                    gap + (k / cols) as f32 * (tile.y + gap),
+                );
+            let t = Rect::from_min_size(min, tile);
+            tiles.push((idx, t));
+            let tp = painter.with_clip_rect(t);
+            tp.rect_filled(t, CornerRadius::same(tokens::RADIUS / 2), p.surface);
+            let tex = if zoom.scale.is_some() {
+                self.textures
+                    .get((photo.id, Level::Full))
+                    .or_else(|| self.textures.get((photo.id, Level::Screen)))
+            } else {
+                self.textures.get((photo.id, Level::Screen))
+            }
+            .or_else(|| self.textures.get((photo.id, Level::Thumb)));
+            if let Some(tex) = tex {
+                let size = full.unwrap_or_else(|| tex.resolution_vec2());
+                let mut view = t.shrink(UNIT / 2.0);
+                if zoom.scale.is_none() {
+                    // At fit, keep the whole frame below the name strip.
+                    view.min.y = t.min.y + 3.0 * UNIT;
+                }
+                let img = if let Some(f) = zoom.scale {
+                    let s = f / ppp;
+                    pan_scale = Some(s);
+                    let mut c = zoom.center;
+                    for axis in 0..2 {
+                        let half = view.size()[axis] / 2.0 / s;
+                        c[axis] = if size[axis] * s <= view.size()[axis] {
+                            size[axis] / 2.0
+                        } else {
+                            c[axis].clamp(half, size[axis] - half)
+                        };
+                    }
+                    Rect::from_min_size(view.center() - c * s, size * s)
+                } else {
+                    let s = (view.width() / size.x).min(view.height() / size.y);
+                    Rect::from_center_size(view.center(), size * s)
+                };
+                tp.image(
+                    tex.id(),
+                    img,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            } else {
+                tp.text(
+                    t.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Loading…",
+                    egui::FontId::proportional(tokens::SIZE_BODY),
+                    p.text2,
+                );
+            }
+            // Name and score on a strip at the top; the burst's sharpest marked.
+            let name = photo
+                .rel
+                .rsplit('/')
+                .next()
+                .unwrap_or(&photo.rel)
+                .to_owned();
+            let score = match self.sharp.get(&photo.id) {
+                Some(Some(v)) => format!("{v} / 100"),
+                Some(None) => "not measured".to_owned(),
+                None => "measuring…".to_owned(),
+            };
+            let bar = Rect::from_min_size(t.min, Vec2::new(t.width(), 3.0 * UNIT));
+            tp.rect_filled(bar, CornerRadius::ZERO, p.surface.gamma_multiply(0.85));
+            let font = egui::FontId::proportional(tokens::SIZE_SMALL);
+            tp.text(
+                bar.left_center() + Vec2::new(UNIT, 0.0),
+                egui::Align2::LEFT_CENTER,
+                format!("{name}  ·  sharpness {score}"),
+                font.clone(),
+                p.text,
+            );
+            if self.is_sharpest(idx) {
+                let galley = tp.layout_no_wrap("Sharpest".to_owned(), font, Color32::BLACK);
+                let size = galley.size() + Vec2::new(8.0, 2.0);
+                let r = Rect::from_min_size(
+                    Pos2::new(bar.max.x - UNIT - size.x, bar.center().y - size.y / 2.0),
+                    size,
+                );
+                tp.rect_filled(r, CornerRadius::same(3), tokens::PICK);
+                tp.galley(r.min + Vec2::new(4.0, 1.0), galley, Color32::BLACK);
+            }
+            let border = match self.cull.marks(&photo).decision {
+                Some(Decision::Pick) => Some(tokens::PICK),
+                Some(Decision::Reject) => Some(tokens::REJECT),
+                None => None,
+            };
+            if let Some(c) = border {
+                tp.rect_stroke(
+                    t.shrink(1.0),
+                    CornerRadius::same(tokens::RADIUS / 2),
+                    Stroke::new(2.0, c),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if idx == self.cur {
+                painter.rect_stroke(
+                    t,
+                    CornerRadius::same(tokens::RADIUS / 2),
+                    Stroke::new(2.0, p.accent),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            if response.clicked()
+                && response
+                    .interact_pointer_pos()
+                    .is_some_and(|pos| t.contains(pos))
+            {
+                clicked = Some(idx);
+            }
+            let id = response.id.with(("compare", idx));
+            ui.interact(t, id, Sense::hover()).widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Image, true, format!("Compare {name}"))
+            });
+        }
+        self.compare_tiles = tiles;
+        if let Some(i) = clicked {
+            self.go(i);
+        }
+        if let Some(s) = pan_scale
+            && response.dragged()
+        {
+            self.zoom.center -= response.drag_delta() / s;
+        }
+        if response.double_clicked() {
+            self.toggle_zoom();
+        }
+        true
     }
 
     /// Whether a shown photo is the sharpest of its (fully scored) burst.

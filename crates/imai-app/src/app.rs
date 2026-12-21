@@ -465,7 +465,11 @@ impl ImaiApp {
             } else if self.summary.is_some() {
                 self.summary = None;
             } else if let Some(v) = &mut self.viewer {
-                v.fit();
+                if v.compare && v.zoom.scale.is_none() {
+                    v.compare = false;
+                } else {
+                    v.fit();
+                }
             }
         }
         if typing || self.picker.is_some() {
@@ -513,6 +517,9 @@ impl ImaiApp {
         }
         if k(Key::B) {
             v.keep_best();
+        }
+        if k(Key::V) {
+            v.toggle_compare();
         }
         // 1–5 stars, 0 clears; 6–9 labels (the same key again clears it).
         for (key, n) in [

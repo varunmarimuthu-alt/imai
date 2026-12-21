@@ -767,3 +767,61 @@ fn keep_best_picks_the_sharpest_rejects_the_rest_and_undoes_in_one_step() {
         assert_eq!(*d, want, "photo {i} after undo");
     }
 }
+
+#[test]
+fn compare_shows_the_burst_side_by_side_and_a_click_chooses_the_frame() {
+    let _serial = serial();
+    let f = make_folder(6);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.key_press(egui::Key::V);
+    pump(&mut h, |h| {
+        h.state().viewer.as_ref().unwrap().compare_rects().len() == 4
+    });
+    let tiles = h.state().viewer.as_ref().unwrap().compare_rects().to_vec();
+    assert_eq!(
+        tiles.iter().map(|t| t.0).collect::<Vec<_>>(),
+        vec![0, 1, 2, 3]
+    );
+    // Inside the photo area and not overlapping.
+    let loupe = h.state().viewer.as_ref().unwrap().loupe_rect().unwrap();
+    for (a, (_, r)) in tiles.iter().enumerate() {
+        assert!(loupe.contains_rect(*r));
+        for (_, q) in &tiles[a + 1..] {
+            assert!(!r.intersects(*q), "{r:?} overlaps {q:?}");
+        }
+    }
+    h.get_by_label("Compare DSC_0002.NEF");
+    // Click the third frame: it becomes the current photo, and P picks it.
+    let third = tiles[2].1.center();
+    h.event(egui::Event::PointerMoved(third));
+    h.event(egui::Event::PointerButton {
+        pos: third,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.event(egui::Event::PointerButton {
+        pos: third,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    h.step();
+    assert_eq!(h.state().viewer.as_ref().unwrap().cur, 2);
+    // Moving past the first four shows the next page of the burst.
+    h.key_press(egui::Key::End);
+    h.step();
+    h.step();
+    let tiles = h.state().viewer.as_ref().unwrap().compare_rects().to_vec();
+    assert_eq!(
+        tiles.iter().map(|t| t.0).collect::<Vec<_>>(),
+        vec![2, 3, 4, 5]
+    );
+    // Esc (at fit) leaves the compare view.
+    h.key_press(egui::Key::Escape);
+    h.step();
+    assert!(!h.state().viewer.as_ref().unwrap().compare);
+}
