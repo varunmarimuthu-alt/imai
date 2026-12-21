@@ -289,7 +289,7 @@ impl Summary {
             Event::Xmp { .. } => self.xmp += 1,
             Event::Left { dest, why } => self.left.push((dest.clone(), why.clone())),
             Event::Failed { what, error } => self.failed.push((what.clone(), error.clone())),
-            Event::SessionSaved => {}
+            Event::SessionSaved | Event::Exported { .. } => {}
         }
     }
 }
@@ -340,6 +340,7 @@ pub fn describe(e: &Event) -> StatusLine {
         ),
         Event::Left { dest, why } => (format!("Left {} as it is: {why}", name(dest)), false),
         Event::SessionSaved => ("Session saved".to_owned(), false),
+        Event::Exported { dest } => (format!("Saved the scorecard as {}", name(dest)), false),
         Event::Failed { what, error } => (format!("Could not save {what}: {error}"), true),
     };
     StatusLine { text, failure }
@@ -593,6 +594,12 @@ impl Cull {
     /// Commands the writer has not finished yet.
     pub fn pending(&self) -> usize {
         self.pending
+    }
+
+    /// Saves the scorecard's CSV and JSON at the top of the output folder, each under the first
+    /// free name. Returns false when no output folder is open.
+    pub fn export(&mut self, files: Vec<(String, Vec<u8>)>) -> bool {
+        self.send(Command::Export(files))
     }
 
     fn send(&mut self, c: Command) -> bool {

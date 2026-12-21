@@ -825,3 +825,35 @@ fn compare_shows_the_burst_side_by_side_and_a_click_chooses_the_frame() {
     h.step();
     assert!(!h.state().viewer.as_ref().unwrap().compare);
 }
+
+#[test]
+fn the_scorecard_counts_the_session_and_follows_new_marks() {
+    let _serial = serial();
+    let f = make_folder(6);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.key_press(egui::Key::P);
+    h.step();
+    h.step();
+    h.key_press(egui::Key::Escape); // where keepers go: later
+    h.step();
+    h.key_press(egui::Key::X);
+    h.step();
+    h.state_mut().open_scorecard();
+    h.step();
+    h.step();
+    assert!(h.query_all_by_label("Session scorecard").next().is_some());
+    h.get_by_label_contains("6 photos  ·  1 burst  ·  1 kept  ·  1 rejected  ·  4 unmarked");
+    h.get_by_label_contains("None yet: findings need at least 40");
+    // Shutter speed is shown first; the generated photos are all 1/2000 s.
+    h.get_by_label_contains("1 of 2 kept (50 %)");
+    // A new mark while it is open is counted at once.
+    h.key_press(egui::Key::X);
+    h.step();
+    h.step();
+    h.get_by_label_contains("1 kept  ·  2 rejected  ·  3 unmarked");
+    // No output folder yet: saving it waits for one.
+    let b = h.get_by_label("Save as CSV and JSON");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&b).is_disabled());
+}

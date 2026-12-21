@@ -339,6 +339,10 @@ fn screenshots_of_both_themes() {
             std::thread::sleep(Duration::from_millis(10));
         }
         save(&mut h, &format!("{name}-save-summary.png"));
+        // Closing the summary of a finished save shows the session scorecard.
+        h.key_press(egui::Key::Escape);
+        wait(&mut h);
+        save(&mut h, &format!("{name}-scorecard.png"));
         h.key_press(egui::Key::Escape);
         h.step();
 

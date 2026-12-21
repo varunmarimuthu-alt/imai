@@ -1489,6 +1489,51 @@ impl Viewer {
         self.note = Some(note);
     }
 
+    /// The facts for the session scorecard: every shown photo, its decision, settings, burst
+    /// and sharpness.
+    pub fn scorecard(&self) -> imai_cull::scorecard::Scorecard {
+        let mut sizes: HashMap<usize, usize> = HashMap::new();
+        for b in self.bursts.iter().flatten() {
+            *sizes.entry(*b).or_default() += 1;
+        }
+        let shots: Vec<imai_cull::scorecard::Shot> = self
+            .lib
+            .photos
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let burst_id = self.bursts.get(i).copied().flatten();
+                let mut s = imai_cull::scorecard::Shot {
+                    decision: self.cull.marks(p).decision,
+                    burst_id,
+                    burst_len: burst_id.and_then(|b| sizes.get(&b).copied()).unwrap_or(1),
+                    pre_capture: p.meta.as_ref().is_some_and(|m| m.pre_capture),
+                    sharpness: self.sharp.get(&p.id).copied().flatten(),
+                    captured_s: shot(p).map(|(_, t)| t),
+                    ..Default::default()
+                };
+                if let Some(m) = p
+                    .meta
+                    .as_ref()
+                    .and_then(|m| m.inspection.as_ref())
+                    .map(|i| &i.metadata)
+                {
+                    s.lens.clone_from(&m.lens);
+                    s.body = m.model.clone().or_else(|| m.make.clone());
+                    s.focal_mm = m.focal_length_mm;
+                    s.shutter_s = m.shutter_s;
+                    s.aperture = m.aperture;
+                    s.iso = m.iso;
+                    s.ev = m.exposure_compensation_ev;
+                    s.af_mode.clone_from(&m.af_area_mode);
+                    s.hour = m.captured.as_ref().map(|t| t.hour);
+                }
+                s
+            })
+            .collect();
+        imai_cull::scorecard::build(&shots, self.lib.skipped.len())
+    }
+
     /// The most frames the compare view shows at once.
     pub const COMPARE_MAX: usize = 4;
 
