@@ -638,3 +638,62 @@ fn culling_and_importing_leave_the_card_byte_identical() {
     assert!(r.all_verified(), "{r:?}");
     assert_eq!(snapshot(&f.input), before);
 }
+
+#[test]
+fn exporting_the_scorecard_writes_new_files_only_and_leaves_the_input_byte_identical() {
+    use imai_cull::ledger::{Event, SessionSettings};
+    use imai_cull::worker::{Command, CullWorker, Report, SaveMode};
+
+    let f = fixture();
+    let before = snapshot(&f.input);
+    // A file the user keeps at that name is never touched.
+    fs::create_dir_all(&f.output).unwrap();
+    fs::write(f.output.join("imai-scorecard.csv"), b"the user's own").unwrap();
+    let noop: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+    let (worker, _) = CullWorker::start(
+        &f.input,
+        &f.output,
+        SaveMode::Live,
+        SessionSettings::default(),
+        noop,
+    )
+    .unwrap();
+    let card = imai_cull::scorecard::build(&[], 0);
+    for _ in 0..2 {
+        worker.send(Command::Export(vec![
+            ("imai-scorecard.csv".to_owned(), card.to_csv().into_bytes()),
+            ("imai-scorecard.json".to_owned(), card.to_json()),
+        ]));
+    }
+    // Names that try to leave the output folder are refused.
+    worker.send(Command::Export(vec![(
+        "../escape.csv".to_owned(),
+        b"x".to_vec(),
+    )]));
+    let reports = worker.finish();
+    let exported: Vec<String> = reports
+        .iter()
+        .filter_map(|r| match r {
+            Report::Event(Event::Exported { dest }) => Some(dest.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        exported,
+        [
+            "imai-scorecard-2.csv",
+            "imai-scorecard.json",
+            "imai-scorecard-3.csv",
+            "imai-scorecard-2.json"
+        ]
+    );
+    assert!(reports.iter().any(
+        |r| matches!(r, Report::Event(Event::Failed { what, .. }) if what == "../escape.csv")
+    ));
+    assert_eq!(
+        fs::read(f.output.join("imai-scorecard.csv")).unwrap(),
+        b"the user's own"
+    );
+    assert!(!f.output.parent().unwrap().join("escape.csv").exists());
+    assert_eq!(snapshot(&f.input), before);
+}

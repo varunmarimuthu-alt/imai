@@ -321,6 +321,11 @@ pub enum Event {
     },
     /// The session file was written.
     SessionSaved,
+    /// A new file asked for by the user (the scorecard) was written.
+    Exported {
+        /// Output-relative path.
+        dest: String,
+    },
     /// Something failed. Nothing is silent: the UI shows these until dismissed.
     Failed {
         /// The photo or file it concerns (a name, never a full path).
