@@ -551,3 +551,28 @@ fn another_folder_does_not_open_while_keepers_are_being_saved() {
     h.state_mut().open_path(other.root.clone());
     assert!(h.state().is_opening(), "opens once the save is done");
 }
+
+#[test]
+fn every_photo_gets_a_sharpness_score_and_each_burst_its_sharpest() {
+    let _serial = serial();
+    let f = make_folder(12);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape); // the skipped-files pop-up
+    pump(&mut h, |h| {
+        let v = h.state().viewer.as_ref().unwrap();
+        v.lib.photos.iter().all(|p| v.sharp.contains_key(&p.id))
+    });
+    let v = h.state().viewer.as_ref().unwrap();
+    // The generated photos share a camera and capture time: one burst.
+    let (pos, n, best, complete) = v.burst_of(0).expect("a burst");
+    assert_eq!((pos, n), (1, v.lib.photos.len()));
+    assert!(complete);
+    let sharpest: Vec<usize> = (0..v.lib.photos.len())
+        .filter(|&i| v.is_sharpest(i))
+        .collect();
+    assert_eq!(sharpest, vec![best]);
+    h.step();
+    h.get_by_label("Sharpness");
+    h.get_by_label("Burst");
+}

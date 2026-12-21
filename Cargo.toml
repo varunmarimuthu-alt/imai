@@ -28,7 +28,8 @@ publish = false
 [workspace.dependencies]
 imai-raw = { path = "crates/imai-raw" }
 imai-cull = { path = "crates/imai-cull" }
-# imai-vision and imai-id join here when a crate first depends on them.
+imai-vision = { path = "crates/imai-vision" }
+# imai-id joins here when a crate first depends on it.
 
 anyhow = "1.0.100"
 thiserror = "2.0.17"

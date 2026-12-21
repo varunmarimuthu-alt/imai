@@ -1749,6 +1749,7 @@ dependencies = [
  "image",
  "imai-cull",
  "imai-raw",
+ "imai-vision",
  "serde",
  "serde_json",
  "sysinfo",

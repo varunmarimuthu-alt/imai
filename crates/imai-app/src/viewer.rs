@@ -214,6 +214,17 @@ pub struct Viewer {
     pub read_ahead: usize,
     /// Card files read once and shared by metadata, previews and the histogram.
     pub card_bytes: Arc<CardBytes>,
+    /// Sharpness scores by photo id (`None`: could not be measured).
+    pub sharp: HashMap<usize, Option<u8>>,
+    /// Each shown photo's burst number (by index in `lib.photos`), once metadata is read.
+    bursts: Vec<Option<usize>>,
+    /// Each burst's sharpest frame (index in `lib.photos`) and whether every frame is scored.
+    burst_best: HashMap<usize, (usize, bool)>,
+    /// What `bursts` was computed from: (photo count, all metadata read).
+    bursts_key: Option<(usize, bool)>,
+    /// What the scorer was last asked for: (current photo, photo count, metadata read, scored).
+    score_plan: Option<(usize, usize, bool, usize)>,
+    scorer: crate::sharpness::Scorer,
     paths: Arc<RwLock<Vec<PathBuf>>>,
     pipeline: Pipeline,
     textures: Textures,
@@ -258,6 +269,14 @@ impl Viewer {
         let paths = Arc::new(RwLock::new(lib.paths_by_id()));
         // A quarter of the image cache, at least enough for a few large RAWs.
         let card_bytes = Arc::new(CardBytes::new((cache_bytes / 4).max(512 << 20)));
+        let scorer = {
+            let c = ctx.clone();
+            crate::sharpness::Scorer::start(
+                Arc::clone(&card_bytes),
+                mode,
+                Arc::new(move || c.request_repaint()),
+            )
+        };
         let decoder: Arc<dyn Decode> = Arc::new(RawDecoder::new(
             Arc::clone(&paths),
             lib.root.clone(),
@@ -346,6 +365,12 @@ impl Viewer {
             card_gone: false,
             read_ahead,
             card_bytes,
+            sharp: HashMap::new(),
+            bursts: Vec::new(),
+            burst_best: HashMap::new(),
+            bursts_key: None,
+            score_plan: None,
+            scorer,
             paths,
             pipeline,
             textures: Textures::default(),
@@ -753,6 +778,7 @@ impl Viewer {
             ctx.request_repaint_after(Duration::from_millis(320));
         }
 
+        self.sharpness_tick();
         // What to decode, most urgent first (pipeline keys are photo ids).
         let order = self.order().to_vec();
         // The close-up wants the full preview only once the photo has been looked at for a
@@ -1139,6 +1165,49 @@ impl Viewer {
                     painter.galley(r.min + Vec2::new(3.0, 0.0), galley, Color32::WHITE);
                 }
             }
+            // Sharpness: the score bottom right; the sharpest of a burst marked top right; a
+            // line under the frames of one burst, joining them.
+            if let Some(Some(score)) = self.sharp.get(&photo.id) {
+                let font = egui::FontId::proportional(11.0);
+                let galley = painter.layout_no_wrap(score.to_string(), font, Color32::WHITE);
+                let size = galley.size() + Vec2::new(6.0, 1.0);
+                let r = Rect::from_min_size(
+                    Pos2::new(
+                        cell.max.x - UNIT / 2.0 - size.x,
+                        cell.max.y - UNIT / 2.0 - 12.0,
+                    ),
+                    size,
+                );
+                painter.rect_filled(r, CornerRadius::same(3), Color32::from_black_alpha(170));
+                painter.galley(r.min + Vec2::new(3.0, 0.0), galley, Color32::WHITE);
+            }
+            if self.is_sharpest(idx) {
+                let font = egui::FontId::proportional(10.0);
+                let galley = painter.layout_no_wrap("Sharpest".to_owned(), font, Color32::BLACK);
+                let size = galley.size() + Vec2::new(6.0, 2.0);
+                let r = Rect::from_min_size(
+                    Pos2::new(cell.max.x - UNIT / 2.0 - size.x, cell.min.y + UNIT / 2.0),
+                    size,
+                );
+                painter.rect_filled(r, CornerRadius::same(3), tokens::PICK);
+                painter.galley(r.min + Vec2::new(3.0, 1.0), galley, Color32::BLACK);
+            }
+            if let Some(b) = self.bursts.get(idx).copied().flatten() {
+                let joins_next = order
+                    .get(i + 1)
+                    .and_then(|&n| self.bursts.get(n).copied().flatten())
+                    == Some(b);
+                let right = if joins_next {
+                    cell.max.x + gap
+                } else {
+                    cell.max.x
+                };
+                let y = cell.max.y + UNIT / 2.0;
+                painter.line_segment(
+                    [Pos2::new(cell.min.x, y), Pos2::new(right, y)],
+                    Stroke::new(2.0, p.accent.gamma_multiply(0.7)),
+                );
+            }
             if idx == self.cur {
                 painter.rect_stroke(
                     cell.expand(2.0),
@@ -1187,6 +1256,116 @@ impl Viewer {
             }
         }
         clicked
+    }
+
+    /// Takes in sharpness scores, regroups bursts when the photos change, and tells the scorer
+    /// what matters most now: the current photo's burst, then the photos nearest to it.
+    fn sharpness_tick(&mut self) {
+        let mut changed = false;
+        for (id, score) in self.scorer.poll() {
+            self.sharp.insert(id, score);
+            changed = true;
+        }
+        let key = (self.lib.photos.len(), self.ready);
+        if self.bursts_key != Some(key) {
+            self.bursts_key = Some(key);
+            self.bursts = if self.ready {
+                let shots: Vec<Option<(String, f64)>> = self.lib.photos.iter().map(shot).collect();
+                imai_vision::group_bursts(&shots, imai_vision::BURST_GAP_SECONDS)
+            } else {
+                vec![None; self.lib.photos.len()]
+            };
+            changed = true;
+        }
+        if changed {
+            self.burst_best.clear();
+            for (i, b) in self.bursts.iter().enumerate() {
+                let Some(b) = b else { continue };
+                let score = self.lib.photos.get(i).and_then(|p| self.sharp.get(&p.id));
+                let e = self.burst_best.entry(*b).or_insert((i, true));
+                match score {
+                    Some(Some(s)) => {
+                        let best = self
+                            .lib
+                            .photos
+                            .get(e.0)
+                            .and_then(|p| self.sharp.get(&p.id).copied().flatten());
+                        if e.0 == i || best.is_none_or(|bs| *s > bs) {
+                            e.0 = i;
+                        }
+                    }
+                    Some(None) => {}
+                    None => e.1 = false,
+                }
+            }
+        }
+        let plan = (
+            self.cur,
+            self.lib.photos.len(),
+            self.ready,
+            self.sharp.len(),
+        );
+        if self.score_plan.map(|p| (p.0, p.1, p.2)) != Some((plan.0, plan.1, plan.2)) {
+            self.score_plan = Some(plan);
+            let cur = self.cur;
+            let burst = self.bursts.get(cur).copied().flatten();
+            let mut idx: Vec<usize> = (0..self.lib.photos.len())
+                .filter(|&i| {
+                    let p = &self.lib.photos[i];
+                    !self.sharp.contains_key(&p.id)
+                        && p.meta
+                            .as_ref()
+                            .and_then(|m| m.inspection.as_ref())
+                            .is_some()
+                })
+                .collect();
+            idx.sort_by_key(|&i| {
+                let same = burst.is_some() && self.bursts.get(i).copied().flatten() == burst;
+                (!same, i.abs_diff(cur))
+            });
+            let jobs = idx
+                .into_iter()
+                .map(|i| {
+                    let p = &self.lib.photos[i];
+                    let focus = p
+                        .meta
+                        .as_ref()
+                        .and_then(|m| m.inspection.as_ref())
+                        .and_then(|ins| ins.metadata.focus.as_ref())
+                        .map(|f| (f.x, f.y, f.width, f.height));
+                    crate::sharpness::Job {
+                        id: p.id,
+                        path: p.path.clone(),
+                        focus,
+                    }
+                })
+                .collect();
+            self.scorer.want(jobs);
+        }
+    }
+
+    /// A shown photo's burst: (frame number from 1, frames, sharpest frame's index, every frame
+    /// scored).
+    pub fn burst_of(&self, i: usize) -> Option<(usize, usize, usize, bool)> {
+        let b = self.bursts.get(i).copied().flatten()?;
+        let members: Vec<usize> = self
+            .bursts
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| **x == Some(b))
+            .map(|(j, _)| j)
+            .collect();
+        let pos = members.iter().position(|&j| j == i)? + 1;
+        let (best, complete) = self.burst_best.get(&b).copied()?;
+        Some((pos, members.len(), best, complete))
+    }
+
+    /// Whether a shown photo is the sharpest of its (fully scored) burst.
+    pub fn is_sharpest(&self, i: usize) -> bool {
+        let Some(b) = self.bursts.get(i).copied().flatten() else {
+            return false;
+        };
+        self.burst_best.get(&b) == Some(&(i, true))
     }
 
     /// The Info panel's rows.
@@ -1254,6 +1433,23 @@ impl Viewer {
             (None, None) => "Not recorded".to_owned(),
         };
         rows.push(("Focus", focus));
+        let sharp = match self.sharp.get(&photo.id) {
+            Some(Some(s)) => format!("{s} / 100"),
+            Some(None) => "Could not be measured".to_owned(),
+            None => "Measuring…".to_owned(),
+        };
+        rows.push(("Sharpness", sharp));
+        if let Some((pos, n, best, complete)) = self.burst_of(self.cur) {
+            let tail = if !complete {
+                "finding the sharpest…".to_owned()
+            } else if best == self.cur {
+                "the sharpest".to_owned()
+            } else {
+                let name = self.lib.photos.get(best).map_or("", |p| p.name.as_str());
+                format!("sharpest: {name}")
+            };
+            rows.push(("Burst", format!("frame {pos} of {n} · {tail}")));
+        }
         if let Some(c) = &m.raw_compression {
             rows.push(("Compression", c.clone()));
         }
@@ -1515,6 +1711,27 @@ fn trim(v: f64, places: usize) -> String {
 /// worker by the picker, never on the UI thread.
 pub fn is_folder(path: &Path) -> bool {
     path.is_dir()
+}
+
+/// A photo's camera and capture time in seconds, for burst grouping.
+fn shot(p: &library::Photo) -> Option<(String, f64)> {
+    let m = &p.meta.as_ref()?.inspection.as_ref()?.metadata;
+    let t = m.captured.as_ref()?;
+    let camera = format!(
+        "{} {}",
+        m.model.as_deref().unwrap_or(""),
+        m.serial.as_deref().unwrap_or("")
+    );
+    Some((
+        camera,
+        imai_vision::seconds(
+            i64::from(t.year),
+            u32::from(t.month),
+            u32::from(t.day),
+            (u32::from(t.hour), u32::from(t.minute), u32::from(t.second)),
+            t.nanos,
+        ),
+    ))
 }
 
 #[cfg(test)]
