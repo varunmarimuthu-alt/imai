@@ -48,7 +48,10 @@ fn main() -> anyhow::Result<()> {
     eframe::run_native(
         "Imai",
         native,
-        Box::new(move |cc| Ok(Box::new(ImaiApp::new(&cc.egui_ctx, options.clone())))),
+        Box::new(move |cc| {
+            imai_app::gpu::install(cc);
+            Ok(Box::new(ImaiApp::new(&cc.egui_ctx, options.clone())))
+        }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
     .context("the Imai window could not start")?;

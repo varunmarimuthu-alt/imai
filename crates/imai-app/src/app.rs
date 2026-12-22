@@ -350,6 +350,8 @@ impl ImaiApp {
                 *imai_vision::bursts::BURST_GAP_RANGE.end(),
             );
             v.analysis.suggest = self.settings.first_pass;
+            v.peaking_colour = self.settings.peaking_colour.rgb();
+            v.peaking_threshold = self.settings.peaking_sensitivity.threshold();
             let soft_last = self.settings.first_pass && self.settings.first_pass_rejects;
             if v.soft_last != soft_last {
                 v.soft_last = soft_last;

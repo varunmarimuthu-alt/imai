@@ -64,7 +64,10 @@ fn build(
         .with_pixels_per_point(1.0)
         .with_theme(theme)
         .wgpu()
-        .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()))
+        .build_eframe(move |cc| {
+            imai_app::gpu::install(cc);
+            ImaiApp::new(&cc.egui_ctx, options.clone())
+        })
 }
 
 fn save(h: &mut Harness<'_, ImaiApp>, file: &str) {
@@ -323,6 +326,15 @@ fn screenshots_of_both_themes() {
         save(&mut h, &format!("{name}-panel-folded.png"));
         h.state_mut().settings.panels.remove("close-up");
 
+        // Focus peaking and the clipping view, drawn on the GPU.
+        for (key, shot) in [(egui::Key::E, "peaking"), (egui::Key::H, "clipping")] {
+            h.key_press(key);
+            wait(&mut h);
+            save(&mut h, &format!("{name}-{shot}.png"));
+            h.key_press(key);
+            h.step();
+        }
+        assert!(h.state().viewer.as_ref().unwrap().overlays_drawn > 0);
         // Compare: the suggested frame pinned first; Survey: the whole moment; the burst.
         for (key, shot) in [
             (egui::Key::C, "compare"),

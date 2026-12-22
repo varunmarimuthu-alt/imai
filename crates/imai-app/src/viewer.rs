@@ -23,6 +23,7 @@ use crate::session::{self, Cull, Decision, Filter, Pointer};
 use crate::theme::{self, UNIT, tokens};
 use imai_cull::book::Edit;
 
+mod overlays;
 pub mod passes;
 pub mod views;
 
@@ -215,6 +216,12 @@ pub struct Viewer {
     pub peaking: bool,
     /// The clipping view on the photo (H).
     pub clipping: bool,
+    /// Peaking's colour (RGB) and threshold, from the settings.
+    pub peaking_colour: [u8; 3],
+    /// Peaking's threshold: the squared gradient an edge must pass.
+    pub peaking_threshold: f32,
+    /// Overlays painted so far (tests).
+    pub overlays_drawn: usize,
     /// Keep the zoom when moving to another photo (L); off, each photo opens at fit.
     pub zoom_lock: bool,
     /// The first pass's suggested rejects shown at the end of the filmstrip (a setting).
@@ -391,6 +398,9 @@ impl Viewer {
             note: None,
             peaking: false,
             clipping: false,
+            peaking_colour: crate::settings::PeakingColour::default().rgb(),
+            peaking_threshold: imai_vision::overlay::Sensitivity::default().threshold(),
+            overlays_drawn: 0,
             zoom_lock: true,
             soft_last: false,
             flagged_last: std::collections::HashSet::new(),
@@ -1091,6 +1101,7 @@ impl Viewer {
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             Color32::WHITE,
         );
+        self.overlays_on(&painter, img_rect, id, zoomed);
 
         // Focus box.
         if self.show_focus

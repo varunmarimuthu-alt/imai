@@ -397,6 +397,7 @@ impl Viewer {
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                     Color32::WHITE,
                 );
+                self.overlays_on(&tp, img, photo.id, tz != TileZoom::Fit);
             } else {
                 tp.text(
                     t.center(),
