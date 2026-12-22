@@ -84,6 +84,9 @@ const FIRST_PASS: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::A);
 const LAST_PASS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
 const FILTERS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+const CHANGE_OUTPUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::O);
+const SHOW_OUTPUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
 const CLEAR_FILTERS: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::F);
 const HELP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
@@ -469,6 +472,15 @@ impl ImaiApp {
             return;
         }
         let typing = ctx.egui_wants_keyboard_input();
+        // Ctrl+Shift+O before Ctrl+O: the shorter shortcut also matches with Shift held.
+        let [change_output, show_output] =
+            ctx.input_mut(|i| [CHANGE_OUTPUT, SHOW_OUTPUT].map(|s| i.consume_shortcut(&s)));
+        if change_output && self.viewer.is_some() {
+            self.choose(Purpose::Save);
+        }
+        if show_output {
+            self.show_output();
+        }
         let [open, import, save, quit, prefs, help, full] = ctx.input_mut(|i| {
             [OPEN, IMPORT, SAVE, QUIT, PREFERENCES, HELP, FULLSCREEN]
                 .map(|s| i.consume_shortcut(&s))
@@ -575,18 +587,8 @@ impl ImaiApp {
         if k(Key::End) {
             v.go_end(true);
         }
-        if k(Key::P) {
-            v.decide(Some(Decision::Pick), advance);
-        }
-        if k(Key::X) {
-            v.decide(Some(Decision::Reject), advance);
-        }
-        if k(Key::U) {
-            v.decide(None, false);
-        }
-        // Moments: J the suggested frame, K keep this and reject the rest, C compare
-        // (Shift+C pins this frame), V survey, B the burst; Shift+P / Shift+X decide the
-        // pinned frame.
+        // Shift+C pins this frame in Compare; Shift+P / Shift+X decide the pinned frame.
+        // First: a plain key also matches with Shift held.
         let shift = |key: Key| ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, key));
         if shift(Key::C) {
             v.toggle_compare(true);
@@ -597,6 +599,17 @@ impl ImaiApp {
         if shift(Key::X) {
             v.decide_pinned(Decision::Reject);
         }
+        if k(Key::P) {
+            v.decide(Some(Decision::Pick), advance);
+        }
+        if k(Key::X) {
+            v.decide(Some(Decision::Reject), advance);
+        }
+        if k(Key::U) {
+            v.decide(None, false);
+        }
+        // Moments: J the suggested frame, K keep this and reject the rest, C compare, V
+        // survey, B the burst.
         if k(Key::J) {
             v.jump_suggested();
         }
@@ -614,6 +627,9 @@ impl ImaiApp {
         }
         if k(Key::N) {
             v.next_undecided();
+        }
+        if k(Key::R) {
+            v.toggle_raw_render(ctx);
         }
         // 1–5 stars, 0 clears; 6–9 labels (the same key again clears it).
         for (key, n) in [
@@ -858,10 +874,23 @@ impl ImaiApp {
         ui.separator();
         let has = self.viewer.is_some();
         if ui
-            .add_enabled(has, menu_item(ctx, "Output folder…", None))
+            .add_enabled(has, menu_item(ctx, "Output folder…", Some(&CHANGE_OUTPUT)))
             .clicked()
         {
             self.choose(Purpose::Save);
+        }
+        let has_output = self
+            .viewer
+            .as_ref()
+            .is_some_and(|v| v.cull.output().is_some());
+        if ui
+            .add_enabled(
+                has_output,
+                menu_item(ctx, "Show output folder", Some(&SHOW_OUTPUT)),
+            )
+            .clicked()
+        {
+            self.show_output();
         }
         if ui
             .add_enabled(has, menu_item(ctx, "Save keepers…", Some(&SAVE)))
@@ -1751,11 +1780,17 @@ impl ImaiApp {
             ("H".into(), "Clipping view"),
             ("I  Shift+H  /".into(), "Info, Histogram, Close-up panels"),
             ("S".into(), "Show or hide the filmstrip"),
+            ("R".into(), "Render this frame from the raw data"),
             (shortcut_text(ctx, &FILTERS), "Filters"),
             (shortcut_text(ctx, &CLEAR_FILTERS), "Clear filters"),
             (shortcut_text(ctx, &FIRST_PASS), "Confirm suggested rejects"),
             (shortcut_text(ctx, &LAST_PASS), "Last pass"),
             (shortcut_text(ctx, &OPEN), "Open folder"),
+            (
+                shortcut_text(ctx, &CHANGE_OUTPUT),
+                "Change the output folder",
+            ),
+            (shortcut_text(ctx, &SHOW_OUTPUT), "Show the output folder"),
             (shortcut_text(ctx, &IMPORT), "Import from a card"),
             (shortcut_text(ctx, &SAVE), "Save keepers"),
             (shortcut_text(ctx, &PREFERENCES), "Settings"),
@@ -2326,6 +2361,33 @@ impl ImaiApp {
         if !open {
             self.close_summary();
         }
+    }
+
+    /// Ctrl+E: opens the output folder in the system's file manager (on a worker: starting a
+    /// program can take a moment).
+    fn show_output(&mut self) {
+        let Some(dir) = self
+            .viewer
+            .as_ref()
+            .and_then(|v| v.cull.output())
+            .map(Path::to_path_buf)
+        else {
+            "Choose an output folder first.".clone_into(&mut self.status);
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("imai-show-output".into())
+            .spawn(move || {
+                #[cfg(target_os = "windows")]
+                let program = "explorer";
+                #[cfg(target_os = "macos")]
+                let program = "open";
+                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                let program = "xdg-open";
+                if let Err(e) = std::process::Command::new(program).arg(&dir).spawn() {
+                    tracing::warn!(op = "show_output", error = %e, "file manager not started");
+                }
+            });
     }
 
     /// Ctrl+Shift+A: applies the first pass's soft-frame rejects (see `passes`).

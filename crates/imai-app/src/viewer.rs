@@ -23,6 +23,7 @@ use crate::session::{self, Cull, Decision, Filter, Pointer};
 use crate::theme::{self, UNIT, tokens};
 use imai_cull::book::Edit;
 
+mod develop;
 mod overlays;
 pub mod passes;
 pub mod views;
@@ -222,6 +223,11 @@ pub struct Viewer {
     pub peaking_threshold: f32,
     /// Overlays painted so far (tests).
     pub overlays_drawn: usize,
+    /// The photo shown rendered from its raw data (R), if any.
+    pub raw_render: Option<usize>,
+    /// RAW renders by photo id.
+    rendered: HashMap<usize, develop::Rendered>,
+    render_rx: Option<Receiver<(usize, Result<egui::ColorImage, String>)>>,
     /// Keep the zoom when moving to another photo (L); off, each photo opens at fit.
     pub zoom_lock: bool,
     /// The first pass's suggested rejects shown at the end of the filmstrip (a setting).
@@ -401,6 +407,9 @@ impl Viewer {
             peaking_colour: crate::settings::PeakingColour::default().rgb(),
             peaking_threshold: imai_vision::overlay::Sensitivity::default().threshold(),
             overlays_drawn: 0,
+            raw_render: None,
+            rendered: HashMap::new(),
+            render_rx: None,
             zoom_lock: true,
             soft_last: false,
             flagged_last: std::collections::HashSet::new(),
@@ -929,6 +938,7 @@ impl Viewer {
             ctx.request_repaint_after(Duration::from_millis(320));
         }
 
+        self.render_tick(ctx);
         self.analysis_tick();
         // What to decode, most urgent first (pipeline keys are photo ids).
         let order = self.order().to_vec();
@@ -1027,14 +1037,16 @@ impl Viewer {
         let ppp = ui.ctx().pixels_per_point();
         let peek = self.peeking;
         let zoomed = self.zoom.scale.is_some() || peek;
-        let tex = if zoomed {
-            self.textures
-                .get((id, Level::Full))
-                .or_else(|| self.textures.get((id, Level::Screen)))
-        } else {
-            self.textures.get((id, Level::Screen))
-        }
-        .or_else(|| self.textures.get((id, Level::Thumb)));
+        let tex = self.raw_texture(id).or_else(|| {
+            if zoomed {
+                self.textures
+                    .get((id, Level::Full))
+                    .or_else(|| self.textures.get((id, Level::Screen)))
+            } else {
+                self.textures.get((id, Level::Screen))
+            }
+            .or_else(|| self.textures.get((id, Level::Thumb)))
+        });
         let Some(tex) = tex else {
             let msg = self
                 .pipeline
@@ -1371,6 +1383,23 @@ impl Viewer {
                 painter.rect_filled(r, CornerRadius::same(3), fill);
                 painter.galley(r.min + Vec2::new(3.0, 1.0), galley, ink);
             }
+            if self.flagged_last.contains(&idx) {
+                // Flagged by the last pass: a dashed red frame.
+                let r = cell.expand(1.0);
+                let corners = [
+                    r.left_top(),
+                    r.right_top(),
+                    r.right_bottom(),
+                    r.left_bottom(),
+                    r.left_top(),
+                ];
+                painter.extend(egui::Shape::dashed_line(
+                    &corners,
+                    Stroke::new(2.0, tokens::REJECT),
+                    6.0,
+                    4.0,
+                ));
+            }
             if place.marks.suggested {
                 painter.rect_stroke(
                     cell.shrink(1.0),
@@ -1477,6 +1506,7 @@ impl Viewer {
                     burst_len: burst_id.and_then(|b| sizes.get(&b).copied()).unwrap_or(1),
                     pre_capture: p.meta.as_ref().is_some_and(|m| m.pre_capture),
                     sharpness: self.analysis.place(i).and_then(|pl| pl.score),
+                    clipped: self.analysis.measured(p.id).flatten().map(|m| m.clip_hi),
                     captured_s: crate::analysis::captured_seconds(p),
                     ..Default::default()
                 };

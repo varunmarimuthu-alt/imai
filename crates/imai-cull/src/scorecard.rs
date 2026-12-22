@@ -54,6 +54,8 @@ pub struct Shot {
     pub hour: Option<u8>,
     /// Sharpness at the focus point, 0–100.
     pub sharpness: Option<u8>,
+    /// Share of the frame with blown highlights, 0–1.
+    pub clipped: Option<f64>,
 }
 
 /// Counts for one group of photos.
@@ -171,7 +173,7 @@ pub fn build(shots: &[Shot], skipped: usize) -> Scorecard {
         span_s,
     };
 
-    let props: [(&str, GroupOf, bool); 12] = [
+    let props: [(&str, GroupOf, bool); 13] = [
         ("Lens", |s| named(s.lens.as_deref()), true),
         ("Body", |s| named(s.body.as_deref()), true),
         ("Focal length", |s| s.focal_mm.map(focal_band), false),
@@ -192,6 +194,7 @@ pub fn build(shots: &[Shot], skipped: usize) -> Scorecard {
         ),
         ("Time of day", |s| s.hour.map(time_of_day), false),
         ("Sharpness", |s| s.sharpness.map(sharpness_band), false),
+        ("Blown highlights", |s| s.clipped.map(clipped_band), false),
     ];
     let mut breakdowns = Vec::new();
     for (by, key, by_count) in props {
@@ -401,6 +404,17 @@ fn time_of_day(h: u8) -> Group {
     }
 }
 
+/// Blown highlights: none to speak of, a little, or more than the last pass flags.
+fn clipped_band(c: f64) -> Group {
+    if c < 0.005 {
+        ("under 0.5 %".to_owned(), 0)
+    } else if c <= 0.02 {
+        ("0.5–2 %".to_owned(), 1)
+    } else {
+        ("over 2 %".to_owned(), 2)
+    }
+}
+
 fn sharpness_band(v: u8) -> Group {
     let b = i64::from(v.min(99) / 20);
     let lo = b * 20;
@@ -494,6 +508,9 @@ mod tests {
         assert_eq!(sharpness_band(39).0, "20–39");
         assert_eq!(time_of_day(6).0, "before 7:00");
         assert_eq!(burst_group(12).0, "burst of 6–20");
+        assert_eq!(clipped_band(0.001).0, "under 0.5 %");
+        assert_eq!(clipped_band(0.02).0, "0.5–2 %");
+        assert_eq!(clipped_band(0.05).0, "over 2 %");
     }
 
     /// 60 decided photos: 30 at 1/2000 s (24 kept), 30 at 1/250 s (6 kept). Session: 30 of

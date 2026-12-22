@@ -258,6 +258,15 @@ impl Analysis {
         self.scorer.want(jobs);
     }
 
+    /// Sets what was measured for a photo, as if the scorer had (tests, and a photo measured
+    /// again).
+    #[doc(hidden)]
+    pub fn set_measured(&mut self, id: usize, m: Option<Measured>) {
+        self.measured.insert(id, m);
+        self.key = None;
+        self.dirty = true;
+    }
+
     /// A photo's place (by index), once worked out.
     pub fn place(&self, i: usize) -> Option<&Place> {
         self.places.get(i)

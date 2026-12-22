@@ -555,7 +555,9 @@ fn another_folder_does_not_open_while_keepers_are_being_saved() {
 #[test]
 fn every_photo_gets_a_score_a_moment_and_each_moment_one_suggestion() {
     let _serial = serial();
-    let f = make_folder(12);
+    // Six frames: the seventh would be a portrait frame, whose focus point sits elsewhere
+    // and starts a moment of its own.
+    let f = make_folder(6);
     let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
     wait_ready(&mut h);
     h.key_press(egui::Key::Escape); // the skipped-files pop-up
@@ -744,7 +746,7 @@ fn the_filmstrip_and_the_right_panel_resize_by_their_edges_and_remember_it() {
 #[test]
 fn j_jumps_to_the_suggested_frame_and_k_keeps_it_and_rejects_the_rest_in_one_step() {
     let _serial = serial();
-    let f = make_folder(8);
+    let f = make_folder(6);
     let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
     wait_ready(&mut h);
     h.key_press(egui::Key::Escape);
@@ -940,4 +942,206 @@ fn the_scorecard_counts_the_session_and_follows_new_marks() {
     // No output folder yet: saving it waits for one.
     let b = h.get_by_label("Save as CSV and JSON");
     assert!(egui_kittest::kittest::NodeT::accesskit_node(&b).is_disabled());
+}
+
+/// Waits until every photo is measured, then makes photo `soft` far softer than the rest.
+fn with_one_soft_frame(h: &mut egui_kittest::Harness<'_, imai_app::ImaiApp>, soft: usize) {
+    pump(h, |h| {
+        let v = h.state().viewer.as_ref().unwrap();
+        (0..v.lib.photos.len()).all(|i| v.analysis.place(i).is_some_and(|p| p.rank.is_some()))
+    });
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    let id = v.lib.photos[soft].id;
+    let mut m = v.analysis.measured(id).flatten().unwrap();
+    m.focus = m.focus.map(|f| f * 0.05);
+    m.frame *= 0.05;
+    v.analysis.set_measured(id, Some(m));
+    h.step();
+    h.step();
+}
+
+#[test]
+fn the_first_pass_puts_soft_frames_last_and_rejects_them_only_when_confirmed() {
+    let _serial = serial();
+    let f = make_folder(6);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.state_mut().settings.first_pass_rejects = true;
+    with_one_soft_frame(&mut h, 1);
+    {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        assert!(v.analysis.place(1).unwrap().marks.soft);
+        assert_eq!(
+            v.order().last(),
+            Some(&1),
+            "the soft frame waits at the end"
+        );
+        assert_eq!(
+            v.cull.marks(&v.lib.photos[1]).decision,
+            None,
+            "only suggested"
+        );
+    }
+    h.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::A,
+    );
+    h.step();
+    h.key_press(egui::Key::Escape); // where keepers go: later
+    h.step();
+    {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        assert_eq!(
+            v.cull.marks(&v.lib.photos[1]).decision,
+            Some(Decision::Reject)
+        );
+        // Decided, it goes back into place.
+        assert_eq!(v.order().get(1), Some(&1));
+    }
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.step();
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(v.cull.marks(&v.lib.photos[1]).decision, None);
+}
+
+#[test]
+fn the_last_pass_flags_the_softer_of_two_picks_and_can_put_it_last() {
+    let _serial = serial();
+    let f = make_folder(6);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    with_one_soft_frame(&mut h, 2);
+    let best = h
+        .state()
+        .viewer
+        .as_ref()
+        .unwrap()
+        .analysis
+        .suggested_in(0)
+        .unwrap();
+    for i in [best, 2] {
+        h.state_mut().viewer.as_mut().unwrap().go(i);
+        h.key_press(egui::Key::P);
+        h.step();
+        h.key_press(egui::Key::Escape);
+        h.step();
+    }
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.step();
+    h.step();
+    assert!(h.query_all_by_label("Last pass").next().is_some());
+    h.get_by_label_contains("another pick of this moment is sharper");
+    assert!(h.query_all_by_label_contains("still undecided").count() >= 3);
+    h.get_by_label("Show flagged picks at the end of the filmstrip")
+        .click();
+    h.step();
+    h.step();
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    assert!(v.flagged_last.contains(&2));
+    assert_eq!(v.order().last(), Some(&2));
+}
+
+#[test]
+fn filters_by_iso_lens_and_time_join_the_decision_filter() {
+    use imai_app::viewer::passes::Facets;
+    let _serial = serial();
+    let f = make_folder(6);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    let n = v.order().len();
+    let (iso, _) = v.ranges();
+    let (lo, hi) = iso.unwrap();
+    let lens = v.lenses().first().cloned().unwrap();
+    v.set_facets(Facets {
+        iso: Some((lo, hi)),
+        lens: Some(lens),
+        time: None,
+    });
+    assert_eq!(
+        v.order().len(),
+        n,
+        "the folder's own ISO and lens hide nothing"
+    );
+    v.set_facets(Facets {
+        iso: Some((hi + 1, hi + 100)),
+        ..Facets::default()
+    });
+    assert!(v.order().is_empty());
+    v.set_facets(Facets {
+        lens: Some("Another lens".to_owned()),
+        ..Facets::default()
+    });
+    assert!(v.order().is_empty());
+    // Ctrl+Shift+F clears them.
+    h.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::F,
+    );
+    h.step();
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    assert!(!v.facets.any());
+    assert_eq!(v.order().len(), n);
+    // Ctrl+F opens the window.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    h.step();
+    h.step();
+    assert!(h.query_all_by_label("Filters").next().is_some());
+}
+
+#[test]
+fn imai_1_keys_work_for_the_aids() {
+    let _serial = serial();
+    let f = make_folder(6);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    let shown = |h: &egui_kittest::Harness<'_, imai_app::ImaiApp>| {
+        let v = h.state().viewer.as_ref().unwrap();
+        (v.show_focus, v.peaking, v.clipping, v.zoom_lock)
+    };
+    let before = shown(&h);
+    for k in [egui::Key::A, egui::Key::E, egui::Key::H, egui::Key::L] {
+        h.key_press(k);
+    }
+    h.step();
+    let after = shown(&h);
+    assert_eq!(
+        after,
+        (!before.0, !before.1, !before.2, !before.3),
+        "A, E, H and L each toggle"
+    );
+    // Ctrl+1 is 100 %, F back to fit.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num1);
+    h.step();
+    assert_eq!(h.state().viewer.as_ref().unwrap().zoom.scale, Some(1.0));
+    h.key_press(egui::Key::F);
+    h.step();
+    assert_eq!(h.state().viewer.as_ref().unwrap().zoom.scale, None);
+    // / the Close-up panel, Shift+H the Histogram panel, S the filmstrip.
+    let open = |h: &egui_kittest::Harness<'_, imai_app::ImaiApp>, n: &str| {
+        h.state().settings.panel(n).open
+    };
+    let (c, hi) = (open(&h, "close-up"), open(&h, "histogram"));
+    h.key_press(egui::Key::Slash);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::H);
+    h.key_press(egui::Key::S);
+    h.step();
+    assert_eq!(open(&h, "close-up"), !c);
+    assert_eq!(open(&h, "histogram"), !hi);
+    assert!(!h.state().settings.show_filmstrip);
+    // N goes to the next undecided photo, past decided ones.
+    h.key_press(egui::Key::S);
+    h.key_press(egui::Key::Home);
+    h.key_press(egui::Key::P);
+    h.step();
+    h.key_press(egui::Key::Escape);
+    h.step();
+    h.key_press(egui::Key::Home);
+    h.key_press(egui::Key::N);
+    h.step();
+    assert_eq!(h.state().viewer.as_ref().unwrap().cur, 1);
 }

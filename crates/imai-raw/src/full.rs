@@ -302,3 +302,41 @@ pub fn developed_preview(
     };
     crate::decode::fit_and_orient(img, inspection.metadata.orientation, fit)
 }
+
+/// The frame rendered from the raw data alone (demosaiced, colour-converted, default tone),
+/// never from an embedded image: what the sensor recorded, to check what the camera's JPEG
+/// shows. Upright and fitted inside `fit`. Slow: run on a worker thread.
+///
+/// # Errors
+/// [`RawError::Unsupported`] (e.g. Nikon High Efficiency NEFs) or [`RawError::Decode`].
+pub fn developed_raw(
+    path: &Path,
+    bytes: Option<&[u8]>,
+    inspection: &Inspection,
+    fit: Option<(u32, u32)>,
+) -> Result<RgbImage, RawError> {
+    check_supported(inspection)?;
+    let dynamic = guarded(|| {
+        let src = source(path, bytes)?;
+        let dec = rawler::get_decoder(&src).map_err(|e| RawError::Unsupported(e.to_string()))?;
+        let params = rawler::decoders::RawDecodeParams::default();
+        let raw = dec.raw_image(&src, &params, false).map_err(|e| match e {
+            rawler::RawlerError::Unsupported { what, model, .. } => {
+                RawError::Unsupported(format!("{model}: {what}"))
+            }
+            rawler::RawlerError::DecoderFailed(m) => RawError::Decode(m),
+        })?;
+        rawler::imgop::develop::RawDevelop::default()
+            .develop_intermediate(&raw)
+            .map_err(|e| RawError::Decode(e.to_string()))?
+            .to_dynamic_image()
+            .ok_or_else(|| RawError::Decode("developed image could not be converted".into()))
+    })?;
+    let rgb = dynamic.to_rgb8();
+    let img = RgbImage {
+        width: rgb.width(),
+        height: rgb.height(),
+        pixels: rgb.into_raw(),
+    };
+    crate::decode::fit_and_orient(img, inspection.metadata.orientation, fit)
+}
