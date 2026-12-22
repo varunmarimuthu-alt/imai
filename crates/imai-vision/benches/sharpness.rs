@@ -4,7 +4,7 @@
 //! Sharpness on a screen preview (1600 × 1067): the focus point and the whole frame in one
 //! pass. Target: under 20 ms (checked in CI).
 
-#![allow(missing_docs)]
+#![allow(missing_docs, clippy::many_single_char_names)] // c, w, h, b, s: the usual names
 
 use std::hint::black_box;
 
