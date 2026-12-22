@@ -1072,12 +1072,12 @@ fn filters_by_iso_lens_and_time_join_the_decision_filter() {
         iso: Some((hi + 1, hi + 100)),
         ..Facets::default()
     });
-    assert!(v.order().is_empty());
+    assert_eq!(v.order(), [0usize; 0]);
     v.set_facets(Facets {
         lens: Some("Another lens".to_owned()),
         ..Facets::default()
     });
-    assert!(v.order().is_empty());
+    assert_eq!(v.order(), [0usize; 0]);
     // Ctrl+Shift+F clears them.
     h.key_press_modifiers(
         egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
