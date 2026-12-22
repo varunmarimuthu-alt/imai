@@ -35,13 +35,13 @@ preview) are now a scorecard breakdown.
 - [x] `cargo fmt --all --check`
 - [x] `cargo clippy --workspace --all-targets --all-features -- -D warnings`; every new pedantic
       allow carries a reason (single-letter image names, long drawing functions)
-- [ ] Tests on windows-latest and ubuntu-22.04: run locally on Linux (all features); CI on the PR
-- [ ] Fuzz smoke and benchmarks: CI (the sharpness bench is new and checked there)
+- [x] Tests on windows-latest and ubuntu-22.04 (CI on #25, all features)
+- [x] Fuzz smoke and benchmarks (CI; the new sharpness bench passes its 20 ms check)
 - [x] `cargo deny check`
 - [x] `cargo audit`
 - [x] `reuse lint`
 - [x] Screenshots for both themes, looked at: compare, survey, burst, peaking, clipping
-- [ ] Release builds uploaded: CI
+- [x] Release builds uploaded (CI artifacts)
 - [x] This file
 
 ### 2. Data safety
@@ -88,7 +88,7 @@ preview) are now a scorecard breakdown.
 
 ### 7. Process
 - [x] Branch, small commits with trailers, PR into `next`.
-- [ ] PR: `Closes #8`, `part-5` label, milestone; #8 on the board (the owner moves it).
+- [x] PR #25: `Closes #8`, `part-5` label, milestone 5 (#8 on the board: the owner moves it).
 - [x] CHANGELOG under *Unreleased* (alpha.5).
 - [x] Risks and what was not tested: below.
 
