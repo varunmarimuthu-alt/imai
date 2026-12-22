@@ -967,7 +967,7 @@ impl Viewer {
         }
 
         self.render_tick(ctx);
-        self.analysis_tick();
+        self.analysis_tick(ctx);
         // What to decode, most urgent first (pipeline keys are photo ids).
         let order = self.order().to_vec();
         // The close-up wants the full preview only once the photo has been looked at for a

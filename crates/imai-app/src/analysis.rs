@@ -65,7 +65,12 @@ pub struct Analysis {
     pub generation: u64,
     /// The first pass is on: suggested and soft frames are marked.
     pub suggest: bool,
+    /// When places were last worked out.
+    worked_out: std::time::Instant,
 }
+
+/// How often places are worked out again while measurements stream in.
+const RECOMPUTE_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
 
 impl Analysis {
     /// Starts with a scorer and the folder's saved measurements, if any.
@@ -86,6 +91,7 @@ impl Analysis {
             dirty: false,
             generation: 0,
             suggest: true,
+            worked_out: std::time::Instant::now(),
         }
     }
 
@@ -140,9 +146,16 @@ impl Analysis {
             self.measured.len(),
             self.suggest,
         );
-        if self.key != Some(key) {
+        // While measurements stream in, work things out again at most every 200 ms: about
+        // 2 ms for 5,000 photos in a release build, but no need to do it for every photo.
+        let only_measured = self
+            .key
+            .is_some_and(|k| (k.0, k.1, k.2, k.4) == (key.0, key.1, key.2, key.4));
+        let due = !only_measured || self.worked_out.elapsed() >= RECOMPUTE_EVERY;
+        if self.key != Some(key) && due {
             self.key = Some(key);
             self.work_out(photos, ready, gap);
+            self.worked_out = std::time::Instant::now();
             changed = true;
         }
         let plan = (cur, photos.len(), ready, self.members.len());
@@ -265,6 +278,11 @@ impl Analysis {
         self.measured.insert(id, m);
         self.key = None;
         self.dirty = true;
+    }
+
+    /// Measurements arrived that are not yet worked into the places (ask for a repaint).
+    pub fn pending(&self) -> bool {
+        self.key.is_some_and(|k| k.3 != self.measured.len())
     }
 
     /// A photo's place (by index), once worked out.

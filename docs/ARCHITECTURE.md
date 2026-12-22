@@ -20,7 +20,7 @@ Imai 2 is a Cargo workspace. Arrows point from a crate to what it uses.
 | --- | --- | --- | --- |
 | `imai-raw` | lib | Read-only RAW engine: format detection, embedded previews, EXIF and maker notes (focus, burst, pre-release), preview decode and resize; optional rawler full decode (true histogram, developed previews, other formats) | only in `mmap`, documented |
 | `imai-cull` | lib | Marks and undo (`book`), the session scorecard (`scorecard`, pure arithmetic), the output folder's ledger and reconciler (`ledger`), its writer thread (`worker`), XMP merge (`xmp`), card import (`import`), and `GuardedWriter`, the only code that writes files | forbidden |
-| `imai-vision` | lib | Sharpness around the focus point, peaking, RAW histogram and clipping, bursts | forbidden |
+| `imai-vision` | lib | Sharpness (Tenengrad at the focus point and across the frame, normalised per camera), bursts and moments, ranking, the first and last pass, the peaking and clipping rules | forbidden |
 | `imai-id` | lib | Offline species identification; suggestions only; model download opt-in | forbidden |
 | `imai-app` | lib + bin `imai` | The window: eframe/egui, design system (`theme.rs`), logging, OS settings | forbidden |
 | `imai-cli` | bin `imai-cli` | Scripting and diagnostics on the same libraries | forbidden |
@@ -97,16 +97,39 @@ and `remove_own` (Imai's recorded files only, refused if changed since), `append
 - **Cull writer** (`imai-cull-writer`): `imai_cull::worker`, one per output folder; handles the
   UI's commands in order. When another folder is opened it finishes what it was sent on a
   closing thread (`imai-cull-close`), so the window never waits.
-- **Sharpness** (`imai-sharpness`, `imai_app::sharpness`): scores each photo from a reduced
-  decode of its embedded preview with `imai_vision::laplacian_variance`; the viewer asks for the
-  current burst first, then the photos nearest the current one, and groups bursts with
-  `imai_vision::group_bursts` from the camera serial and capture time.
+- **Sharpness** (`imai-sharpness`, `imai_app::sharpness`): measures each photo on its screen
+  preview (1600 px): Tenengrad at the focus point and across the frame, and the share of
+  blown and blocked pixels. `imai_app::analysis` asks for the current moment first, then the
+  nearest photos; it turns the results into bursts, moments, scores normalised per camera,
+  ranks and the first pass's marks, and keeps the measurements in Imai's data folder
+  (`analysis/`), saved every few seconds and when the folder closes.
+- **RAW render** (`imai-raw-render`): R renders the current frame from its raw data (rawler's
+  develop), one at a time.
+- **File manager** (`imai-show-output`): Ctrl+E starts the system's file manager on the output
+  folder (`explorer`, `xdg-open`, or `open` on macOS).
 - **Import** (`imai-import`): `imai_cull::import`, with progress sent to the Import window.
 - `imai_cull::save_keepers` (Part 3's pipelined saver, verifying keeper *k* while *k + 1* is
   written) stays in the library for scripting.
 - **Folder chooser** (`imai-list`, `imai-places`): folder listings and the list of drives.
 - **Settings and session writer** (`imai-store`): `imai_app::storage`.
 - **Log writer**: `tracing_appender::non_blocking` writes log lines on its own thread.
+
+## Moments and overlays
+
+A burst is a run of frames from one body, each within the burst gap (0.7 s by default, a
+setting) of that body's frame before; pre-capture frames join the frames after the full press
+across up to 2 s. A burst splits into moments at a pause (at least 0.25 s and 3 × the spacing
+of the frames around it) or where the focus point moves more than a quarter of the frame
+(`imai_vision::bursts`; golden tests in `crates/imai-vision/tests/moments.rs`). In each moment
+the frames are ranked by sharpness; the first pass suggests the sharpest (amber) unless it is
+soft, and marks frames under 60 % of the moment's best, or under 25 % of the camera's median,
+as soft. Nothing is decided for the user.
+
+The moment views (`viewer::views`: Compare, Survey, Burst) draw tiles in the photo's place;
+their frames are queued for decoding right after the current photo. Focus peaking and the
+clipping view (`imai_app::gpu`) are a wgpu paint callback: a WGSL shader reads the photo's own
+pixels (uploaded once per photo and level, as plain RGBA) and applies
+`imai_vision::overlay`'s rules; `tests/gpu_overlays.rs` checks every pixel against them.
 
 ## Data flow (target)
 

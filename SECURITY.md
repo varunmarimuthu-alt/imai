@@ -39,7 +39,7 @@ chooser) through `sysinfo`, which reads system information only.
 | Removing Imai's own earlier copy when a decision changes or is cleared, and Imai's own XMP when it no longer holds a rating or label | the output folder | `GuardedWriter::remove_own` |
 | Removing leftover temporary files (`.imai-tmp-*`, older than ten minutes) from a crash or a pulled drive | the output folder; the import's working folder | `GuardedWriter::clean_stale_temps` |
 | Imported photos and their sidecars, renamed (`{date}_{seq}_{name}` by default) and filed by date; `imai-imports.json` (each import's card name, size, hash and new name, and the next sequence number) | the working folder you choose; the copies also in the backup folder, if chosen | `imai_cull::import` through `GuardedWriter` |
-| Settings (`settings.json`: theme, cache size, which panels are open, the right panel's width and the filmstrip's height, image editors, last folders, saving and import choices) and the last scorecard of each folder (`scorecards/scorecard-<hash>.json`), and folder records (`sessions/session-<hash>.json`: each opened folder's output folder and its marks, kept until an output folder is chosen and as a spare copy) | `%APPDATA%\Imai` (Windows), `$XDG_CONFIG_HOME/imai` or `~/.config/imai` (Linux) | `imai_app::storage`: Imai-built ASCII names only, temporary file + `fsync` + rename, on its own thread |
+| Settings (`settings.json`: theme, cache size, which panels are open, the right panel's width and the filmstrip's height, image editors, last folders, saving and import choices) and the last scorecard of each folder (`scorecards/scorecard-<hash>.json`), each folder's measurements (`analysis/analysis-<hash>.json`: sharpness and clipping figures by file name and size, no pixels, paths or GPS), and folder records (`sessions/session-<hash>.json`: each opened folder's output folder and its marks, kept until an output folder is chosen and as a spare copy) | `%APPDATA%\Imai` (Windows), `$XDG_CONFIG_HOME/imai` or `~/.config/imai` (Linux) | `imai_app::storage`: Imai-built ASCII names only, temporary file + `fsync` + rename, on its own thread |
 | Logs: `imai.*.log` (rolling daily, last 14 kept) and the error log `errors.*.jsonl` (warnings and errors as JSON lines, last 90 kept; file names only, never full paths or GPS; see docs/LOGGING.md) | `%LOCALAPPDATA%\Imai\logs` (Windows), `~/Library/Logs/Imai` (macOS), `$XDG_STATE_HOME/imai/logs` or `~/.local/state/imai/logs` (Linux and other Unix) | `imai_app::logging` |
 
 Developer tools that are not shipped also write, only to paths given on their command line:
@@ -123,3 +123,12 @@ docs/audits/part-1.md.
 Checked on every pull request by `cargo deny` (licences compatible with GPL-3.0-or-later,
 advisories, sources) and `cargo audit`, and weekly by a scheduled audit that opens an issue on
 findings. Dependabot proposes updates for Cargo and GitHub Actions.
+
+## Programs Imai starts
+
+- **The system's file manager**, only when you choose *Show output folder* (Ctrl+E): `explorer`
+  on Windows, `xdg-open` on Linux, `open` on macOS, given the output folder's path. Nothing
+  else is passed, and Imai does not wait for it.
+
+No part of Part 5 (sharpness, moments, the passes, peaking, clipping, the RAW render) uses the
+network or writes outside Imai's data folder; the overlays only read pixels already decoded.

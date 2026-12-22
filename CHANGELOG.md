@@ -4,6 +4,43 @@
 
 All notable changes. Versions follow `major.minor.patch`.
 
+## Unreleased — 2.0.0-alpha.5 photographer's aids
+
+Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
+
+- **Moments.** A burst (frames from one camera, each within 0.7 s of the last; adjustable in
+  Settings) splits into moments where you paused or where the focus point jumped across the
+  frame. Info says which moment you are in and why it began ("a 0.40 s pause"). Pre-capture
+  frames and the frames after the full press are one burst. Two bodies are kept apart.
+- **Sharper scores.** Sharpness is measured at the focus point and across the frame on the
+  screen preview, with a measure chosen by test (Tenengrad), and scored against each camera's
+  own frames so scores compare within a shoot. Measurements are kept, so a folder opened again
+  is not measured again.
+- **Suggested frame (amber).** In each moment the sharpest frame is suggested, unless it is
+  soft; nothing is decided for you. **J** jumps to it; **K** keeps the current frame and
+  rejects the rest of the moment (picks you made stay picked; one Ctrl+Z undoes it).
+- **Compare (C)** pins the suggested frame first (Shift+C pins the current one) beside up to
+  three more of the moment, zoomed and panned together; Shift+P / Shift+X decide the pinned
+  frame. It closes when the moment ends. **Survey (V)** shows the whole moment, Z zooming each
+  frame to its own focus point; **B** shows the whole burst, moment by moment.
+- **Focus peaking (E)** and the **clipping view (H)**, drawn on the GPU over the photo, in
+  every view. Peaking's colour and sensitivity are in Settings.
+- **First pass** (Settings, on by default): suggested and soft frames are marked. Optionally,
+  soft frames wait at the end of the filmstrip as suggested rejects; nothing is copied until
+  you confirm them (Ctrl+Shift+A).
+- **Last pass (Ctrl+L):** a review of picks that are soft, softer than another pick of their
+  moment, or blown, and of photos still undecided; click one to go there, or put flagged picks
+  at the end of the filmstrip (dashed red).
+- **Filters (Ctrl+F)** by ISO, lens and capture time, with the decision filter; Ctrl+Shift+F
+  clears them.
+- **R** renders the frame from its raw data, to see what the sensor recorded. **Ctrl+E** shows
+  the output folder; **Ctrl+Shift+O** changes it. **N** goes to the next undecided photo.
+  Reopening a folder starts at its first undecided photo.
+- **Keys as in Imai 1:** A focus point, F fit, L keep the zoom between photos, S filmstrip,
+  Ctrl+1/2/3 for 100/200/50 %, / the Close-up panel, Shift+H the Histogram panel. B, C and V
+  change meaning from alpha.4 (keep best moves to J then K).
+- Blown highlights join the scorecard. The settings window scrolls on small screens.
+
 ## Unreleased — 2.0.0-alpha.4 culling
 
 - **Culling from the keyboard:** P picks, X rejects, U clears, moving on after each decision;

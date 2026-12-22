@@ -59,11 +59,14 @@ const SAVE_EVERY: Duration = Duration::from_secs(5);
 impl Viewer {
     /// Takes in the analysis's new results, closes a moment view whose moment the current
     /// photo has left, and saves the measurements now and then. Call once per frame.
-    pub(super) fn analysis_tick(&mut self) {
+    pub(super) fn analysis_tick(&mut self, ctx: &egui::Context) {
         let ready = self.ready;
         let cur = self.cur;
         let gap = self.burst_gap;
         self.analysis.tick(&self.lib.photos, ready, cur, gap);
+        if self.analysis.pending() {
+            ctx.request_repaint_after(Duration::from_millis(220));
+        }
         let moment = self.analysis.place(cur).map(|p| p.moment);
         let burst = self.analysis.place(cur).and_then(|p| p.burst);
         let left = match self.view {
