@@ -23,10 +23,10 @@ fn card() -> Vec<[u8; 3]> {
     for y in 0..H {
         for x in 0..W {
             let v = &mut px[y * W + x];
-            if x >= 24 && x < 48 {
+            if (24..48).contains(&x) {
                 *v = [220, 220, 220]; // edge at x = 24 and 48
             }
-            if x >= 60 && x < 80 {
+            if (60..80).contains(&x) {
                 #[allow(clippy::cast_possible_truncation)] // 110..=148
                 let r = (110 + (x - 60) * 2) as u8;
                 *v = [r, r, r];
