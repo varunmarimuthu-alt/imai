@@ -97,6 +97,18 @@ pub struct Settings {
     pub side_width: f32,
     /// The filmstrip's height, in points (dragged by its edge).
     pub filmstrip_height: f32,
+    /// The filmstrip shown (S).
+    pub show_filmstrip: bool,
+    /// The longest gap between frames of one burst, in seconds.
+    pub burst_gap: f64,
+    /// Focus peaking's colour.
+    pub peaking_colour: PeakingColour,
+    /// Focus peaking's sensitivity.
+    pub peaking_sensitivity: imai_vision::overlay::Sensitivity,
+    /// The first pass: suggest each moment's sharpest frame and mark soft frames.
+    pub first_pass: bool,
+    /// …and also reject the soft frames, moved to the end of the filmstrip until confirmed.
+    pub first_pass_rejects: bool,
 }
 
 /// An image editor the culled photos go to next. Each reads XMP sidecars its own way.
@@ -186,6 +198,12 @@ impl Default for Settings {
             editors: vec![Editor::Lightroom],
             side_width: 38.0 * crate::theme::UNIT,
             filmstrip_height: 13.0 * crate::theme::UNIT,
+            show_filmstrip: true,
+            burst_gap: imai_vision::BURST_GAP_DEFAULT,
+            peaking_colour: PeakingColour::default(),
+            peaking_sensitivity: imai_vision::overlay::Sensitivity::default(),
+            first_pass: true,
+            first_pass_rejects: false,
         }
     }
 }
@@ -280,5 +298,54 @@ mod tests {
         let both = sidecars_for(&[Editor::Darktable, Editor::Digikam, Editor::CaptureOne]);
         assert!(both.stem && both.with_extension && both.extras.urgency && both.extras.digikam);
         assert!(sidecars_for(&[]).stem);
+    }
+}
+
+/// Focus peaking's colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PeakingColour {
+    /// Green, the default: rare in feathers and skies.
+    #[default]
+    Green,
+    /// Red.
+    Red,
+    /// Yellow.
+    Yellow,
+    /// Cyan.
+    Cyan,
+    /// Magenta.
+    Magenta,
+}
+
+impl PeakingColour {
+    /// All of them, in order.
+    pub const ALL: [Self; 5] = [
+        Self::Green,
+        Self::Red,
+        Self::Yellow,
+        Self::Cyan,
+        Self::Magenta,
+    ];
+
+    /// Its name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Green => "Green",
+            Self::Red => "Red",
+            Self::Yellow => "Yellow",
+            Self::Cyan => "Cyan",
+            Self::Magenta => "Magenta",
+        }
+    }
+
+    /// Its colour, as RGB.
+    pub fn rgb(self) -> [u8; 3] {
+        match self {
+            Self::Green => [60, 255, 90],
+            Self::Red => [255, 60, 60],
+            Self::Yellow => [255, 230, 40],
+            Self::Cyan => [40, 230, 255],
+            Self::Magenta => [255, 60, 230],
+        }
     }
 }

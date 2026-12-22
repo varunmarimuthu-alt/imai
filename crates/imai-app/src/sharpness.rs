@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Sharpness scores for every photo, measured on a worker thread from a reduced preview
-//! around the camera's focus point ([`imai_vision`]). The viewer says which photos matter most
-//! (the current photo's burst, then the nearest); the scorer works through them in that order
-//! and sends each score back. Card files come through the shared card bytes, so a file already
+//! Sharpness and clipping for every photo, measured on a worker thread from the screen-size
+//! preview ([`imai_vision`]): at the camera's focus point, and in the sharpest part of the
+//! frame. The viewer says which photos matter most (the current photo's moment, then the
+//! nearest); the scorer works through them in that order and sends each result back. Card files come through the shared card bytes, so a file already
 //! read for its preview is not read again.
 
 use std::collections::VecDeque;
@@ -17,9 +17,29 @@ use imai_raw::ReadMode;
 
 use crate::decoder::CardBytes;
 
-/// The preview size scored: large enough to tell a sharp eye from a soft one, small enough to
-/// decode quickly (the JPEG is decoded at 1/2, 1/4 or 1/8 size).
+/// The preview size measured, as on screen: large enough to tell a sharp eye from a soft one,
+/// small enough to decode quickly (the JPEG is decoded at 1/2, 1/4 or 1/8 size).
 pub const SCORE_PX: u32 = 1600;
+
+/// What the scorer measured for one photo.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Measured {
+    /// At the focus point, when the camera recorded one (raw measure).
+    pub focus: Option<f64>,
+    /// In the sharpest part of the frame (raw measure).
+    pub frame: f64,
+    /// Share of the preview with a blown channel, 0–1.
+    pub clip_hi: f64,
+    /// Share of the preview with blocked shadows, 0–1.
+    pub clip_lo: f64,
+}
+
+impl Measured {
+    /// What ranks the frame: the focus point first, else the whole frame.
+    pub fn key(&self) -> f64 {
+        self.focus.unwrap_or(self.frame)
+    }
+}
 
 /// One photo to score.
 #[derive(Debug, Clone)]
@@ -41,7 +61,7 @@ struct Shared {
 /// The scoring thread's handle; dropping it stops the thread after the current photo.
 pub struct Scorer {
     shared: Arc<Shared>,
-    rx: Receiver<(usize, Option<u8>)>,
+    rx: Receiver<(usize, Option<Measured>)>,
 }
 
 impl Scorer {
@@ -95,9 +115,9 @@ impl Scorer {
         self.shared.ready.notify_all();
     }
 
-    /// Scores measured since the last call: (photo id, score, or `None` if it could not be
-    /// measured).
-    pub fn poll(&self) -> Vec<(usize, Option<u8>)> {
+    /// Results since the last call: (photo id, what was measured, or `None` if it could not
+    /// be).
+    pub fn poll(&self) -> Vec<(usize, Option<Measured>)> {
         self.rx.try_iter().collect()
     }
 }
@@ -109,14 +129,18 @@ impl Drop for Scorer {
     }
 }
 
-/// Scores one photo (on the scorer's thread).
-fn measure(bytes: &CardBytes, mode: ReadMode, job: &Job) -> Option<u8> {
+/// Measures one photo (on the scorer's thread).
+fn measure(bytes: &CardBytes, mode: ReadMode, job: &Job) -> Option<Measured> {
     let file = bytes.open(&job.path, mode).ok()?;
     let img = file.decode_preview(Some((SCORE_PX, SCORE_PX))).ok()?;
     let (w, h) = (img.width as usize, img.height as usize);
     let grey = imai_vision::grey_from_rgb(&img.pixels);
-    let region = imai_vision::focus_region(w, h, job.focus);
-    Some(imai_vision::score(imai_vision::laplacian_variance(
-        &grey, w, h, region,
-    )))
+    let s = imai_vision::sharpness(&grey, w, h, job.focus);
+    let (clip_hi, clip_lo) = imai_vision::overlay::clipped_shares(&img.pixels);
+    Some(Measured {
+        focus: s.focus,
+        frame: s.frame,
+        clip_hi,
+        clip_lo,
+    })
 }

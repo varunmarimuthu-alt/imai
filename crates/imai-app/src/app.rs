@@ -77,6 +77,15 @@ const ZOOM_IN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key:
 const ZOOM_IN_EQ: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Equals);
 const ZOOM_OUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Minus);
 const ZOOM_FIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num0);
+const ZOOM_100: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num1);
+const ZOOM_200: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num2);
+const ZOOM_50: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Num3);
+const FIRST_PASS: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::A);
+const LAST_PASS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
+const FILTERS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+const CLEAR_FILTERS: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::F);
 const HELP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
 const FULLSCREEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F11);
 
@@ -171,6 +180,10 @@ pub struct ImaiApp {
     opening: Option<Opening>,
     picker: Option<Picker>,
     summary: Option<Summary>,
+    /// The last pass's review, when open.
+    last_pass: Option<crate::viewer::passes::Review>,
+    /// The filters window (Ctrl+F).
+    show_filters: bool,
     /// The session scorecard window, when open: the scorecard, the marks generation it was
     /// built from, and the breakdown chosen.
     scorecard: Option<(imai_cull::scorecard::Scorecard, u64, usize)>,
@@ -224,6 +237,8 @@ impl ImaiApp {
             opening: None,
             picker: None,
             summary: None,
+            last_pass: None,
+            show_filters: false,
             scorecard: None,
             side_rect: None,
             output_offered: false,
@@ -260,6 +275,11 @@ impl ImaiApp {
         self.save_session(true);
         // Dropping the viewer hands its writer to a closing thread, which finishes what was
         // sent without holding up the window.
+        if let Some(v) = &mut self.viewer
+            && let Some((name, bytes)) = v.analysis_to_save(true)
+        {
+            self.store.save(Some("analysis"), &name, bytes);
+        }
         self.viewer = None;
         self.summary = None;
         self.scorecard = None;
@@ -272,11 +292,16 @@ impl ImaiApp {
         let saved = self
             .store
             .read_later(Some("sessions"), &session::record_name(&dir));
+        let analysis = self.store.read_later(
+            Some("analysis"),
+            &crate::analysis::Analysis::cache_name(&dir),
+        );
         self.opening = Some(Opening::start(
             dir,
             self.settings.recursive,
             self.settings.standalone_jpegs,
             saved,
+            analysis,
         ));
     }
 
@@ -320,7 +345,20 @@ impl ImaiApp {
             self.panel_visible("histogram"),
         );
         if let Some(v) = &mut self.viewer {
+            v.burst_gap = self.settings.burst_gap.clamp(
+                *imai_vision::bursts::BURST_GAP_RANGE.start(),
+                *imai_vision::bursts::BURST_GAP_RANGE.end(),
+            );
+            v.analysis.suggest = self.settings.first_pass;
+            let soft_last = self.settings.first_pass && self.settings.first_pass_rejects;
+            if v.soft_last != soft_last {
+                v.soft_last = soft_last;
+                v.reorder();
+            }
             v.update(ctx, closeup, histogram);
+            if let Some((name, bytes)) = v.analysis_to_save(false) {
+                self.store.save(Some("analysis"), &name, bytes);
+            }
             if v.ready
                 && !v.lib.skipped.is_empty()
                 && self.skipped_shown_for.as_ref() != Some(&v.lib.root)
@@ -472,8 +510,8 @@ impl ImaiApp {
             } else if self.scorecard.is_some() {
                 self.scorecard = None;
             } else if let Some(v) = &mut self.viewer {
-                if v.compare && v.zoom.scale.is_none() {
-                    v.compare = false;
+                if v.view != crate::viewer::views::View::Single && v.zoom.scale.is_none() {
+                    v.view = crate::viewer::views::View::Single;
                 } else {
                     v.fit();
                 }
@@ -489,14 +527,36 @@ impl ImaiApp {
         }) {
             self.show_cheatsheet = !self.show_cheatsheet;
         }
-        for (key, name) in [
-            (Key::I, "info"),
-            (Key::H, "histogram"),
-            (Key::C, "close-up"),
+        // Panels: I Info, Shift+H Histogram, / Close-up (Imai 1's keys).
+        for (mods, key, name) in [
+            (Modifiers::NONE, Key::I, "info"),
+            (Modifiers::SHIFT, Key::H, "histogram"),
+            (Modifiers::NONE, Key::Slash, "close-up"),
         ] {
-            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+            if ctx.input_mut(|i| i.consume_key(mods, key)) {
                 self.toggle_panel(name);
             }
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::S)) {
+            self.settings.show_filmstrip = !self.settings.show_filmstrip;
+        }
+        // Clear before open: Ctrl+Shift+F also matches Ctrl+F when Shift is ignored.
+        let [first, last, clear, filters] = ctx.input_mut(|i| {
+            [FIRST_PASS, LAST_PASS, CLEAR_FILTERS, FILTERS].map(|s| i.consume_shortcut(&s))
+        });
+        if clear {
+            if let Some(v) = &mut self.viewer {
+                v.set_facets(crate::viewer::passes::Facets::default());
+                v.set_filter(Filter::All);
+            }
+        } else if filters {
+            self.show_filters = !self.show_filters;
+        }
+        if first {
+            self.apply_first_pass();
+        }
+        if last {
+            self.open_last_pass();
         }
         let advance = self.settings.auto_advance;
         let Some(v) = &mut self.viewer else { return };
@@ -522,11 +582,36 @@ impl ImaiApp {
         if k(Key::U) {
             v.decide(None, false);
         }
-        if k(Key::B) {
-            v.keep_best();
+        // Moments: J the suggested frame, K keep this and reject the rest, C compare
+        // (Shift+C pins this frame), V survey, B the burst; Shift+P / Shift+X decide the
+        // pinned frame.
+        let shift = |key: Key| ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, key));
+        if shift(Key::C) {
+            v.toggle_compare(true);
+        }
+        if shift(Key::P) {
+            v.decide_pinned(Decision::Pick);
+        }
+        if shift(Key::X) {
+            v.decide_pinned(Decision::Reject);
+        }
+        if k(Key::J) {
+            v.jump_suggested();
+        }
+        if k(Key::K) {
+            v.keep_current();
+        }
+        if k(Key::C) {
+            v.toggle_compare(false);
         }
         if k(Key::V) {
-            v.toggle_compare();
+            v.toggle_survey();
+        }
+        if k(Key::B) {
+            v.toggle_burst_view();
+        }
+        if k(Key::N) {
+            v.next_undecided();
         }
         // 1–5 stars, 0 clears; 6–9 labels (the same key again clears it).
         for (key, n) in [
@@ -557,8 +642,37 @@ impl ImaiApp {
         if k(Key::Z) {
             v.toggle_zoom();
         }
-        if k(Key::F) {
+        // A the focus point, F fit, E peaking, H clipping, L keep zoom across photos.
+        if k(Key::A) {
             v.show_focus = !v.show_focus;
+        }
+        if k(Key::F) {
+            v.fit();
+        }
+        if k(Key::E) {
+            v.peaking = !v.peaking;
+        }
+        if k(Key::H) {
+            v.clipping = !v.clipping;
+        }
+        if k(Key::L) {
+            v.zoom_lock = !v.zoom_lock;
+            v.note = Some(if v.zoom_lock {
+                "Zoom kept when moving between photos".to_owned()
+            } else {
+                "Each photo opens at fit".to_owned()
+            });
+        }
+        let [z1, z2, z3] =
+            ctx.input_mut(|i| [ZOOM_100, ZOOM_200, ZOOM_50].map(|s| i.consume_shortcut(&s)));
+        if z1 {
+            v.zoom_to(1.0);
+        }
+        if z2 {
+            v.zoom_to(2.0);
+        }
+        if z3 {
+            v.zoom_to(0.5);
         }
         // Redo first: Ctrl+Shift+Z also matches Ctrl+Z when Shift is ignored.
         let [redo, redo_y, undo, zin, zin2, zout, zfit] = ctx.input_mut(|i| {
@@ -758,6 +872,28 @@ impl ImaiApp {
             .clicked()
         {
             self.open_scorecard();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(has, menu_item(ctx, "Filters…", Some(&FILTERS)))
+            .clicked()
+        {
+            self.show_filters = true;
+        }
+        if ui
+            .add_enabled(
+                has,
+                menu_item(ctx, "Confirm suggested rejects", Some(&FIRST_PASS)),
+            )
+            .clicked()
+        {
+            self.apply_first_pass();
+        }
+        if ui
+            .add_enabled(has, menu_item(ctx, "Last pass…", Some(&LAST_PASS)))
+            .clicked()
+        {
+            self.open_last_pass();
         }
         let skipped = self.viewer.as_ref().map_or(0, |v| v.lib.skipped.len());
         if ui
@@ -1581,32 +1717,42 @@ impl ImaiApp {
         let rows: Vec<(String, &str)> = vec![
             ("← →".into(), "Previous / next photo"),
             ("Home  End".into(), "First / last photo"),
-            ("P".into(), "Pick"),
-            ("X".into(), "Reject"),
-            ("U".into(), "Clear decision"),
-            (
-                "B".into(),
-                "Keep best: pick the burst's sharpest, reject the rest",
-            ),
-            ("V".into(), "Compare the burst side by side"),
+            ("N".into(), "Next undecided photo"),
+            ("P  X  U".into(), "Pick, reject, clear"),
             ("1 – 5  0".into(), "Stars; 0 clears"),
             ("6  7  8  9".into(), "Red, yellow, green, blue label"),
             (shortcut_text(ctx, &UNDO), "Undo"),
             (shortcut_text(ctx, &REDO), "Redo"),
+            ("J".into(), "Jump to the moment's suggested frame"),
+            ("K".into(), "Keep this frame, reject the rest of the moment"),
+            ("C".into(), "Compare, the suggested frame pinned"),
+            ("Shift+C".into(), "Compare with this frame pinned"),
+            ("Shift+P  Shift+X".into(), "Pick or reject the pinned frame"),
+            ("V".into(), "Survey the whole moment"),
+            ("B".into(), "The whole burst, moment by moment"),
             ("Z".into(), "Fit ↔ 100 % at the focus point"),
             ("Space (hold)".into(), "Peek at 100 % at the focus point"),
+            ("F".into(), "Fit"),
             (
                 format!(
-                    "{}  {}",
-                    shortcut_text(ctx, &ZOOM_IN),
-                    shortcut_text(ctx, &ZOOM_OUT)
+                    "{}  {}  {}",
+                    shortcut_text(ctx, &ZOOM_100),
+                    shortcut_text(ctx, &ZOOM_200),
+                    shortcut_text(ctx, &ZOOM_50)
                 ),
-                "Zoom in / out (fit, 100 %, 200 %)",
+                "100 %, 200 %, 50 %",
             ),
-            (shortcut_text(ctx, &ZOOM_FIT), "Fit"),
+            ("L".into(), "Keep the zoom between photos"),
             ("Double-click".into(), "Fit ↔ 100 % at the cursor"),
-            ("F".into(), "Show or hide the focus point"),
-            ("I  H  C".into(), "Info, Histogram, Close-up panels"),
+            ("A".into(), "Show or hide the focus point"),
+            ("E".into(), "Focus peaking"),
+            ("H".into(), "Clipping view"),
+            ("I  Shift+H  /".into(), "Info, Histogram, Close-up panels"),
+            ("S".into(), "Show or hide the filmstrip"),
+            (shortcut_text(ctx, &FILTERS), "Filters"),
+            (shortcut_text(ctx, &CLEAR_FILTERS), "Clear filters"),
+            (shortcut_text(ctx, &FIRST_PASS), "Confirm suggested rejects"),
+            (shortcut_text(ctx, &LAST_PASS), "Last pass"),
             (shortcut_text(ctx, &OPEN), "Open folder"),
             (shortcut_text(ctx, &IMPORT), "Import from a card"),
             (shortcut_text(ctx, &SAVE), "Save keepers"),
@@ -1656,75 +1802,89 @@ impl ImaiApp {
         let mut reset_panels = false;
         let used = self.viewer.as_ref().map(|_| ());
         self.show_settings = floating(ctx, "Settings", &icon, anchor, |ui| {
-            section(ui, &p, "Appearance");
-            egui::Grid::new("settings-appearance")
-                .num_columns(2)
-                .spacing(Vec2::new(3.0 * UNIT, UNIT))
+            // Taller than a small window: the sections scroll.
+            let max_h = (ui.ctx().content_rect().height() - 14.0 * UNIT).max(20.0 * UNIT);
+            egui::ScrollArea::vertical()
+                .max_height(max_h)
                 .show(ui, |ui| {
-                    ui.label("Theme");
-                    ui.horizontal(|ui| {
-                        for (pref, label) in THEMES {
-                            ui.selectable_value(&mut s.theme, pref, label);
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("Motion");
-                    ui.horizontal(|ui| {
-                        for (pref, label) in MOTIONS {
-                            ui.selectable_value(&mut motion, pref, label);
-                        }
-                    });
-                    ui.end_row();
-                });
-            section(ui, &p, "Photos");
-            egui::Grid::new("settings-photos")
-                .num_columns(2)
-                .spacing(Vec2::new(3.0 * UNIT, UNIT))
-                .show(ui, |ui| {
-                    ui.label("Standalone JPEGs");
-                    ui.horizontal(|ui| {
-                        for v in [
-                            StandaloneJpegs::All,
-                            StandaloneJpegs::PreCaptureOnly,
-                            StandaloneJpegs::Off,
-                        ] {
-                            ui.selectable_value(&mut s.standalone_jpegs, v, v.label());
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(&mut s.recursive, "Include subfolders when opening a folder");
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(
-                        &mut s.auto_advance,
-                        "Move to the next photo after a decision",
-                    );
-                    ui.end_row();
-                });
-            section(ui, &p, "Saving");
-            egui::Grid::new("settings-saving")
-                .num_columns(2)
-                .spacing(Vec2::new(3.0 * UNIT, UNIT))
-                .show(ui, |ui| {
-                    ui.label("Copy keepers");
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut s.save_mode, SaveMode::Live, "As I cull")
-                            .on_hover_text(
-                                "Each pick is copied and verified as soon as you press P",
+                    section(ui, &p, "Appearance");
+                    egui::Grid::new("settings-appearance")
+                        .num_columns(2)
+                        .spacing(Vec2::new(3.0 * UNIT, UNIT))
+                        .show(ui, |ui| {
+                            ui.label("Theme");
+                            ui.horizontal(|ui| {
+                                for (pref, label) in THEMES {
+                                    ui.selectable_value(&mut s.theme, pref, label);
+                                }
+                            });
+                            ui.end_row();
+                            ui.label("Motion");
+                            ui.horizontal(|ui| {
+                                for (pref, label) in MOTIONS {
+                                    ui.selectable_value(&mut motion, pref, label);
+                                }
+                            });
+                            ui.end_row();
+                        });
+                    section(ui, &p, "Photos");
+                    egui::Grid::new("settings-photos")
+                        .num_columns(2)
+                        .spacing(Vec2::new(3.0 * UNIT, UNIT))
+                        .show(ui, |ui| {
+                            ui.label("Standalone JPEGs");
+                            ui.horizontal(|ui| {
+                                for v in [
+                                    StandaloneJpegs::All,
+                                    StandaloneJpegs::PreCaptureOnly,
+                                    StandaloneJpegs::Off,
+                                ] {
+                                    ui.selectable_value(&mut s.standalone_jpegs, v, v.label());
+                                }
+                            });
+                            ui.end_row();
+                            ui.label("");
+                            ui.checkbox(
+                                &mut s.recursive,
+                                "Include subfolders when opening a folder",
                             );
-                        ui.selectable_value(&mut s.save_mode, SaveMode::Batch, "When I save")
-                            .on_hover_text("Marks are recorded; copies are made with Save keepers");
-                    });
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(
-                        &mut s.copy_rejects,
-                        "Copy rejects too, into a Rejects folder",
-                    );
-                    ui.end_row();
-                });
-            ui.label(
+                            ui.end_row();
+                            ui.label("");
+                            ui.checkbox(
+                                &mut s.auto_advance,
+                                "Move to the next photo after a decision",
+                            );
+                            ui.end_row();
+                        });
+                    section(ui, &p, "Saving");
+                    egui::Grid::new("settings-saving")
+                        .num_columns(2)
+                        .spacing(Vec2::new(3.0 * UNIT, UNIT))
+                        .show(ui, |ui| {
+                            ui.label("Copy keepers");
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut s.save_mode, SaveMode::Live, "As I cull")
+                                    .on_hover_text(
+                                        "Each pick is copied and verified as soon as you press P",
+                                    );
+                                ui.selectable_value(
+                                    &mut s.save_mode,
+                                    SaveMode::Batch,
+                                    "When I save",
+                                )
+                                .on_hover_text(
+                                    "Marks are recorded; copies are made with Save keepers",
+                                );
+                            });
+                            ui.end_row();
+                            ui.label("");
+                            ui.checkbox(
+                                &mut s.copy_rejects,
+                                "Copy rejects too, into a Rejects folder",
+                            );
+                            ui.end_row();
+                        });
+                    ui.label(
                 RichText::new(
                     "Picks go to Picks/ in the output folder, with XMP sidecars holding the \
                      rating and label. Changing a decision moves Imai's copy; the card is never \
@@ -1733,8 +1893,8 @@ impl ImaiApp {
                 .small()
                 .color(p.text2),
             );
-            section(ui, &p, "Image editors");
-            ui.label(
+                    section(ui, &p, "Image editors");
+                    ui.label(
                 RichText::new(
                     "Which editors do you open the picks in? Sidecars are written so each reads \
                      the stars and labels.",
@@ -1742,75 +1902,131 @@ impl ImaiApp {
                 .small()
                 .color(p.text2),
             );
-            egui::Grid::new("settings-editors")
-                .num_columns(2)
-                .spacing(Vec2::new(3.0 * UNIT, UNIT / 2.0))
-                .show(ui, |ui| {
-                    for (i, e) in crate::settings::Editor::ALL.into_iter().enumerate() {
-                        let mut on = s.editors.contains(&e);
-                        if ui.checkbox(&mut on, e.name()).changed() {
-                            if on {
-                                s.editors.push(e);
-                            } else {
-                                s.editors.retain(|x| *x != e);
+                    egui::Grid::new("settings-editors")
+                        .num_columns(2)
+                        .spacing(Vec2::new(3.0 * UNIT, UNIT / 2.0))
+                        .show(ui, |ui| {
+                            for (i, e) in crate::settings::Editor::ALL.into_iter().enumerate() {
+                                let mut on = s.editors.contains(&e);
+                                if ui.checkbox(&mut on, e.name()).changed() {
+                                    if on {
+                                        s.editors.push(e);
+                                    } else {
+                                        s.editors.retain(|x| *x != e);
+                                    }
+                                }
+                                if i % 2 == 1 {
+                                    ui.end_row();
+                                }
                             }
-                        }
-                        if i % 2 == 1 {
-                            ui.end_row();
-                        }
+                        });
+                    let sc = s.sidecars();
+                    let mut names = Vec::new();
+                    if sc.stem {
+                        names.push("DSC_0001.xmp");
                     }
-                });
-            let sc = s.sidecars();
-            let mut names = Vec::new();
-            if sc.stem {
-                names.push("DSC_0001.xmp");
-            }
-            if sc.with_extension {
-                names.push("DSC_0001.NEF.xmp");
-            }
-            ui.label(
-                RichText::new(format!("Writes {}", names.join(" and ")))
-                    .small()
-                    .color(p.text2),
-            );
-            section(ui, &p, "Speed and memory");
-            egui::Grid::new("settings-cache")
-                .num_columns(2)
-                .spacing(Vec2::new(3.0 * UNIT, UNIT))
-                .show(ui, |ui| {
-                    let cache_label = ui.label("Image cache");
+                    if sc.with_extension {
+                        names.push("DSC_0001.NEF.xmp");
+                    }
+                    ui.label(
+                        RichText::new(format!("Writes {}", names.join(" and ")))
+                            .small()
+                            .color(p.text2),
+                    );
+                    section(ui, &p, "Bursts and suggestions");
                     ui.horizontal(|ui| {
-                        let mut auto = s.cache_mb == 0;
-                        if ui.checkbox(&mut auto, "Automatic").changed() {
-                            s.cache_mb = if auto { 0 } else { 1024 };
-                        }
-                        if !auto {
+                        ui.label("Frames up to");
+                        ui.add(
+                            egui::DragValue::new(&mut s.burst_gap)
+                                .range(imai_vision::bursts::BURST_GAP_RANGE)
+                                .speed(0.05)
+                                .fixed_decimals(2)
+                                .suffix(" s"),
+                        );
+                        ui.label("apart are one burst");
+                    });
+                    ui.label(
+                RichText::new(
+                    "A burst splits into moments where you paused or the focus point jumped \
+                     across the frame.",
+                )
+                .small()
+                .color(p.text2),
+            );
+                    ui.checkbox(
+                        &mut s.first_pass,
+                        "First pass: suggest each moment's sharpest frame and mark soft frames",
+                    );
+                    ui.add_enabled(
+                        s.first_pass,
+                        egui::Checkbox::new(
+                            &mut s.first_pass_rejects,
+                            "Put soft frames at the end of the filmstrip as suggested rejects",
+                        ),
+                    );
+                    ui.label(
+                RichText::new(
+                    "Suggested rejects are not copied until you confirm them (Ctrl+Shift+A).",
+                )
+                .small()
+                .color(p.text2),
+            );
+                    section(ui, &p, "Focus peaking");
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_label("Colour")
+                            .selected_text(s.peaking_colour.name())
+                            .show_ui(ui, |ui| {
+                                for c in crate::settings::PeakingColour::ALL {
+                                    ui.selectable_value(&mut s.peaking_colour, c, c.name());
+                                }
+                            });
+                        egui::ComboBox::from_label("Sensitivity")
+                            .selected_text(s.peaking_sensitivity.name())
+                            .show_ui(ui, |ui| {
+                                for c in imai_vision::overlay::Sensitivity::ALL {
+                                    ui.selectable_value(&mut s.peaking_sensitivity, c, c.name());
+                                }
+                            });
+                    });
+                    section(ui, &p, "Speed and memory");
+                    egui::Grid::new("settings-cache")
+                        .num_columns(2)
+                        .spacing(Vec2::new(3.0 * UNIT, UNIT))
+                        .show(ui, |ui| {
+                            let cache_label = ui.label("Image cache");
+                            ui.horizontal(|ui| {
+                                let mut auto = s.cache_mb == 0;
+                                if ui.checkbox(&mut auto, "Automatic").changed() {
+                                    s.cache_mb = if auto { 0 } else { 1024 };
+                                }
+                                if !auto {
+                                    ui.add(
+                                        egui::Slider::new(
+                                            &mut s.cache_mb,
+                                            crate::settings::CACHE_MB.0
+                                                ..=crate::settings::CACHE_MB.1,
+                                        )
+                                        .suffix(" MB")
+                                        .logarithmic(true),
+                                    )
+                                    .labelled_by(cache_label.id);
+                                }
+                            });
+                            ui.end_row();
+                            let ahead_label = ui.label("Read ahead");
                             ui.add(
                                 egui::Slider::new(
-                                    &mut s.cache_mb,
-                                    crate::settings::CACHE_MB.0..=crate::settings::CACHE_MB.1,
+                                    &mut s.read_ahead,
+                                    crate::settings::READ_AHEAD.0..=crate::settings::READ_AHEAD.1,
                                 )
-                                .suffix(" MB")
-                                .logarithmic(true),
+                                .suffix(" photos"),
                             )
-                            .labelled_by(cache_label.id);
-                        }
-                    });
-                    ui.end_row();
-                    let ahead_label = ui.label("Read ahead");
-                    ui.add(
-                        egui::Slider::new(
-                            &mut s.read_ahead,
-                            crate::settings::READ_AHEAD.0..=crate::settings::READ_AHEAD.1,
-                        )
-                        .suffix(" photos"),
-                    )
-                    .labelled_by(ahead_label.id);
-                    ui.end_row();
-                });
-            if used.is_some() || s.cache_mb == 0 {
-                let mb = s.cache_bytes(self.available_memory) >> 20;
-                ui.label(
+                            .labelled_by(ahead_label.id);
+                            ui.end_row();
+                        });
+                    if used.is_some() || s.cache_mb == 0 {
+                        let mb = s.cache_bytes(self.available_memory) >> 20;
+                        ui.label(
                     RichText::new(format!(
                         "{mb} MB in use for decoded photos at most. Read ahead decodes the next \
                          photos (and keeps the previous one) so moving on is instant."
@@ -1818,24 +2034,25 @@ impl ImaiApp {
                     .small()
                     .color(p.text2),
                 );
-            }
-            section(ui, &p, "Panels");
-            ui.label(
+                    }
+                    section(ui, &p, "Panels");
+                    ui.label(
                 RichText::new(
                     "Histogram, Info and Close-up sit in the right-hand panel, beside the photo.",
                 )
                 .small()
                 .color(p.text2),
             );
-            if ui.button("Show all panels").clicked() {
-                reset_panels = true;
-            }
-            ui.add_space(UNIT);
-            ui.label(
-                RichText::new("Settings are saved as you change them.")
-                    .small()
-                    .color(p.text2),
-            );
+                    if ui.button("Show all panels").clicked() {
+                        reset_panels = true;
+                    }
+                    ui.add_space(UNIT);
+                    ui.label(
+                        RichText::new("Settings are saved as you change them.")
+                            .small()
+                            .color(p.text2),
+                    );
+                });
         });
         if reset_panels {
             s.panels.clear();
@@ -2109,6 +2326,216 @@ impl ImaiApp {
         }
     }
 
+    /// Ctrl+Shift+A: applies the first pass's soft-frame rejects (see `passes`).
+    fn apply_first_pass(&mut self) {
+        if let Some(v) = &mut self.viewer {
+            v.apply_first_pass();
+        }
+    }
+
+    /// Ctrl+L: the last pass.
+    fn open_last_pass(&mut self) {
+        if let Some(v) = &mut self.viewer {
+            self.last_pass = Some(v.last_pass());
+        }
+    }
+
+    /// The last pass's review (Ctrl+L): each flagged photo with its warnings; click one to go
+    /// there.
+    fn last_pass_window(&mut self, ctx: &egui::Context) {
+        let Some(mut review) = self.last_pass.clone() else {
+            return;
+        };
+        let p = theme::current(ctx);
+        let names: Vec<(usize, String)> = self.viewer.as_ref().map_or_else(Vec::new, |v| {
+            review
+                .items
+                .iter()
+                .map(|(i, _)| {
+                    (
+                        *i,
+                        v.lib
+                            .photos
+                            .get(*i)
+                            .map(|p| p.name.clone())
+                            .unwrap_or_default(),
+                    )
+                })
+                .collect()
+        });
+        let mut go = None;
+        let mut picks_last = review.picks_last;
+        let icon = self.icons.info.clone();
+        let anchor = (Align2::RIGHT_TOP, Vec2::new(-2.0 * UNIT, 8.0 * UNIT));
+        let open = floating(ctx, "Last pass", &icon, anchor, |ui| {
+            ui.set_width(56.0 * UNIT);
+            if review.items.is_empty() {
+                ui.label(
+                    "Nothing to look at again: every pick checks out and nothing is undecided.",
+                );
+                return;
+            }
+            let summary: Vec<String> = review
+                .counts
+                .iter()
+                .map(|(k, n)| format!("{n} {k}"))
+                .collect();
+            ui.label(RichText::new(summary.join("  ·  ")).small().color(p.text2));
+            ui.checkbox(
+                &mut picks_last,
+                "Show flagged picks at the end of the filmstrip",
+            );
+            ui.add_space(UNIT / 2.0);
+            egui::ScrollArea::vertical()
+                .max_height(40.0 * UNIT)
+                .show(ui, |ui| {
+                    for ((i, words), (_, name)) in review.items.iter().zip(&names) {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.link(name).clicked() {
+                                go = Some(*i);
+                            }
+                            ui.label(RichText::new(words.join("; ")).small().color(p.text2));
+                        });
+                    }
+                });
+            ui.label(
+                RichText::new("Suggestions only: nothing changes until you decide.")
+                    .small()
+                    .color(p.text2),
+            );
+        });
+        if let Some(v) = &mut self.viewer {
+            if picks_last != review.picks_last {
+                review.picks_last = picks_last;
+                v.set_flagged_last(&review, picks_last);
+                v.reorder();
+            }
+            if let Some(i) = go {
+                v.go(i);
+            }
+        }
+        if open {
+            self.last_pass = Some(review);
+        } else {
+            self.last_pass = None;
+            if let Some(v) = &mut self.viewer
+                && !v.flagged_last.is_empty()
+            {
+                v.flagged_last.clear();
+                v.reorder();
+            }
+        }
+    }
+
+    /// Filters by ISO, lens and capture time (Ctrl+F), with the decision filter.
+    #[allow(clippy::too_many_lines, clippy::many_single_char_names)] // one window, top to bottom
+    fn filters_window(&mut self, ctx: &egui::Context) {
+        let Some(v) = &mut self.viewer else {
+            self.show_filters = false;
+            return;
+        };
+        let p = theme::current(ctx);
+        let mut f = v.facets.clone();
+        let (iso_range, time_range) = v.ranges();
+        let lenses = v.lenses();
+        let icon = self.icons.info.clone();
+        let anchor = (Align2::CENTER_TOP, Vec2::new(0.0, 8.0 * UNIT));
+        let mut clear = false;
+        let open = floating(ctx, "Filters", &icon, anchor, |ui| {
+            ui.set_width(48.0 * UNIT);
+            egui::Grid::new("filters")
+                .num_columns(2)
+                .spacing(Vec2::new(2.0 * UNIT, UNIT))
+                .show(ui, |ui| {
+                    ui.label("ISO");
+                    ui.horizontal(|ui| {
+                        if let Some((lo, hi)) = iso_range {
+                            let mut on = f.iso.is_some();
+                            ui.checkbox(&mut on, "");
+                            let (mut a, mut b) = f.iso.unwrap_or((lo, hi));
+                            ui.add_enabled(
+                                on,
+                                egui::DragValue::new(&mut a).range(lo..=hi).speed(50),
+                            );
+                            ui.label("to");
+                            ui.add_enabled(
+                                on,
+                                egui::DragValue::new(&mut b).range(lo..=hi).speed(50),
+                            );
+                            f.iso = on.then_some((a.min(b), a.max(b)));
+                        } else {
+                            ui.label(RichText::new("not recorded").color(p.text2));
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Lens");
+                    egui::ComboBox::from_id_salt("filter-lens")
+                        .selected_text(f.lens.clone().unwrap_or_else(|| "Any lens".to_owned()))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut f.lens, None, "Any lens");
+                            for l in &lenses {
+                                ui.selectable_value(&mut f.lens, Some(l.clone()), l);
+                            }
+                        })
+                        .response
+                        .widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Lens")
+                        });
+                    ui.end_row();
+                    ui.label("Captured");
+                    ui.horizontal(|ui| {
+                        if let Some((t0, t1)) = time_range.filter(|(a, b)| b > a) {
+                            let mut on = f.time.is_some();
+                            ui.checkbox(&mut on, "");
+                            let (a, b) = f.time.unwrap_or((t0, t1));
+                            // Minutes from the first capture.
+                            let span = ((t1 - t0) / 60.0).ceil();
+                            let (mut ma, mut mb) =
+                                (((a - t0) / 60.0).floor(), ((b - t0) / 60.0).ceil());
+                            ui.add_enabled(
+                                on,
+                                egui::DragValue::new(&mut ma)
+                                    .range(0.0..=span)
+                                    .custom_formatter(|m, _| clock(t0 + m * 60.0)),
+                            );
+                            ui.label("to");
+                            ui.add_enabled(
+                                on,
+                                egui::DragValue::new(&mut mb)
+                                    .range(0.0..=span)
+                                    .custom_formatter(|m, _| clock(t0 + m * 60.0)),
+                            );
+                            f.time = on.then(|| {
+                                let (x, y) = (ma.min(mb), ma.max(mb));
+                                (t0 + x * 60.0, (t0 + y * 60.0 + 59.999).min(t1))
+                            });
+                        } else {
+                            ui.label(RichText::new("one moment only").color(p.text2));
+                        }
+                    });
+                    ui.end_row();
+                });
+            ui.add_space(UNIT / 2.0);
+            ui.horizontal(|ui| {
+                clear = ui.button("Clear filters").clicked();
+                ui.label(
+                    RichText::new(shortcut_text(ui.ctx(), &CLEAR_FILTERS))
+                        .small()
+                        .color(p.text2),
+                );
+            });
+        });
+        if clear {
+            f = crate::viewer::passes::Facets::default();
+        }
+        if f != v.facets {
+            v.set_facets(f);
+        }
+        if !open {
+            self.show_filters = false;
+        }
+    }
+
     /// Closing the Saved summary of a save that ran to the end shows the session scorecard:
     /// culling is done.
     fn close_summary(&mut self) {
@@ -2197,6 +2624,10 @@ impl ImaiApp {
                     for (i, n) in names.iter().enumerate() {
                         ui.selectable_value(&mut by, i, *n);
                     }
+                })
+                .response
+                .widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Kept and rejected by")
                 });
             ui.add_space(UNIT / 2.0);
             let rows = card
@@ -2688,7 +3119,7 @@ impl eframe::App for ImaiApp {
         // The right-hand panel first, so the filmstrip spans only the photo's column and its
         // centre (the shown photo's thumbnail) sits under the photo's centre.
         self.panels(ui, &ctx);
-        if self.viewer.is_some() {
+        if self.viewer.is_some() && self.settings.show_filmstrip {
             self.filmstrip(ui);
         }
         self.central(ui, &ctx);
@@ -2712,6 +3143,12 @@ impl eframe::App for ImaiApp {
         } else if self.scorecard.is_some() {
             self.scorecard_window(&ctx);
         }
+        if self.last_pass.is_some() {
+            self.last_pass_window(&ctx);
+        }
+        if self.show_filters {
+            self.filters_window(&ctx);
+        }
         if self.show_status_log {
             self.status_log_window(&ctx);
         }
@@ -2734,6 +3171,9 @@ impl ImaiApp {
         // Everything sent to the output folder's writer is finished before Imai closes.
         if let Some(v) = &mut self.viewer {
             v.cull.finish();
+            if let Some((name, bytes)) = v.analysis_to_save(true) {
+                self.store.save(Some("analysis"), &name, bytes);
+            }
         }
         self.save_session(true);
         if self.settings != self.settings_saved {
@@ -2840,4 +3280,11 @@ fn count(n: usize, one: &str, many: &str) -> String {
         session::thousands(n),
         if n == 1 { one } else { many }
     )
+}
+
+/// Seconds (as `captured_seconds`) as "14:06".
+fn clock(t: f64) -> String {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a time of day
+    let s = t.max(0.0) as u64 % 86_400;
+    format!("{:02}:{:02}", s / 3600, (s % 3600) / 60)
 }

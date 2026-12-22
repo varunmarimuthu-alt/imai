@@ -323,12 +323,18 @@ fn screenshots_of_both_themes() {
         save(&mut h, &format!("{name}-panel-folded.png"));
         h.state_mut().settings.panels.remove("close-up");
 
-        // Compare: the burst side by side.
-        h.key_press(egui::Key::V);
-        wait(&mut h);
-        save(&mut h, &format!("{name}-compare.png"));
-        h.key_press(egui::Key::V);
-        h.step();
+        // Compare: the suggested frame pinned first; Survey: the whole moment; the burst.
+        for (key, shot) in [
+            (egui::Key::C, "compare"),
+            (egui::Key::V, "survey"),
+            (egui::Key::B, "burst"),
+        ] {
+            h.key_press(key);
+            wait(&mut h);
+            save(&mut h, &format!("{name}-{shot}.png"));
+            h.key_press(key);
+            h.step();
+        }
 
         // Save keepers: the summary.
         h.state_mut().save_now();
