@@ -449,6 +449,8 @@ fn decisions_survive_reopening_the_same_folder_at_once() {
     wait_ready(&mut h);
     let v = h.state().viewer.as_ref().unwrap();
     assert_eq!(v.cull.decision(&first), Some(Decision::Pick));
+    // …and it opens at the first undecided photo, as Imai 1 did.
+    assert_eq!(v.cur, 1);
 }
 
 #[test]

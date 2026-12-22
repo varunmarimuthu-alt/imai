@@ -230,6 +230,8 @@ pub struct Viewer {
     render_rx: Option<Receiver<(usize, Result<egui::ColorImage, String>)>>,
     /// Keep the zoom when moving to another photo (L); off, each photo opens at fit.
     pub zoom_lock: bool,
+    /// The photo was changed since the folder opened.
+    moved: bool,
     /// The first pass's suggested rejects shown at the end of the filmstrip (a setting).
     pub soft_last: bool,
     /// Picks the last pass flagged, shown at the end of the filmstrip while it is open.
@@ -411,6 +413,7 @@ impl Viewer {
             rendered: HashMap::new(),
             render_rx: None,
             zoom_lock: true,
+            moved: false,
             soft_last: false,
             flagged_last: std::collections::HashSet::new(),
             facets: passes::Facets::default(),
@@ -479,6 +482,7 @@ impl Viewer {
             self.cur = i;
             self.cur_since = Instant::now();
             self.note = None;
+            self.moved = true;
             if self.zoom.scale.is_some() && !self.zoom_lock {
                 self.zoom.scale = None;
             } else if self.zoom.scale.is_some() {
@@ -801,6 +805,29 @@ impl Viewer {
         self.zoom.scale = Some(scale);
     }
 
+    /// A folder opened again starts at its first undecided photo, as Imai 1 did: only when the
+    /// earlier session decided some photos and nobody has moved yet.
+    fn resume_at_first_undecided(&mut self) {
+        if self.moved {
+            return;
+        }
+        let order = self.order().to_vec();
+        let decided = |v: &Self, i: usize| {
+            v.lib
+                .photos
+                .get(i)
+                .is_some_and(|p| v.cull.marks(p).decision.is_some())
+        };
+        if !order.iter().any(|&i| decided(self, i)) {
+            return;
+        }
+        if let Some(&i) = order.iter().find(|&&i| !decided(self, i)) {
+            self.go(i);
+            self.moved = false;
+            self.note = Some("Resumed at the first undecided photo".to_owned());
+        }
+    }
+
     /// N: to the next shown photo with no decision, wrapping round; says so when there is none.
     pub fn next_undecided(&mut self) {
         let cur = self.cur;
@@ -869,6 +896,7 @@ impl Viewer {
             self.reorder();
             self.reselect(id);
             self.ready = true;
+            self.resume_at_first_undecided();
             tracing::info!(
                 photos = self.lib.photos.len(),
                 skipped = self.lib.skipped.len(),
