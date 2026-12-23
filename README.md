@@ -7,14 +7,26 @@ photographers who shoot long bursts. Open a folder or card, press **P** to keep 
 **X** to reject it; Imai copies each frame into *Picks* or *Rejects*. Your originals are never
 touched.
 
-## Imai 2 is in progress
+## Imai 2 beta
 
-Imai 2 is a rewrite in Rust for Windows and Linux, written so it can come to macOS later: faster start-up and decoding, a smaller
-download, and the same promise that the folder or card you cull is only ever read. It is being
-built in parts on the `next` branch; see the
-[milestones](https://github.com/varunmarimuthu-alt/imai/milestones) for progress.
+Imai 2 is a rewrite in Rust for Windows and Linux (macOS later), now in beta: it culls as Imai
+1.x does, starts and decodes faster, and the folder or card you cull is still only ever read.
+[Release notes for 2.0.0-beta.1](docs/releases/2.0.0-beta.1.md) ·
+[What maps to what from 1.x](docs/PARITY.md).
 
-**Imai 1.x is still the version to use.**
+- **Moments:** bursts split where you paused or the focus point jumped; the sharpest frame of
+  each moment is suggested in amber, never decided for you. J jumps to it, K keeps it and
+  rejects the rest.
+- **Compare, Survey and Burst views** (C, V, B), with zoom kept in step.
+- **Focus peaking (E) and the clipping view (H)**, drawn on the GPU; a RAW-first histogram.
+- **First and last pass:** soft frames suggested as rejects (copied only when you confirm), and
+  a review of picks that are soft, blown or beaten by a sharper pick.
+- **Sidecars for your editor** (Lightroom, Capture One, darktable, digiKam and others), a
+  session scorecard, card import with a backup, and a layout you resize by dragging edges.
+
+Species identification is not in Imai 2 yet; it comes in the next part.
+
+**Imai 1.x is still the stable version.**
 [⬇ Download the latest 1.x release](https://github.com/varunmarimuthu-alt/imai/releases/latest).
 Its source lives in [`legacy/`](legacy/) and its features are described in
 [legacy/README.md](legacy/README.md).
