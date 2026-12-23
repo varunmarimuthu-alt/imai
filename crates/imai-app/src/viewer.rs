@@ -523,8 +523,11 @@ impl Viewer {
                 .collect();
             // Suggested rejects (soft, undecided) and picks flagged by the last pass go to
             // the end, in that order, for review.
+            // Only once every photo is measured: before that, frames would hop to the end of
+            // the strip while you cull.
+            let soft_ready = self.soft_last && self.analysis.complete();
             let soft = |i: usize| {
-                self.soft_last
+                soft_ready
                     && self.analysis.place(i).is_some_and(|p| p.marks.soft)
                     && self
                         .lib

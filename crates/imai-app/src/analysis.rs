@@ -15,14 +15,22 @@ use crate::library::Photo;
 use crate::sharpness::{Job, Measured, Scorer};
 
 /// What a cache file says it holds; a cache from another measure or preview size is ignored.
-const CACHE_VERSION: &str = "imai-analysis-1:tenengrad:1600";
+const CACHE_VERSION: &str = "imai-analysis-2:tenengrad:1600";
 
-/// The saved measurements of a folder: photo id ("rel|bytes") to what was measured (`None`:
-/// could not be).
+/// The saved measurements of a folder: each photo's cache key ("rel|bytes|capture time", see
+/// [`cache_key`]) to what was measured. Failures are not saved: a read that failed (a slow
+/// card, a pulled reader) is tried again next time.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 struct Cache {
     version: String,
-    measured: HashMap<String, Option<Measured>>,
+    measured: HashMap<String, Measured>,
+}
+
+/// A photo's key in the saved measurements: its relative path, size and capture time, so a
+/// different file with the same name and size (a reformatted card) is measured afresh.
+fn cache_key(p: &Photo) -> String {
+    let t = captured_seconds(p).map_or_else(String::new, |t| format!("{t:.3}"));
+    format!("{}|{t}", crate::session::photo_id(p))
 }
 
 /// One photo's place in the folder's analysis.
@@ -49,8 +57,8 @@ pub struct Analysis {
     scorer: Scorer,
     /// What was measured, by photo id.
     measured: HashMap<usize, Option<Measured>>,
-    /// From the cache file, by session id, until the photos are known.
-    cached: HashMap<String, Option<Measured>>,
+    /// From the cache file, by cache key, until the photos are known.
+    cached: HashMap<String, Measured>,
     /// Places by index in the library's photos.
     places: Vec<Place>,
     /// Each moment's frames (indexes), in capture order.
@@ -103,13 +111,20 @@ impl Analysis {
         crate::session::record_name(root).replace("session-", "analysis-")
     }
 
-    /// The cache to save: every measurement, by session id.
-    pub fn cache_bytes(&mut self, photos: &[Photo]) -> Vec<u8> {
+    /// The cache to save: every successful measurement of the folder's photos, by cache key.
+    /// Once the folder is fully read, entries for files no longer there are dropped.
+    pub fn cache_bytes(&mut self, photos: &[Photo], ready: bool) -> Vec<u8> {
         self.dirty = false;
-        let mut measured = std::mem::take(&mut self.cached);
+        let mut measured = if ready {
+            HashMap::new()
+        } else {
+            self.cached.clone()
+        };
         for p in photos {
-            if let Some(m) = self.measured.get(&p.id) {
-                measured.insert(crate::session::photo_id(p), *m);
+            if let Some(Some(m)) = self.measured.get(&p.id) {
+                measured.insert(cache_key(p), *m);
+            } else if let Some(m) = self.cached.get(&cache_key(p)) {
+                measured.insert(cache_key(p), *m);
             }
         }
         let c = Cache {
@@ -136,9 +151,9 @@ impl Analysis {
             self.cache_applied = Some(photos_key);
             for p in photos {
                 if !self.measured.contains_key(&p.id)
-                    && let Some(m) = self.cached.get(&crate::session::photo_id(p))
+                    && let Some(m) = self.cached.get(&cache_key(p))
                 {
-                    self.measured.insert(p.id, *m);
+                    self.measured.insert(p.id, Some(*m));
                 }
             }
         }
@@ -295,6 +310,11 @@ impl Analysis {
     /// Measurements arrived that are not yet worked into the places (ask for a repaint).
     pub fn pending(&self) -> bool {
         self.key.is_some_and(|k| k.3 != self.measured.len())
+    }
+
+    /// Every photo has been measured (or failed) and worked into the places.
+    pub fn complete(&self) -> bool {
+        !self.places.is_empty() && !self.pending() && self.measured.len() >= self.places.len()
     }
 
     /// A photo's place (by index), once worked out.

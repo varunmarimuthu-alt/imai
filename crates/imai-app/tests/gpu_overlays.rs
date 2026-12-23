@@ -77,6 +77,7 @@ impl eframe::App for App {
                     colour: [0, 255, 0],
                     threshold: Sensitivity::Medium.threshold(),
                     uv: egui::Rect::ZERO,
+                    pass: 0,
                 },
             );
         }

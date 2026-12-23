@@ -78,7 +78,7 @@ jobs:
       - name: Software Vulkan (Mesa lavapipe)
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
       - name: GPU overlays match their CPU rules
-        run: cargo test --locked -p imai-app --test gpu_overlays -- --ignored
+        run: cargo test --locked -p imai-app --test gpu_overlays --test audit_gpu -- --ignored
       - name: Render the window headless
         run: cargo test --locked -p imai-app --test screenshots -- --ignored --nocapture
         env:

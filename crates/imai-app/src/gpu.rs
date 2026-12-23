@@ -5,7 +5,7 @@
 //! pixels and lights edges (peaking) or blown and blocked pixels (clipping) over the photo on
 //! screen, with the same rules as `imai_vision::overlay`. The pixels go up once per photo and
 //! level; switching an overlay on or off costs nothing more. Where the window has no wgpu
-//! renderer, the viewer draws the same overlays from the CPU reference instead.
+//! renderer, the overlays are not drawn and the status bar says so.
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
@@ -74,8 +74,9 @@ fn px(p: vec2<i32>) -> vec3<f32> {
     return textureLoad(img, q, 0).rgb * 255.0;
 }
 
+// As imai_vision::sharpness::grey: 54, 183 and 19 of 256, rounded down after adding 128.
 fn luma(p: vec2<i32>) -> f32 {
-    return dot(px(p), vec3(0.2126, 0.7152, 0.0722));
+    return floor((dot(px(p), vec3(54.0, 183.0, 19.0)) + 128.0) / 256.0);
 }
 
 // The 3 x 3 box sum, as in imai_vision (9 x the mean).
@@ -132,7 +133,6 @@ struct Resources {
     /// By image (its pixels' address and size): texture view, uniform buffer, bind group,
     /// and the frame it was last used.
     images: HashMap<ImageKey, Uploaded>,
-    frame: u64,
 }
 
 /// The most photo textures kept: the compare view's four, with both overlays.
@@ -211,7 +211,6 @@ pub fn install(cc: &eframe::CreationContext<'_>) {
         pipeline,
         layout,
         images: HashMap::new(),
-        frame: 0,
     });
     cc.egui_ctx
         .data_mut(|d| d.insert_temp(egui::Id::unique("imai-gpu-overlays"), Available));
@@ -233,8 +232,10 @@ pub struct Overlay {
     pub colour: [u8; 3],
     /// Peaking's threshold (squared gradient, grey levels).
     pub threshold: f32,
-    /// The part of the image drawn, in uv.
+    /// The part of the image drawn, in uv (set by [`paint`]).
     pub uv: Rect,
+    /// egui's pass when it was painted (set by [`paint`]).
+    pub pass: u64,
 }
 
 impl Overlay {
@@ -306,8 +307,8 @@ impl egui_wgpu::CallbackTrait for Overlay {
         let Some(r) = resources.get_mut::<Resources>() else {
             return Vec::new();
         };
-        r.frame += 1;
-        let frame = r.frame;
+        // Stamped with egui's pass, so entries drawn in this frame are never the ones evicted.
+        let frame = self.pass;
         let key = self.key();
         // Larger than the GPU can hold (a full preview on a small GPU): no overlay.
         let max = device.limits().max_texture_dimension_2d;
@@ -321,9 +322,16 @@ impl egui_wgpu::CallbackTrait for Overlay {
             r.images.remove(&key);
         }
         if !r.images.contains_key(&key) {
-            // Room first: drop the least recently used.
+            // Room first: drop the least recently used, never one drawn in this frame (a Survey
+            // of a long moment may need more than KEEP for a while).
             while r.images.len() >= KEEP {
-                let Some(old) = r.images.iter().min_by_key(|(_, v)| v.3).map(|(k, _)| *k) else {
+                let Some(old) = r
+                    .images
+                    .iter()
+                    .filter(|(_, v)| v.3 < frame)
+                    .min_by_key(|(_, v)| v.3)
+                    .map(|(k, _)| *k)
+                else {
                     break;
                 };
                 r.images.remove(&old);
@@ -421,5 +429,6 @@ pub fn paint(painter: &egui::Painter, img: Rect, mut overlay: Overlay) {
         )
     };
     overlay.uv = Rect::from_min_max(to_uv(visible.min), to_uv(visible.max));
+    overlay.pass = painter.ctx().cumulative_pass_nr();
     painter.add(egui_wgpu::Callback::new_paint_callback(visible, overlay));
 }

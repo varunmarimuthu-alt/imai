@@ -16,7 +16,7 @@ keys follow Imai 1; `docs/PARITY.md` maps every 1.x culling feature.
 | Requirement | How | Tests |
 | --- | --- | --- |
 | Sharpness: Laplacian or Tenengrad, picked by test; on the screen preview; focus point first, then the whole frame; normalised per camera; background; cached in the session | `imai_vision::sharpness`: both measures on a 3 × 3-blurred grey image; Tenengrad chosen (`MEASURE`). Focus region from the camera's focus area; the whole frame as the 90th percentile of an 8 × 8 tile grid. `normalise` scores each camera against its own 90th percentile (square root, so scores follow contrast). Measured on `imai-sharpness` from the 1600-px preview; kept per folder in Imai's data folder (`analysis/`). | `tests/sharpness.rs`: steps of blur keep their order; **the choice**: with noise, Tenengrad kept all five scenes in order, the Laplacian three (the Laplacian separates sharp from slightly soft more, but swaps neighbours); shuffled frames rank back; the focus point is measured where focused; per-camera normalisation. App: `measurements_are_kept_and_not_measured_again`. |
-| Benchmark: under 20 ms per preview | One pass over a 1600 × 1067 grey preview computes the focus region and the tile grid. About 10 ms here in release. | criterion `benches/sharpness.rs` with a CI check (< 20 ms); a release-only test with the same target |
+| Benchmark: under 20 ms per preview | Everything done to a decoded 1600 × 1067 preview (grey, Tenengrad in whole numbers for the focus region and the tile grid in one pass, clipped shares): about 11 ms here in release. The JPEG decode before it is benchmarked in imai-raw. | criterion `benches/sharpness.rs` with a CI check (< 20 ms); a release-only test with the same target |
 | Focus peaking (colour selectable) and clipping, by keys, on the GPU | `imai_app::gpu`: wgpu paint callback, WGSL shader reading the photo's pixels (plain RGBA, uploaded once per photo and level, at most six kept); rules from `imai_vision::overlay`. E and H; colour and sensitivity in Settings. Drawn in the loupe and in every moment view. | `tests/gpu_overlays.rs` (lavapipe in CI): every pixel of a test card matches the CPU rule, peaking and clipping; `overlay` unit rules; screenshots `peaking` and `clipping` |
 | Bursts: gap setting, default 0.7 s, same camera; a pre-capture burst and the frames after it form one burst | `group_bursts` per body (interleaved bodies stay apart); pre-capture → normal allowed up to 2 s | `moments.rs` golden cases, `pre_capture_frames_and_the_frames_after_the_press_are_one_burst` |
 | Moments: split where the gap grows or the focus point jumps; explainable; shown as Moments | `split_moments`: a pause ≥ 0.25 s and ≥ 3 × the median of up to four gaps either side; a focus jump > 25 % of the frame. Each split carries its reason (`Split::describe`), shown in Info. | `golden_moment_splits`, `each_split_says_why` |
@@ -116,3 +116,48 @@ preview) are now a scorecard breakdown.
 - The RAW render on real files (the synthetic NEFs have no decodable raw data), and on Windows.
 - Ctrl+E on each system (it starts an external program).
 - Peaking on very large full previews on low-end GPUs.
+
+## Follow-up: the owner's independent audit (2026-12-23)
+
+Two fresh reviewers audited the PR, one for imai-vision, the GPU overlays and data safety, one
+for the app, the keys and parity with 1.x. Every confirmed finding is fixed and its test is in
+the repository: `crates/imai-app/tests/audit_part5.rs`, `audit_gpu.rs` (GPU, in the CI
+screenshot job), `audit_cache.rs`, `crates/imai-vision/tests/audit_edges.rs`, plus new cases
+in `viewer.rs` and `gpu_overlays.rs`.
+
+Confirmed and fixed:
+- **Peaking vanished with clipping on**: both overlays shared one uniform buffer (found by both
+  the reviewer and me). Each overlay has its own entry now.
+- **Another photo's peaking over a new one**: textures were keyed by the pixels' address, and
+  the allocator reuses a freed preview's address for the next photo of the same size (20 of 20
+  times in the audit). Entries now hold their image, so the address cannot be reused.
+- **Overlays missing on Survey tiles past the sixth**: eviction counted callbacks, not frames.
+  Entries are stamped with egui's pass and never evicted in the frame that draws them.
+- **A photo that failed to measure once was never measured again**, even after reopening:
+  failures are no longer saved. The cache key adds the capture time (a reformatted card's
+  same-named, same-size file is measured afresh), and entries for files no longer in the
+  folder are dropped.
+- **The time filter's end crept forward** each frame; **K under the Unmarked filter** stayed on
+  a hidden photo; **N from a hidden photo** skipped the first shown one; **Compare pinned a
+  hidden frame**.
+
+Fixed from plausible findings: index-held state cleared on re-sort (and places worked out
+before resuming); R waits its turn behind a render under way; flagged picks leave the end once
+no longer picked; Esc closes the Last pass and Filters; the last pass lists flagged picks only
+(undecided photos as a count); filter ranges worked out once; Ctrl+E waits for the file manager;
+suggested rejects move to the end only once every photo is measured, so frames do not hop while
+you cull. Parity: Delete rejects, Backspace goes back, Space goes forward, peeking with Space is
+a setting (off, as in 1.x); PARITY.md now says where Imai 2 differs (wheel, L).
+
+The benchmark now times everything done to a decoded preview, not only the sharpness pass. That
+first measured 22 ms, over the target; integer luma (54/183/19 of 256, used by the shader too,
+so CPU and GPU peaking still agree pixel for pixel) and an integer Tenengrad pass without a
+per-pixel closure bring it to about 11 ms.
+
+Open question for the owner: pre-capture frames and the frames after the full press are one
+burst, but the camera's pause while writing its buffer (assumed 1.2 s in the test, not measured
+on a Z 8 or Z 9) counts as a pause, so they are usually two moments of that burst. Should that
+gap be ignored for moments, so one moment mixes JPEG and RAW frames?
+
+Left as is: the analysis cache is serialised on the UI thread every 5 s while measuring (about
+a millisecond for a few thousand photos).

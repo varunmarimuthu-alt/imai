@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Sharpness on a screen preview (1600 × 1067): the focus point and the whole frame in one
-//! pass. Target: under 20 ms (checked in CI).
+//! What is done to each decoded screen preview (1600 × 1067): grey, sharpness at the focus
+//! point and across the frame, and the clipped shares. Target: under 20 ms (checked in CI).
 
 #![allow(missing_docs, clippy::many_single_char_names)] // c, w, h, b, s: the usual names
 
@@ -33,8 +33,18 @@ fn bench(c: &mut Criterion) {
         })
         .collect();
     let mut g = c.benchmark_group("sharpness");
+    // Everything done to a decoded preview: grey, sharpness (focus point and whole frame)
+    // and the clipped shares. The JPEG decode before it is benchmarked in imai-raw.
+    let rgb: Vec<u8> = grey
+        .iter()
+        .flat_map(|&v| [v, v.saturating_add(3), v])
+        .collect();
     g.bench_function("preview_1600", |b| {
-        b.iter(|| imai_vision::sharpness(black_box(&grey), w, h, Some((0.5, 0.4, 0.1, 0.1))));
+        b.iter(|| {
+            let grey = imai_vision::grey_from_rgb(black_box(&rgb));
+            let s = imai_vision::sharpness(&grey, w, h, Some((0.5, 0.4, 0.1, 0.1)));
+            (s, imai_vision::overlay::clipped_shares(black_box(&rgb)))
+        });
     });
     g.finish();
 }

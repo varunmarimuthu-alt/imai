@@ -50,6 +50,7 @@ impl Viewer {
                         colour: self.peaking_colour,
                         threshold: self.peaking_threshold,
                         uv: Rect::ZERO,
+                        pass: 0,
                     },
                 );
                 self.overlays_drawn += 1;

@@ -102,7 +102,8 @@ and `remove_own` (Imai's recorded files only, refused if changed since), `append
   blown and blocked pixels. `imai_app::analysis` asks for the current moment first, then the
   nearest photos; it turns the results into bursts, moments, scores normalised per camera,
   ranks and the first pass's marks, and keeps the measurements in Imai's data folder
-  (`analysis/`), saved every few seconds and when the folder closes.
+  (`analysis/`, keyed by path within the folder, size and capture time; failures are tried
+  again next time), saved every few seconds and when the folder closes.
 - **RAW render** (`imai-raw-render`): R renders the current frame from its raw data (rawler's
   develop), one at a time.
 - **File manager** (`imai-show-output`): Ctrl+E starts the system's file manager on the output

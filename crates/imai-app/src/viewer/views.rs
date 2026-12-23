@@ -95,7 +95,7 @@ impl Viewer {
             return None;
         }
         self.analysis_saved = Instant::now();
-        let bytes = self.analysis.cache_bytes(&self.lib.photos);
+        let bytes = self.analysis.cache_bytes(&self.lib.photos, self.ready);
         Some((crate::analysis::Analysis::cache_name(&self.lib.root), bytes))
     }
 

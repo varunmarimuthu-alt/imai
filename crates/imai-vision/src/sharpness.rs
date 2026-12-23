@@ -64,13 +64,18 @@ pub fn grey_from_rgb(rgb: &[u8]) -> Vec<u8> {
     rgb.as_chunks::<3>()
         .0
         .iter()
-        .map(|p| {
-            let y = 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0..=255
-            let y = y.round().clamp(0.0, 255.0) as u8;
-            y
-        })
+        .map(|p| grey(p[0], p[1], p[2]))
         .collect()
+}
+
+/// Rec. 709 luma in whole numbers: 54, 183 and 19 of 256, rounded. The GPU overlays use the
+/// same sum, so peaking on screen and on the CPU agree pixel for pixel.
+#[inline]
+pub fn grey(r: u8, g: u8, b: u8) -> u8 {
+    let y = (54 * u32::from(r) + 183 * u32::from(g) + 19 * u32::from(b) + 128) >> 8;
+    #[allow(clippy::cast_possible_truncation)] // at most 255
+    let y = y as u8;
+    y
 }
 
 /// The two measures Imai can use. Both work on a lightly blurred grey image (a 3 × 3 box,
@@ -230,38 +235,85 @@ pub fn sharpness(
     h: usize,
     focus: Option<(f64, f64, f64, f64)>,
 ) -> Sharpness {
-    let all = Region {
-        x0: 0,
-        y0: 0,
-        x1: w,
-        y1: h,
-    };
     let fr = focus.map(|f| focus_region(w, h, Some(f)));
-    let mut tiles = [Acc::default(); TILES * TILES];
-    let mut at = Acc::default();
-    let (tw, th) = (w.div_ceil(TILES).max(1), h.div_ceil(TILES).max(1));
-    each_pixel(grey, w, h, all, MEASURE, |x, y, v| {
-        tiles[(y / th).min(TILES - 1) * TILES + (x / tw).min(TILES - 1)].add(v);
-        if let Some(r) = fr
-            && x >= r.x0
-            && x < r.x1
-            && y >= r.y0
-            && y < r.y1
-        {
-            at.add(v);
-        }
-    });
-    let mut vals: Vec<f64> = tiles
-        .iter()
-        .filter(|t| t.n > 0.0)
-        .map(|t| t.value(MEASURE))
-        .collect();
+    let (tiles, at) = tenengrad_sums(grey, w, h, fr);
+    let mean = |(sum, n): (u64, u64)| {
+        #[allow(clippy::cast_precision_loss)] // sums of squared gradients over a preview
+        let v = if n == 0 {
+            0.0
+        } else {
+            sum as f64 / n as f64 / 1296.0
+        };
+        v
+    };
+    let mut vals: Vec<f64> = tiles.iter().filter(|t| t.1 > 0).map(|&t| mean(t)).collect();
     vals.sort_by(f64::total_cmp);
     let frame = percentile(&vals, 0.9).unwrap_or(0.0);
     Sharpness {
-        focus: fr.map(|_| at.value(MEASURE)),
+        focus: fr.map(|_| mean(at)),
         frame,
     }
+}
+
+/// Tenengrad in whole numbers, in one pass: for each tile of the grid and for the focus
+/// region, the sum of squared Sobel gradients of the 3 × 3-box-summed image and the pixel
+/// count. The same values as [`measure`] with [`Measure::Tenengrad`] (which divides by 36²),
+/// several times faster: no closure or division per pixel.
+#[allow(clippy::many_single_char_names)] // w, h, x, y: the usual names for image loops
+fn tenengrad_sums(
+    grey: &[u8],
+    w: usize,
+    h: usize,
+    fr: Option<Region>,
+) -> ([(u64, u64); TILES * TILES], (u64, u64)) {
+    let mut tiles = [(0u64, 0u64); TILES * TILES];
+    let mut at = (0u64, 0u64);
+    if w < 5 || h < 5 || grey.len() < w * h {
+        return (tiles, at);
+    }
+    let (tw, th) = (w.div_ceil(TILES).max(1), h.div_ceil(TILES).max(1));
+    let col_tile: Vec<usize> = (0..w).map(|x| (x / tw).min(TILES - 1)).collect();
+    // 3 × 3 box sums (at most 9 × 255) for rows and columns 1..n-1.
+    let mut b = vec![0u16; w * h];
+    let mut col = vec![0u16; w];
+    for y in 1..h - 1 {
+        let (up, mid, down) = (
+            &grey[(y - 1) * w..y * w],
+            &grey[y * w..(y + 1) * w],
+            &grey[(y + 1) * w..(y + 2) * w],
+        );
+        for x in 0..w {
+            col[x] = u16::from(up[x]) + u16::from(mid[x]) + u16::from(down[x]);
+        }
+        let row = &mut b[y * w..(y + 1) * w];
+        for x in 1..w - 1 {
+            row[x] = col[x - 1] + col[x] + col[x + 1];
+        }
+    }
+    let (fx0, fx1, fy0, fy1) = fr.map_or((0, 0, 0, 0), |r| (r.x0, r.x1, r.y0, r.y1));
+    for y in 2..h - 2 {
+        let tr = (y / th).min(TILES - 1) * TILES;
+        let up = &b[(y - 1) * w..y * w];
+        let mid = &b[y * w..(y + 1) * w];
+        let down = &b[(y + 1) * w..(y + 2) * w];
+        let in_focus_row = y >= fy0 && y < fy1;
+        for x in 2..w - 2 {
+            let p = |v: u16| i32::from(v);
+            let gx = (p(up[x + 1]) + 2 * p(mid[x + 1]) + p(down[x + 1]))
+                - (p(up[x - 1]) + 2 * p(mid[x - 1]) + p(down[x - 1]));
+            let gy = (p(down[x - 1]) + 2 * p(down[x]) + p(down[x + 1]))
+                - (p(up[x - 1]) + 2 * p(up[x]) + p(up[x + 1]));
+            let g2 = u64::from(gx.unsigned_abs()).pow(2) + u64::from(gy.unsigned_abs()).pow(2);
+            let t = &mut tiles[tr + col_tile[x]];
+            t.0 += g2;
+            t.1 += 1;
+            if in_focus_row && x >= fx0 && x < fx1 {
+                at.0 += g2;
+                at.1 += 1;
+            }
+        }
+    }
+    (tiles, at)
 }
 
 /// The `p` quantile (0–1) of sorted values, nearest rank.
