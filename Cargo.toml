@@ -45,6 +45,7 @@ quick-xml = "0.42.0"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # No "default_fonts": egui's Ubuntu-Light is under the Ubuntu Font Licence, which is not
 # GPL-compatible. Inter is bundled instead (theme.rs).
+bytemuck = { version = "1.24", features = ["derive"] }
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "wgpu", "wayland", "x11"] }
 egui = "0.38.1"
 egui_extras = { version = "0.38.1", default-features = false, features = ["svg"] }

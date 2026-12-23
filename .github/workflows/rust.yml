@@ -77,6 +77,8 @@ jobs:
         with: { key: screenshots }
       - name: Software Vulkan (Mesa lavapipe)
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+      - name: GPU overlays match their CPU rules
+        run: cargo test --locked -p imai-app --test gpu_overlays --test audit_gpu -- --ignored
       - name: Render the window headless
         run: cargo test --locked -p imai-app --test screenshots -- --ignored --nocapture
         env:
@@ -114,7 +116,7 @@ jobs:
           path: crates/imai-raw/fuzz/artifacts/
 
   bench:
-    name: Benchmarks (Z8 preview < 15 ms)
+    name: Benchmarks (Z8 preview < 15 ms, sharpness < 20 ms)
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -136,6 +138,14 @@ jobs:
             printf '| 320-px thumbnail | %.2f ms |\n' "$thumb"
           } | tee -a "$GITHUB_STEP_SUMMARY"
           python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) < 15 else 1)" "$extract" || { echo "::error::preview extraction ${extract} ms exceeds 15 ms"; exit 1; }
+      - name: Sharpness per preview
+        run: cargo bench --locked -p imai-vision --bench sharpness -- --warm-up-time 1 --measurement-time 5
+      - name: Report and check the sharpness target
+        run: |
+          set -eu
+          ms=$(python3 -c "import json;print(json.load(open('target/criterion/sharpness/preview_1600/new/estimates.json'))['mean']['point_estimate']/1e6)")
+          printf '| Sharpness of a 1600×1067 preview (focus point + whole frame) | %.1f ms |\n' "$ms" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) < 20 else 1)" "$ms" || { echo "::error::sharpness ${ms} ms exceeds 20 ms"; exit 1; }
 
   deny:
     name: cargo-deny

@@ -23,6 +23,11 @@ use crate::session::{self, Cull, Decision, Filter, Pointer};
 use crate::theme::{self, UNIT, tokens};
 use imai_cull::book::Edit;
 
+mod develop;
+mod overlays;
+pub mod passes;
+pub mod views;
+
 /// A folder being opened: listing and card detection on a worker.
 pub struct Opening {
     rx: Receiver<Result<Opened, String>>,
@@ -38,6 +43,8 @@ pub struct Opened {
     pub removable: bool,
     /// The folder's record (marks and output folder from an earlier run), read on the worker.
     pub pointer: Pointer,
+    /// The folder's saved measurements (sharpness and clipping), if any.
+    pub analysis: Option<Vec<u8>>,
 }
 
 impl Opening {
@@ -48,6 +55,7 @@ impl Opening {
         recursive: bool,
         standalone: StandaloneJpegs,
         saved: Receiver<Option<Vec<u8>>>,
+        analysis: Receiver<Option<Vec<u8>>>,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let r = root.clone();
@@ -62,6 +70,7 @@ impl Opening {
                             lib: library::build(&r, entries, standalone),
                             removable,
                             pointer: Pointer::parse(&r, saved.as_deref()),
+                            analysis: analysis.recv().ok().flatten(),
                         }
                     })
                     .map_err(|e| {
@@ -193,7 +202,7 @@ pub struct Viewer {
     /// Indices into `lib.photos` that the filter shows, ascending.
     order: Vec<usize>,
     /// What `order` was computed from: (marks generation, filter, photo count).
-    order_key: Option<(u64, Filter, usize)>,
+    order_key: Option<(u64, Filter, usize, u64, bool, usize)>,
     /// Where the photo was drawn in the last frame.
     loupe_area: Option<Rect>,
     /// Toolbar counts and what they were computed from.
@@ -204,10 +213,41 @@ pub struct Viewer {
     pub peeking: bool,
     /// A one-line note for the status bar, cleared when the photo changes.
     pub note: Option<String>,
-    /// Compare view (V): the current photo's burst side by side.
-    pub compare: bool,
-    /// Where each compare tile was drawn in the last frame, with its photo (tests).
-    compare_tiles: Vec<(usize, Rect)>,
+    /// Focus peaking on the photo (E).
+    pub peaking: bool,
+    /// The clipping view on the photo (H).
+    pub clipping: bool,
+    /// Peaking's colour (RGB) and threshold, from the settings.
+    pub peaking_colour: [u8; 3],
+    /// Peaking's threshold: the squared gradient an edge must pass.
+    pub peaking_threshold: f32,
+    /// Overlays painted so far (tests).
+    pub overlays_drawn: usize,
+    /// The photo shown rendered from its raw data (R), if any.
+    pub raw_render: Option<usize>,
+    /// RAW renders by photo id.
+    rendered: HashMap<usize, develop::Rendered>,
+    render_rx: Option<Receiver<(usize, Result<egui::ColorImage, String>)>>,
+    /// A photo waiting to be rendered after the one under way.
+    render_next: Option<usize>,
+    /// Keep the zoom when moving to another photo (L); off, each photo opens at fit.
+    pub zoom_lock: bool,
+    /// The photo was changed since the folder opened.
+    moved: bool,
+    /// The first pass's suggested rejects shown at the end of the filmstrip (a setting).
+    pub soft_last: bool,
+    /// Picks the last pass flagged, shown at the end of the filmstrip while it is open.
+    pub flagged_last: std::collections::HashSet<usize>,
+    /// Filters by ISO, lens and capture time, on top of the decision filter.
+    pub facets: passes::Facets,
+    /// Counts re-sorts of the photos, so state held by index elsewhere can be dropped.
+    pub sort_generation: u64,
+    /// The folder's ISO and time ranges and lenses, for the filters (worked out once).
+    facet_ranges: Option<(passes::Ranges, Vec<String>)>,
+    /// Single photo, or one of the moment views (compare, survey, burst).
+    pub view: views::View,
+    /// Where each tile of a moment view was drawn in the last frame, with its photo (tests).
+    view_tiles: Vec<(usize, Rect)>,
     /// Show the focus box on the loupe.
     pub show_focus: bool,
     /// Metadata read for every photo, and the library sorted by time.
@@ -220,17 +260,12 @@ pub struct Viewer {
     pub read_ahead: usize,
     /// Card files read once and shared by metadata, previews and the histogram.
     pub card_bytes: Arc<CardBytes>,
-    /// Sharpness scores by photo id (`None`: could not be measured).
-    pub sharp: HashMap<usize, Option<u8>>,
-    /// Each shown photo's burst number (by index in `lib.photos`), once metadata is read.
-    bursts: Vec<Option<usize>>,
-    /// Each burst's sharpest frame (index in `lib.photos`) and whether every frame is scored.
-    burst_best: HashMap<usize, (usize, bool)>,
-    /// What `bursts` was computed from: (photo count, all metadata read).
-    bursts_key: Option<(usize, bool)>,
-    /// What the scorer was last asked for: (current photo, photo count, metadata read, scored).
-    score_plan: Option<(usize, usize, bool, usize)>,
-    scorer: crate::sharpness::Scorer,
+    /// Sharpness, bursts, moments, ranks and suggestions.
+    pub analysis: crate::analysis::Analysis,
+    /// The longest gap between frames of a burst, in seconds (a setting).
+    pub burst_gap: f64,
+    /// When the analysis was last saved to Imai's data folder.
+    analysis_saved: Instant,
     paths: Arc<RwLock<Vec<PathBuf>>>,
     pipeline: Pipeline,
     textures: Textures,
@@ -267,6 +302,7 @@ impl Viewer {
             lib,
             removable,
             pointer,
+            analysis: saved_analysis,
         } = opened;
         let cull = Cull::new(pointer, cull.0, cull.1);
         let mode = if removable {
@@ -373,15 +409,28 @@ impl Viewer {
             card_gone: false,
             read_ahead,
             card_bytes,
-            sharp: HashMap::new(),
-            bursts: Vec::new(),
             note: None,
-            compare: false,
-            compare_tiles: Vec::new(),
-            burst_best: HashMap::new(),
-            bursts_key: None,
-            score_plan: None,
-            scorer,
+            peaking: false,
+            clipping: false,
+            peaking_colour: crate::settings::PeakingColour::default().rgb(),
+            peaking_threshold: imai_vision::overlay::Sensitivity::default().threshold(),
+            overlays_drawn: 0,
+            raw_render: None,
+            rendered: HashMap::new(),
+            render_rx: None,
+            render_next: None,
+            zoom_lock: true,
+            moved: false,
+            soft_last: false,
+            flagged_last: std::collections::HashSet::new(),
+            facets: passes::Facets::default(),
+            sort_generation: 0,
+            facet_ranges: None,
+            view: views::View::Single,
+            view_tiles: Vec::new(),
+            analysis: crate::analysis::Analysis::new(scorer, saved_analysis.as_deref()),
+            burst_gap: imai_vision::BURST_GAP_DEFAULT,
+            analysis_saved: Instant::now(),
             paths,
             pipeline,
             textures: Textures::default(),
@@ -442,7 +491,10 @@ impl Viewer {
             self.cur = i;
             self.cur_since = Instant::now();
             self.note = None;
-            if self.zoom.scale.is_some() {
+            self.moved = true;
+            if self.zoom.scale.is_some() && !self.zoom_lock {
+                self.zoom.scale = None;
+            } else if self.zoom.scale.is_some() {
                 // Keep the zoom level, re-centred on the new photo's focus point.
                 self.zoom.center = self.focus_center().unwrap_or(Vec2::ZERO);
             }
@@ -452,12 +504,59 @@ impl Viewer {
     /// The photos the filter shows (indices into `lib.photos`, ascending). Recomputed only
     /// when marks, the filter or the photos change.
     pub fn order(&mut self) -> &[usize] {
-        let k = (self.cull.generation, self.filter, self.lib.photos.len());
+        let k = (
+            self.cull.generation,
+            self.filter,
+            self.lib.photos.len(),
+            self.analysis.generation,
+            self.soft_last,
+            self.flagged_last.len(),
+        );
         if self.order_key != Some(k) || !self.ready_order() {
             let f = self.filter;
-            self.order = (0..self.lib.photos.len())
-                .filter(|&i| f.matches(self.cull.marks(&self.lib.photos[i])))
+            let facets = self.facets.clone();
+            let shown: Vec<usize> = (0..self.lib.photos.len())
+                .filter(|&i| {
+                    let p = &self.lib.photos[i];
+                    f.matches(self.cull.marks(p)) && facets.matches(p)
+                })
                 .collect();
+            // Suggested rejects (soft, undecided) and picks flagged by the last pass go to
+            // the end, in that order, for review.
+            // Only once every photo is measured: before that, frames would hop to the end of
+            // the strip while you cull.
+            let soft_ready = self.soft_last && self.analysis.complete();
+            let soft = |i: usize| {
+                soft_ready
+                    && self.analysis.place(i).is_some_and(|p| p.marks.soft)
+                    && self
+                        .lib
+                        .photos
+                        .get(i)
+                        .is_some_and(|p| self.cull.marks(p).decision.is_none())
+            };
+            // Flagged picks stay at the end only while they are still picked.
+            let flagged = |i: usize| {
+                self.flagged_last.contains(&i)
+                    && self
+                        .lib
+                        .photos
+                        .get(i)
+                        .is_some_and(|p| self.cull.marks(p).decision == Some(Decision::Pick))
+            };
+            let (mut main, mut end_soft, mut end_flagged) = (Vec::new(), Vec::new(), Vec::new());
+            for i in shown {
+                if flagged(i) {
+                    end_flagged.push(i);
+                } else if soft(i) {
+                    end_soft.push(i);
+                } else {
+                    main.push(i);
+                }
+            }
+            main.extend(end_soft);
+            main.extend(end_flagged);
+            self.order = main;
             self.order_key = Some(k);
         }
         &self.order
@@ -465,7 +564,17 @@ impl Viewer {
 
     // The library is re-sorted when metadata completes; `order` must follow it.
     fn ready_order(&self) -> bool {
-        self.order.last().is_none_or(|&i| i < self.lib.photos.len())
+        self.order.iter().all(|&i| i < self.lib.photos.len())
+    }
+
+    /// The first shown photo after all of `frames` (by place in the filmstrip), if any.
+    pub fn after(&mut self, frames: &[usize]) -> Option<usize> {
+        let order = self.order().to_vec();
+        let last = frames
+            .iter()
+            .filter_map(|f| order.iter().position(|o| o == f))
+            .max()?;
+        order.get(last + 1).copied()
     }
 
     /// Where the photo was drawn in the last frame (tests).
@@ -503,7 +612,9 @@ impl Viewer {
         let cur = self.cur;
         let order = self.order().to_vec();
         if !order.contains(&cur)
-            && let Some(&i) = order.iter().find(|&&i| i > cur).or(order.last())
+            && let Some(&i) = order
+                .get(pipeline::position_in(&order, cur))
+                .or(order.last())
         {
             self.go(i);
         }
@@ -512,7 +623,14 @@ impl Viewer {
     /// Next photo the filter shows.
     pub fn next(&mut self) {
         let cur = self.cur;
-        if let Some(&i) = self.order().iter().find(|&&i| i > cur) {
+        let order = self.order();
+        let at = pipeline::position_in(order, cur);
+        let next = if order.get(at) == Some(&cur) {
+            at + 1
+        } else {
+            at
+        };
+        if let Some(&i) = order.get(next) {
             self.go(i);
         }
     }
@@ -520,7 +638,9 @@ impl Viewer {
     /// Previous photo the filter shows.
     pub fn prev(&mut self) {
         let cur = self.cur;
-        if let Some(&i) = self.order().iter().rev().find(|&&i| i < cur) {
+        let order = self.order();
+        let at = pipeline::position_in(order, cur);
+        if let Some(&i) = at.checked_sub(1).and_then(|p| order.get(p)) {
             self.go(i);
         }
     }
@@ -545,10 +665,22 @@ impl Viewer {
             return;
         };
         let k = session::key(p);
+        // The next photo as the filmstrip stands now: deciding may move this one (a
+        // suggested reject at the end of the strip goes back into place once decided).
+        let cur = self.cur;
+        let order = self.order();
+        let at = pipeline::position_in(order, cur);
+        let next = order
+            .get(if order.get(at) == Some(&cur) {
+                at + 1
+            } else {
+                at
+            })
+            .copied();
         let all = self.all_photos();
         self.cull.apply(vec![(k, edit)], &all);
-        if advance {
-            self.next();
+        if advance && let Some(i) = next {
+            self.go(i);
         }
     }
 
@@ -601,8 +733,20 @@ impl Viewer {
         self.standalone = s;
         let id = self.current().map(|p| p.id);
         self.lib.apply_standalone(s);
+        self.resorted();
         self.reorder();
         self.reselect(id);
+    }
+
+    /// The photos were re-sorted: state held by index (the last pass's flags, a moment view,
+    /// a RAW render shown) no longer names the same photos, so it is cleared, and the
+    /// analysis works its places out again.
+    fn resorted(&mut self) {
+        self.sort_generation += 1;
+        self.flagged_last.clear();
+        self.view = views::View::Single;
+        self.analysis.invalidate();
+        self.facet_ranges = None;
     }
 
     /// Changes the cache size.
@@ -682,6 +826,70 @@ impl Viewer {
         self.zoom.scale = next;
     }
 
+    /// Ctrl+1/2/3: 100 %, 200 % or 50 % at the focus point.
+    pub fn zoom_to(&mut self, scale: f32) {
+        if self.zoom.scale.is_none() {
+            self.zoom.center = self
+                .focus_center()
+                .or_else(|| self.full_size().map(|s| s / 2.0))
+                .unwrap_or(Vec2::ZERO);
+        }
+        self.zoom.scale = Some(scale);
+    }
+
+    /// A folder opened again starts at its first undecided photo, as Imai 1 did: only when the
+    /// earlier session decided some photos and nobody has moved yet.
+    fn resume_at_first_undecided(&mut self) {
+        if self.moved {
+            return;
+        }
+        let order = self.order().to_vec();
+        let decided = |v: &Self, i: usize| {
+            v.lib
+                .photos
+                .get(i)
+                .is_some_and(|p| v.cull.marks(p).decision.is_some())
+        };
+        if !order.iter().any(|&i| decided(self, i)) {
+            return;
+        }
+        if let Some(&i) = order.iter().find(|&&i| !decided(self, i)) {
+            self.go(i);
+            self.moved = false;
+            self.note = Some("Resumed at the first undecided photo".to_owned());
+        }
+    }
+
+    /// N: to the next shown photo with no decision, wrapping round; says so when there is none.
+    pub fn next_undecided(&mut self) {
+        let cur = self.cur;
+        let order = self.order().to_vec();
+        let undecided = |v: &Self, i: usize| {
+            v.lib
+                .photos
+                .get(i)
+                .is_some_and(|p| v.cull.marks(p).decision.is_none())
+        };
+        // From the photo after this one; from where this one would be if the filter hides it.
+        let at = pipeline::position_in(&order, cur);
+        let from = if order.get(at) == Some(&cur) {
+            at + 1
+        } else {
+            at
+        };
+        let next = order
+            .iter()
+            .copied()
+            .skip(from)
+            .chain(order.iter().copied().take(from))
+            .filter(|&i| i != cur)
+            .find(|&i| undecided(self, i));
+        match next {
+            Some(i) => self.go(i),
+            None => self.note = Some("Every photo shown has a decision".to_owned()),
+        }
+    }
+
     /// Back to fit.
     pub fn fit(&mut self) {
         self.zoom.scale = None;
@@ -724,9 +932,14 @@ impl Viewer {
         if finished && !self.ready {
             let id = self.current().map(|p| p.id);
             self.lib.finish(self.standalone);
+            self.resorted();
             self.reorder();
             self.reselect(id);
             self.ready = true;
+            // Places by index are worked out again for the sorted photos before resuming.
+            self.analysis_tick(ctx);
+            self.reorder();
+            self.resume_at_first_undecided();
             tracing::info!(
                 photos = self.lib.photos.len(),
                 skipped = self.lib.skipped.len(),
@@ -796,7 +1009,8 @@ impl Viewer {
             ctx.request_repaint_after(Duration::from_millis(320));
         }
 
-        self.sharpness_tick();
+        self.render_tick(ctx);
+        self.analysis_tick(ctx);
         // What to decode, most urgent first (pipeline keys are photo ids).
         let order = self.order().to_vec();
         // The close-up wants the full preview only once the photo has been looked at for a
@@ -811,28 +1025,7 @@ impl Viewer {
                 .into_iter()
                 .filter_map(|(i, l)| self.lib.photos.get(i).map(|p| (p.id, l)))
                 .collect();
-        let wanted = if self.compare {
-            // The compare frames right after the current photo, at the size they are drawn.
-            let set = self.compare_set();
-            let mut w: Vec<Key> = Vec::with_capacity(wanted.len() + 2 * set.len());
-            w.extend(wanted.iter().take(3).copied());
-            for &i in &set {
-                if let Some(p) = self.lib.photos.get(i) {
-                    if self.zoom.scale.is_some() {
-                        w.push((p.id, Level::Full));
-                    }
-                    w.push((p.id, Level::Screen));
-                }
-            }
-            for k in wanted.into_iter().skip(3) {
-                if !w.contains(&k) {
-                    w.push(k);
-                }
-            }
-            w
-        } else {
-            wanted
-        };
+        let wanted = self.view_wants(wanted);
         self.pipeline.want(&wanted);
 
         // Upload what is ready, current photo first; a few others per frame so a frame never
@@ -904,10 +1097,10 @@ impl Viewer {
             response.union(ui.interact(hit, response.id.with("hit"), Sense::click_and_drag()));
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p.bg);
-        if self.compare && self.compare_view(ui, rect, &response) {
+        if self.view != views::View::Single && self.moment_view(ui, rect, &response) {
             return;
         }
-        self.compare_tiles.clear();
+        self.view_tiles.clear();
         let Some(photo) = self.current().cloned() else {
             return;
         };
@@ -915,14 +1108,16 @@ impl Viewer {
         let ppp = ui.ctx().pixels_per_point();
         let peek = self.peeking;
         let zoomed = self.zoom.scale.is_some() || peek;
-        let tex = if zoomed {
-            self.textures
-                .get((id, Level::Full))
-                .or_else(|| self.textures.get((id, Level::Screen)))
-        } else {
-            self.textures.get((id, Level::Screen))
-        }
-        .or_else(|| self.textures.get((id, Level::Thumb)));
+        let tex = self.raw_texture(id).or_else(|| {
+            if zoomed {
+                self.textures
+                    .get((id, Level::Full))
+                    .or_else(|| self.textures.get((id, Level::Screen)))
+            } else {
+                self.textures.get((id, Level::Screen))
+            }
+            .or_else(|| self.textures.get((id, Level::Thumb)))
+        });
         let Some(tex) = tex else {
             let msg = self
                 .pipeline
@@ -989,6 +1184,7 @@ impl Viewer {
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             Color32::WHITE,
         );
+        self.overlays_on(&painter, img_rect, id, zoomed);
 
         // Focus box.
         if self.show_focus
@@ -1116,7 +1312,7 @@ impl Viewer {
             return None;
         }
         // The current photo's place in the shown order (where it would be, if filtered out).
-        let pos = order.partition_point(|&i| i < self.cur).min(n - 1);
+        let pos = pipeline::position_in(&order, self.cur).min(n - 1);
         let cell_h = rect.height() - 2.0 * UNIT;
         let cell_w = (cell_h * 1.5).round();
         let gap = UNIT;
@@ -1223,9 +1419,10 @@ impl Viewer {
                     painter.galley(r.min + Vec2::new(3.0, 0.0), galley, Color32::WHITE);
                 }
             }
-            // Sharpness: the score bottom right; the sharpest of a burst marked top right; a
-            // line under the frames of one burst, joining them.
-            if let Some(Some(score)) = self.sharp.get(&photo.id) {
+            // Sharpness: the score bottom right; the suggested frame of a moment in amber top
+            // right, soft frames marked; a line under a burst's frames, broken between moments.
+            let place = self.analysis.place(idx).cloned().unwrap_or_default();
+            if let Some(score) = place.score {
                 let font = egui::FontId::proportional(11.0);
                 let galley = painter.layout_no_wrap(score.to_string(), font, Color32::WHITE);
                 let size = galley.size() + Vec2::new(6.0, 1.0);
@@ -1239,23 +1436,55 @@ impl Viewer {
                 painter.rect_filled(r, CornerRadius::same(3), Color32::from_black_alpha(170));
                 painter.galley(r.min + Vec2::new(3.0, 0.0), galley, Color32::WHITE);
             }
-            if self.is_sharpest(idx) {
+            let tag = if place.marks.suggested {
+                Some(("Suggested", tokens::SUGGEST, Color32::BLACK))
+            } else if place.marks.soft {
+                Some(("Soft", Color32::from_black_alpha(170), Color32::WHITE))
+            } else {
+                None
+            };
+            if let Some((text, fill, ink)) = tag {
                 let font = egui::FontId::proportional(10.0);
-                let galley = painter.layout_no_wrap("Sharpest".to_owned(), font, Color32::BLACK);
+                let galley = painter.layout_no_wrap(text.to_owned(), font, ink);
                 let size = galley.size() + Vec2::new(6.0, 2.0);
                 let r = Rect::from_min_size(
                     Pos2::new(cell.max.x - UNIT / 2.0 - size.x, cell.min.y + UNIT / 2.0),
                     size,
                 );
-                painter.rect_filled(r, CornerRadius::same(3), tokens::PICK);
-                painter.galley(r.min + Vec2::new(3.0, 1.0), galley, Color32::BLACK);
+                painter.rect_filled(r, CornerRadius::same(3), fill);
+                painter.galley(r.min + Vec2::new(3.0, 1.0), galley, ink);
             }
-            if let Some(b) = self.bursts.get(idx).copied().flatten() {
-                let joins_next = order
-                    .get(i + 1)
-                    .and_then(|&n| self.bursts.get(n).copied().flatten())
-                    == Some(b);
-                let right = if joins_next {
+            if self.flagged_last.contains(&idx) {
+                // Flagged by the last pass: a dashed red frame.
+                let r = cell.expand(1.0);
+                let corners = [
+                    r.left_top(),
+                    r.right_top(),
+                    r.right_bottom(),
+                    r.left_bottom(),
+                    r.left_top(),
+                ];
+                painter.extend(egui::Shape::dashed_line(
+                    &corners,
+                    Stroke::new(2.0, tokens::REJECT),
+                    6.0,
+                    4.0,
+                ));
+            }
+            if place.marks.suggested {
+                painter.rect_stroke(
+                    cell.shrink(1.0),
+                    CornerRadius::same(tokens::RADIUS / 2),
+                    Stroke::new(1.5, tokens::SUGGEST),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if let Some(b) = place.burst {
+                let next = order.get(i + 1).and_then(|&n| self.analysis.place(n));
+                let same_moment =
+                    next.is_some_and(|n| n.burst == Some(b) && n.moment == place.moment);
+                let same_burst = next.is_some_and(|n| n.burst == Some(b));
+                let right = if same_moment {
                     cell.max.x + gap
                 } else {
                     cell.max.x
@@ -1265,6 +1494,14 @@ impl Viewer {
                     [Pos2::new(cell.min.x, y), Pos2::new(right, y)],
                     Stroke::new(2.0, p.accent.gamma_multiply(0.7)),
                 );
+                // Between two moments of one burst: a short tick, so the burst still reads as one.
+                if same_burst && !same_moment {
+                    let x = cell.max.x + gap / 2.0;
+                    painter.line_segment(
+                        [Pos2::new(x, y - 3.0), Pos2::new(x, y + 3.0)],
+                        Stroke::new(1.5, p.accent.gamma_multiply(0.7)),
+                    );
+                }
             }
             if idx == self.cur {
                 painter.rect_stroke(
@@ -1307,10 +1544,12 @@ impl Viewer {
         if response.hovered() {
             let s = ui.input(|i| i.smooth_scroll_delta);
             let d = if s.x.abs() > s.y.abs() { -s.x } else { -s.y };
+            let at = pipeline::position_in(&order, self.cur);
+            let here = order.get(at) == Some(&self.cur);
             if d > 10.0 {
-                clicked = order.iter().copied().find(|&i| i > self.cur);
+                clicked = order.get(if here { at + 1 } else { at }).copied();
             } else if d < -10.0 {
-                clicked = order.iter().rev().copied().find(|&i| i < self.cur);
+                clicked = at.checked_sub(1).and_then(|p| order.get(p)).copied();
             }
         }
         clicked
@@ -1318,183 +1557,12 @@ impl Viewer {
 
     /// Takes in sharpness scores, regroups bursts when the photos change, and tells the scorer
     /// what matters most now: the current photo's burst, then the photos nearest to it.
-    fn sharpness_tick(&mut self) {
-        let mut changed = false;
-        for (id, score) in self.scorer.poll() {
-            self.sharp.insert(id, score);
-            changed = true;
-        }
-        let key = (self.lib.photos.len(), self.ready);
-        if self.bursts_key != Some(key) {
-            self.bursts_key = Some(key);
-            self.bursts = if self.ready {
-                let shots: Vec<Option<(String, f64)>> = self.lib.photos.iter().map(shot).collect();
-                imai_vision::group_bursts(&shots, imai_vision::BURST_GAP_SECONDS)
-            } else {
-                vec![None; self.lib.photos.len()]
-            };
-            changed = true;
-        }
-        if changed {
-            self.burst_best.clear();
-            for (i, b) in self.bursts.iter().enumerate() {
-                let Some(b) = b else { continue };
-                let score = self.lib.photos.get(i).and_then(|p| self.sharp.get(&p.id));
-                let e = self.burst_best.entry(*b).or_insert((i, true));
-                match score {
-                    Some(Some(s)) => {
-                        let best = self
-                            .lib
-                            .photos
-                            .get(e.0)
-                            .and_then(|p| self.sharp.get(&p.id).copied().flatten());
-                        if e.0 == i || best.is_none_or(|bs| *s > bs) {
-                            e.0 = i;
-                        }
-                    }
-                    Some(None) => {}
-                    None => e.1 = false,
-                }
-            }
-        }
-        let plan = (
-            self.cur,
-            self.lib.photos.len(),
-            self.ready,
-            self.sharp.len(),
-        );
-        if self.score_plan.map(|p| (p.0, p.1, p.2)) != Some((plan.0, plan.1, plan.2)) {
-            self.score_plan = Some(plan);
-            let cur = self.cur;
-            let burst = self.bursts.get(cur).copied().flatten();
-            let mut idx: Vec<usize> = (0..self.lib.photos.len())
-                .filter(|&i| {
-                    let p = &self.lib.photos[i];
-                    !self.sharp.contains_key(&p.id)
-                        && p.meta
-                            .as_ref()
-                            .and_then(|m| m.inspection.as_ref())
-                            .is_some()
-                })
-                .collect();
-            idx.sort_by_key(|&i| {
-                let same = burst.is_some() && self.bursts.get(i).copied().flatten() == burst;
-                (!same, i.abs_diff(cur))
-            });
-            let jobs = idx
-                .into_iter()
-                .map(|i| {
-                    let p = &self.lib.photos[i];
-                    let focus = p
-                        .meta
-                        .as_ref()
-                        .and_then(|m| m.inspection.as_ref())
-                        .and_then(|ins| ins.metadata.focus.as_ref())
-                        .map(|f| (f.x, f.y, f.width, f.height));
-                    crate::sharpness::Job {
-                        id: p.id,
-                        path: p.path.clone(),
-                        focus,
-                    }
-                })
-                .collect();
-            self.scorer.want(jobs);
-        }
-    }
-
-    /// A shown photo's burst: (frame number from 1, frames, sharpest frame's index, every frame
-    /// scored).
-    pub fn burst_of(&self, i: usize) -> Option<(usize, usize, usize, bool)> {
-        let b = self.bursts.get(i).copied().flatten()?;
-        let members: Vec<usize> = self
-            .bursts
-            .iter()
-            .enumerate()
-            .filter(|(_, x)| **x == Some(b))
-            .map(|(j, _)| j)
-            .collect();
-        let pos = members.iter().position(|&j| j == i)? + 1;
-        let (best, complete) = self.burst_best.get(&b).copied()?;
-        Some((pos, members.len(), best, complete))
-    }
-
-    /// The shown photos in photo `i`'s burst, in order (empty for a single shot).
-    pub fn burst_members(&self, i: usize) -> Vec<usize> {
-        let Some(b) = self.bursts.get(i).copied().flatten() else {
-            return Vec::new();
-        };
-        self.bursts
-            .iter()
-            .enumerate()
-            .filter(|(_, x)| **x == Some(b))
-            .map(|(j, _)| j)
-            .collect()
-    }
-
-    /// Keep best (B): picks the sharpest frame of the current photo's burst and rejects the
-    /// others, as one undoable step, then moves to the photo after the burst. Frames the user
-    /// already picked stay picked, so a second keeper is never thrown away. Does nothing (and
-    /// says why) for a single shot or a burst still being measured.
-    pub fn keep_best(&mut self) {
-        let members = self.burst_members(self.cur);
-        let Some((_, n, best, complete)) = self.burst_of(self.cur) else {
-            self.note = Some(if members.is_empty() {
-                "Keep best: this photo is not part of a burst".to_owned()
-            } else {
-                "Keep best: still measuring this burst".to_owned()
-            });
-            return;
-        };
-        if !complete {
-            self.note = Some("Keep best: still measuring this burst".to_owned());
-            return;
-        }
-        let mut edits = Vec::new();
-        let mut kept = 0usize;
-        for &j in &members {
-            let Some(p) = self.lib.photos.get(j) else {
-                continue;
-            };
-            let d = if j == best {
-                Some(Decision::Pick)
-            } else if self.cull.marks(p).decision == Some(Decision::Pick) {
-                kept += 1;
-                continue;
-            } else {
-                Some(Decision::Reject)
-            };
-            edits.push((session::key(p), Edit::Decide(d)));
-        }
-        let all = self.all_photos();
-        self.cull.apply(edits, &all);
-        let name = self
-            .lib
-            .photos
-            .get(best)
-            .map(|p| p.rel.rsplit('/').next().unwrap_or(&p.rel).to_owned())
-            .unwrap_or_default();
-        let rejected = n - 1 - kept;
-        let note = if kept > 0 {
-            format!(
-                "Kept {name}, the sharpest; rejected {rejected} ({kept} you picked stay picked)"
-            )
-        } else {
-            format!("Kept {name}, the sharpest; rejected {rejected}")
-        };
-        // On to the first shown photo after the burst.
-        let last = members.last().copied().unwrap_or(self.cur);
-        if let Some(&next) = self.order().iter().find(|&&i| i > last) {
-            self.go(next);
-        }
-        self.note = Some(note);
-    }
-
     /// The facts for the session scorecard: every shown photo, its decision, settings, burst
     /// and sharpness.
     pub fn scorecard(&self) -> imai_cull::scorecard::Scorecard {
         let mut sizes: HashMap<usize, usize> = HashMap::new();
-        for b in self.bursts.iter().flatten() {
-            *sizes.entry(*b).or_default() += 1;
+        for b in self.analysis.places().iter().filter_map(|pl| pl.burst) {
+            *sizes.entry(b).or_default() += 1;
         }
         let shots: Vec<imai_cull::scorecard::Shot> = self
             .lib
@@ -1502,14 +1570,15 @@ impl Viewer {
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                let burst_id = self.bursts.get(i).copied().flatten();
+                let burst_id = self.analysis.place(i).and_then(|pl| pl.burst);
                 let mut s = imai_cull::scorecard::Shot {
                     decision: self.cull.marks(p).decision,
                     burst_id,
                     burst_len: burst_id.and_then(|b| sizes.get(&b).copied()).unwrap_or(1),
                     pre_capture: p.meta.as_ref().is_some_and(|m| m.pre_capture),
-                    sharpness: self.sharp.get(&p.id).copied().flatten(),
-                    captured_s: shot(p).map(|(_, t)| t),
+                    sharpness: self.analysis.place(i).and_then(|pl| pl.score),
+                    clipped: self.analysis.measured(p.id).flatten().map(|m| m.clip_hi),
+                    captured_s: crate::analysis::captured_seconds(p),
                     ..Default::default()
                 };
                 if let Some(m) = p
@@ -1534,227 +1603,8 @@ impl Viewer {
         imai_cull::scorecard::build(&shots, self.lib.skipped.len())
     }
 
-    /// The most frames the compare view shows at once.
-    pub const COMPARE_MAX: usize = 4;
-
-    /// The frames the compare view shows: up to four of the current photo's burst, among the
-    /// photos the filter shows, in pages that keep still while you move within them.
-    pub fn compare_set(&mut self) -> Vec<usize> {
-        let cur = self.cur;
-        let shown: std::collections::HashSet<usize> = self.order().iter().copied().collect();
-        let members: Vec<usize> = self
-            .burst_members(cur)
-            .into_iter()
-            .filter(|i| shown.contains(i))
-            .collect();
-        if members.len() < 2 {
-            return Vec::new();
-        }
-        let k = members.len().min(Self::COMPARE_MAX);
-        let pos = members.iter().position(|&j| j == cur).unwrap_or(0);
-        let start = ((pos / k) * k).min(members.len() - k);
-        members[start..start + k].to_vec()
-    }
-
-    /// Turns the compare view on or off (V); says why when the photo has no burst to compare.
-    pub fn toggle_compare(&mut self) {
-        if self.compare {
-            self.compare = false;
-        } else if self.compare_set().is_empty() {
-            self.note = Some("Compare: this photo is not part of a burst".to_owned());
-        } else {
-            self.compare = true;
-        }
-    }
-
-    /// Where the compare tiles were drawn in the last frame, with their photos (tests).
-    pub fn compare_rects(&self) -> &[(usize, Rect)] {
-        &self.compare_tiles
-    }
-
-    /// The compare view: the burst's frames side by side at the same zoom and place (fit, or
-    /// 100 % at the current frame's focus point; drag pans them all). Click a frame to make it
-    /// the current one, so P, X, stars and labels apply to it.
-    #[allow(clippy::too_many_lines, clippy::many_single_char_names)] // one drawing, top to bottom
-    fn compare_view(&mut self, ui: &mut Ui, rect: Rect, response: &egui::Response) -> bool {
-        let set = self.compare_set();
-        if set.is_empty() {
-            self.compare = false;
-            self.note = Some("Compare: this photo is not part of a burst".to_owned());
-            return false;
-        }
-        let p = theme::current(ui.ctx());
-        let painter = ui.painter_at(rect);
-        let ppp = ui.ctx().pixels_per_point();
-        let n = set.len();
-        // Two frames side by side; three or four in a 2 × 2 grid when the area is not wide.
-        let wide = rect.width() > rect.height() * 2.2;
-        let (cols, rows) = if n <= 2 || wide {
-            (n, 1)
-        } else {
-            (2, n.div_ceil(2))
-        };
-        let gap = UNIT / 2.0;
-        #[allow(clippy::cast_precision_loss)] // at most four tiles
-        let tile = Vec2::new(
-            (rect.width() - gap * (cols as f32 + 1.0)) / cols as f32,
-            (rect.height() - gap * (rows as f32 + 1.0)) / rows as f32,
-        );
-        let full = self.full_size();
-        let zoom = self.zoom;
-        let mut tiles = Vec::with_capacity(n);
-        let mut clicked = None;
-        let mut pan_scale = None;
-        for (k, &idx) in set.iter().enumerate() {
-            let Some(photo) = self.lib.photos.get(idx).cloned() else {
-                continue;
-            };
-            #[allow(clippy::cast_precision_loss)]
-            let min = rect.min
-                + Vec2::new(
-                    gap + (k % cols) as f32 * (tile.x + gap),
-                    gap + (k / cols) as f32 * (tile.y + gap),
-                );
-            let t = Rect::from_min_size(min, tile);
-            tiles.push((idx, t));
-            let tp = painter.with_clip_rect(t);
-            tp.rect_filled(t, CornerRadius::same(tokens::RADIUS / 2), p.surface);
-            let tex = if zoom.scale.is_some() {
-                self.textures
-                    .get((photo.id, Level::Full))
-                    .or_else(|| self.textures.get((photo.id, Level::Screen)))
-            } else {
-                self.textures.get((photo.id, Level::Screen))
-            }
-            .or_else(|| self.textures.get((photo.id, Level::Thumb)));
-            if let Some(tex) = tex {
-                let size = full.unwrap_or_else(|| tex.resolution_vec2());
-                let mut view = t.shrink(UNIT / 2.0);
-                if zoom.scale.is_none() {
-                    // At fit, keep the whole frame below the name strip.
-                    view.min.y = t.min.y + 3.0 * UNIT;
-                }
-                let img = if let Some(f) = zoom.scale {
-                    let s = f / ppp;
-                    pan_scale = Some(s);
-                    let mut c = zoom.center;
-                    for axis in 0..2 {
-                        let half = view.size()[axis] / 2.0 / s;
-                        c[axis] = if size[axis] * s <= view.size()[axis] {
-                            size[axis] / 2.0
-                        } else {
-                            c[axis].clamp(half, size[axis] - half)
-                        };
-                    }
-                    Rect::from_min_size(view.center() - c * s, size * s)
-                } else {
-                    let s = (view.width() / size.x).min(view.height() / size.y);
-                    Rect::from_center_size(view.center(), size * s)
-                };
-                tp.image(
-                    tex.id(),
-                    img,
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            } else {
-                tp.text(
-                    t.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "Loading…",
-                    egui::FontId::proportional(tokens::SIZE_BODY),
-                    p.text2,
-                );
-            }
-            // Name and score on a strip at the top; the burst's sharpest marked.
-            let name = photo
-                .rel
-                .rsplit('/')
-                .next()
-                .unwrap_or(&photo.rel)
-                .to_owned();
-            let score = match self.sharp.get(&photo.id) {
-                Some(Some(v)) => format!("{v} / 100"),
-                Some(None) => "not measured".to_owned(),
-                None => "measuring…".to_owned(),
-            };
-            let bar = Rect::from_min_size(t.min, Vec2::new(t.width(), 3.0 * UNIT));
-            tp.rect_filled(bar, CornerRadius::ZERO, p.surface.gamma_multiply(0.85));
-            let font = egui::FontId::proportional(tokens::SIZE_SMALL);
-            tp.text(
-                bar.left_center() + Vec2::new(UNIT, 0.0),
-                egui::Align2::LEFT_CENTER,
-                format!("{name}  ·  sharpness {score}"),
-                font.clone(),
-                p.text,
-            );
-            if self.is_sharpest(idx) {
-                let galley = tp.layout_no_wrap("Sharpest".to_owned(), font, Color32::BLACK);
-                let size = galley.size() + Vec2::new(8.0, 2.0);
-                let r = Rect::from_min_size(
-                    Pos2::new(bar.max.x - UNIT - size.x, bar.center().y - size.y / 2.0),
-                    size,
-                );
-                tp.rect_filled(r, CornerRadius::same(3), tokens::PICK);
-                tp.galley(r.min + Vec2::new(4.0, 1.0), galley, Color32::BLACK);
-            }
-            let border = match self.cull.marks(&photo).decision {
-                Some(Decision::Pick) => Some(tokens::PICK),
-                Some(Decision::Reject) => Some(tokens::REJECT),
-                None => None,
-            };
-            if let Some(c) = border {
-                tp.rect_stroke(
-                    t.shrink(1.0),
-                    CornerRadius::same(tokens::RADIUS / 2),
-                    Stroke::new(2.0, c),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            if idx == self.cur {
-                painter.rect_stroke(
-                    t,
-                    CornerRadius::same(tokens::RADIUS / 2),
-                    Stroke::new(2.0, p.accent),
-                    egui::StrokeKind::Outside,
-                );
-            }
-            if response.clicked()
-                && response
-                    .interact_pointer_pos()
-                    .is_some_and(|pos| t.contains(pos))
-            {
-                clicked = Some(idx);
-            }
-            let id = response.id.with(("compare", idx));
-            ui.interact(t, id, Sense::hover()).widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Image, true, format!("Compare {name}"))
-            });
-        }
-        self.compare_tiles = tiles;
-        if let Some(i) = clicked {
-            self.go(i);
-        }
-        if let Some(s) = pan_scale
-            && response.dragged()
-        {
-            self.zoom.center -= response.drag_delta() / s;
-        }
-        if response.double_clicked() {
-            self.toggle_zoom();
-        }
-        true
-    }
-
-    /// Whether a shown photo is the sharpest of its (fully scored) burst.
-    pub fn is_sharpest(&self, i: usize) -> bool {
-        let Some(b) = self.bursts.get(i).copied().flatten() else {
-            return false;
-        };
-        self.burst_best.get(&b) == Some(&(i, true))
-    }
-
     /// The Info panel's rows.
+    #[allow(clippy::too_many_lines, clippy::many_single_char_names)] // one row after another
     pub fn info_rows(&self) -> Vec<(&'static str, String)> {
         let Some(photo) = self.current() else {
             return Vec::new();
@@ -1819,22 +1669,64 @@ impl Viewer {
             (None, None) => "Not recorded".to_owned(),
         };
         rows.push(("Focus", focus));
-        let sharp = match self.sharp.get(&photo.id) {
-            Some(Some(s)) => format!("{s} / 100"),
-            Some(None) => "Could not be measured".to_owned(),
-            None => "Measuring…".to_owned(),
+        let place = self.analysis.place(self.cur).cloned().unwrap_or_default();
+        let measured = self.analysis.measured(photo.id);
+        let sharp = match (place.score, measured) {
+            (Some(s), Some(Some(mm))) => {
+                let at = if mm.focus.is_some() {
+                    "at the focus point"
+                } else {
+                    "sharpest part of the frame"
+                };
+                format!("{s} / 100 · {at}")
+            }
+            (_, Some(None)) => "Could not be measured".to_owned(),
+            _ => "Measuring…".to_owned(),
         };
         rows.push(("Sharpness", sharp));
-        if let Some((pos, n, best, complete)) = self.burst_of(self.cur) {
-            let tail = if !complete {
-                "finding the sharpest…".to_owned()
-            } else if best == self.cur {
-                "the sharpest".to_owned()
-            } else {
-                let name = self.lib.photos.get(best).map_or("", |p| p.name.as_str());
-                format!("sharpest: {name}")
+        let frames = self.analysis.moment_frames(self.cur);
+        if frames.len() > 1 {
+            let pos = frames.iter().position(|&j| j == self.cur).unwrap_or(0) + 1;
+            let n = frames.len();
+            let rank = match (place.rank, place.of_best) {
+                (Some(1), _) => "the sharpest".to_owned(),
+                (Some(r), Some(b)) => format!("{} sharpest · {b} % of the best", ordinal(r)),
+                _ => "ranking…".to_owned(),
             };
-            rows.push(("Burst", format!("frame {pos} of {n} · {tail}")));
+            let mut text = format!("frame {pos} of {n} · {rank}");
+            if place.marks.suggested {
+                text.push_str(" · suggested");
+            } else if place.marks.soft {
+                text.push_str(" · looks soft");
+            }
+            rows.push(("Moment", text));
+        }
+        let moments = self.analysis.burst_moments(self.cur);
+        if !moments.is_empty() {
+            let k = moments
+                .iter()
+                .position(|(m, _)| *m == place.moment)
+                .unwrap_or(0)
+                + 1;
+            let frames: usize = moments.iter().map(|(_, f)| f.len()).sum();
+            let after = place
+                .split
+                .map(|sp| format!(" · new moment after {}", sp.describe()))
+                .unwrap_or_default();
+            let text = format!("moment {k} of {} · {frames} frames{after}", moments.len());
+            rows.push(("Burst", text));
+        }
+        if let Some(Some(mm)) = measured
+            && (mm.clip_hi >= 0.001 || mm.clip_lo >= 0.001)
+        {
+            rows.push((
+                "Clipping",
+                format!(
+                    "{:.1} % blown · {:.1} % blocked (preview)",
+                    mm.clip_hi * 100.0,
+                    mm.clip_lo * 100.0
+                ),
+            ));
         }
         if let Some(c) = &m.raw_compression {
             rows.push(("Compression", c.clone()));
@@ -2104,25 +1996,15 @@ fn edge_grip(ui: &Ui) -> f32 {
     ui.style().interaction.resize_grab_radius_side + 1.0
 }
 
-/// A photo's camera and capture time in seconds, for burst grouping.
-fn shot(p: &library::Photo) -> Option<(String, f64)> {
-    let m = &p.meta.as_ref()?.inspection.as_ref()?.metadata;
-    let t = m.captured.as_ref()?;
-    let camera = format!(
-        "{} {}",
-        m.model.as_deref().unwrap_or(""),
-        m.serial.as_deref().unwrap_or("")
-    );
-    Some((
-        camera,
-        imai_vision::seconds(
-            i64::from(t.year),
-            u32::from(t.month),
-            u32::from(t.day),
-            (u32::from(t.hour), u32::from(t.minute), u32::from(t.second)),
-            t.nanos,
-        ),
-    ))
+/// 2 → "2nd", 3 → "3rd", 11 → "11th".
+fn ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (1, x) if x != 11 => "st",
+        (2, x) if x != 12 => "nd",
+        (3, x) if x != 13 => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
 }
 
 #[cfg(test)]

@@ -1742,6 +1742,7 @@ name = "imai-app"
 version = "2.0.0-alpha.0"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "eframe",
  "egui",
  "egui_extras",
@@ -1815,6 +1816,10 @@ dependencies = [
 [[package]]
 name = "imai-vision"
 version = "2.0.0-alpha.0"
+dependencies = [
+ "criterion",
+ "serde",
+]
 
 [[package]]
 name = "indexmap"

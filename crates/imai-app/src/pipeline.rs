@@ -460,18 +460,33 @@ pub fn wanted_for(
     }
     w.push((cur, Level::Screen));
     w.push((cur, Level::Thumb));
-    let pos = order.partition_point(|&i| i <= cur);
-    for &i in order[pos..].iter().take(ahead) {
+    // The order is the filmstrip's, which may put some photos at the end: go by place.
+    let at = position_in(order, cur);
+    let pos = if order.get(at) == Some(&cur) {
+        at + 1
+    } else {
+        at
+    };
+    for &i in order[pos.min(order.len())..].iter().take(ahead) {
         w.push((i, Level::Screen));
     }
-    let before = order.partition_point(|&i| i < cur);
-    if before > 0 {
-        w.push((order[before - 1], Level::Screen));
+    if at > 0 {
+        w.push((order[at - 1], Level::Screen));
     }
     let mut thumbs: Vec<usize> = visible.iter().copied().filter(|&i| i != cur).collect();
     thumbs.sort_by_key(|&i| i.abs_diff(cur));
     w.extend(thumbs.into_iter().map(|i| (i, Level::Thumb)));
     w
+}
+
+/// Where `cur` is in the filmstrip's order, or, when it is filtered out, where it would be:
+/// before the first photo after it.
+pub fn position_in(order: &[usize], cur: usize) -> usize {
+    order
+        .iter()
+        .position(|&i| i == cur)
+        .or_else(|| order.iter().position(|&i| i > cur))
+        .unwrap_or(order.len())
 }
 
 /// Luminance (Rec. 709) and R, G, B histograms of RGBA pixels, 256 bins each.

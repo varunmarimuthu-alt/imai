@@ -227,6 +227,16 @@ impl RawFile {
             .and_then(|p| self.map.bytes().get(p.range.clone()))
     }
 
+    /// Renders the frame from its raw data alone, upright, fitted inside `fit`: what the
+    /// sensor recorded rather than the camera's JPEG. Slow; run on a worker thread.
+    ///
+    /// # Errors
+    /// [`RawError::Unsupported`] or [`RawError::Decode`].
+    #[cfg(feature = "full-decode")]
+    pub fn develop_raw(&self, fit: Option<(u32, u32)>) -> Result<RgbImage, RawError> {
+        full::developed_raw(self.path(), self.held_bytes(), &self.inspection, fit)
+    }
+
     /// Decodes the preview, upright, fitted inside `fit` (width, height) if given. If the
     /// preview's data is damaged (its headers read but its body does not decode), the next
     /// largest embedded image is used instead.
