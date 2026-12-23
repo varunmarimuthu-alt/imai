@@ -119,7 +119,8 @@ and `remove_own` (Imai's recorded files only, refused if changed since), `append
 
 A burst is a run of frames from one body, each within the burst gap (0.7 s by default, a
 setting) of that body's frame before; pre-capture frames join the frames after the full press
-across up to 2 s. A burst splits into moments at a pause (at least 0.25 s and 3 × the spacing
+across up to 2 s, and that gap never splits a moment, so one moment can mix pre-capture JPEGs
+and RAW frames. A burst splits into moments at a pause (at least 0.25 s and 3 × the spacing
 of the frames around it) or where the focus point moves more than a quarter of the frame
 (`imai_vision::bursts`; golden tests in `crates/imai-vision/tests/moments.rs`). In each moment
 the frames are ranked by sharpness; the first pass suggests the sharpest (amber) unless it is

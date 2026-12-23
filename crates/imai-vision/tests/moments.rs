@@ -114,9 +114,14 @@ fn pre_capture_frames_and_the_frames_after_the_press_are_one_burst() {
     s.extend(run(last + 1.2, 20.0, 4));
     let bursts = group_bursts(&s, BURST_GAP_DEFAULT);
     assert!(bursts.iter().all(|b| *b == Some(0)), "{bursts:?}");
-    // The 1.2 s is a pause, so the press starts a moment: the pre-capture frames are one
-    // moment and the frames after the press another, one burst throughout.
-    assert_eq!(letters(&s), "aaaaaabbbb");
+    // The 1.2 s is the camera writing its buffer, not a pause: one moment mixes the
+    // pre-capture JPEGs and the RAW frames after the press.
+    assert_eq!(letters(&s), "aaaaaaaaaa");
+    // A real pause later in the same burst still starts a new moment.
+    let mut s2 = s.clone();
+    let end = last + 1.2 + 3.0 / 20.0;
+    s2.extend(run(end + 0.5, 20.0, 3));
+    assert_eq!(letters(&s2), "aaaaaaaaaabbb");
     // Without the pause the moment mixes both kinds.
     let mut s: Vec<Option<Frame>> = (0..6).map(|i| pre(f64::from(i) / 120.0)).collect();
     s.extend(run(last + 0.05, 20.0, 4));

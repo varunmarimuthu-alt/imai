@@ -11,7 +11,8 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
 - **Moments.** A burst (frames from one camera, each within 0.7 s of the last; adjustable in
   Settings) splits into moments where you paused or where the focus point jumped across the
   frame. Info says which moment you are in and why it began ("a 0.40 s pause"). Pre-capture
-  frames and the frames after the full press are one burst. Two bodies are kept apart.
+  frames and the frames after the full press are one burst and one moment, JPEG and RAW
+  together. Two bodies are kept apart.
 - **Sharper scores.** Sharpness is measured at the focus point and across the frame on the
   screen preview, with a measure chosen by test (Tenengrad), and scored against each camera's
   own frames so scores compare within a shoot. Measurements are kept, so a folder opened again

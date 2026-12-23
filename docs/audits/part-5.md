@@ -154,10 +154,10 @@ first measured 22 ms, over the target; integer luma (54/183/19 of 256, used by t
 so CPU and GPU peaking still agree pixel for pixel) and an integer Tenengrad pass without a
 per-pixel closure bring it to about 11 ms.
 
-Open question for the owner: pre-capture frames and the frames after the full press are one
-burst, but the camera's pause while writing its buffer (assumed 1.2 s in the test, not measured
-on a Z 8 or Z 9) counts as a pause, so they are usually two moments of that burst. Should that
-gap be ignored for moments, so one moment mixes JPEG and RAW frames?
+Settled with the owner: the camera's pause while writing its pre-capture buffer (assumed
+1.2 s in the test, not measured on a Z 8 or Z 9) is not a pause for moments, so the pre-capture
+JPEGs and the RAW frames after the press are one moment; a real pause later still splits.
+Golden test: `pre_capture_frames_and_the_frames_after_the_press_are_one_burst`.
 
 Left as is: the analysis cache is serialised on the UI thread every 5 s while measuring (about
 a millisecond for a few thousand photos).
