@@ -45,7 +45,7 @@ fn card() -> Vec<[u8; 3]> {
 struct App {
     image: Arc<egui::ColorImage>,
     tex: Option<egui::TextureHandle>,
-    mode: Mode,
+    modes: Vec<Mode>,
 }
 
 impl eframe::App for App {
@@ -67,21 +67,24 @@ impl eframe::App for App {
             egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
             egui::Color32::WHITE,
         );
-        gpu::paint(
-            &painter,
-            rect,
-            Overlay {
-                image,
-                mode: self.mode,
-                colour: [0, 255, 0],
-                threshold: Sensitivity::Medium.threshold(),
-                uv: egui::Rect::ZERO,
-            },
-        );
+        for &mode in &self.modes {
+            gpu::paint(
+                &painter,
+                rect,
+                Overlay {
+                    image: image.clone(),
+                    mode,
+                    colour: [0, 255, 0],
+                    threshold: Sensitivity::Medium.threshold(),
+                    uv: egui::Rect::ZERO,
+                },
+            );
+        }
     }
 }
 
-fn render(mode: Mode) -> image::RgbaImage {
+fn render(modes: &[Mode]) -> image::RgbaImage {
+    let modes = modes.to_vec();
     let px = card();
     let rgba: Vec<u8> = px.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
     let image = Arc::new(egui::ColorImage::from_rgba_unmultiplied([W, H], &rgba));
@@ -96,7 +99,7 @@ fn render(mode: Mode) -> image::RgbaImage {
             App {
                 image,
                 tex: None,
-                mode,
+                modes,
             }
         });
     for _ in 0..3 {
@@ -111,7 +114,7 @@ fn peaking_on_the_gpu_matches_the_cpu_rule() {
     let px = card();
     let grey = imai_vision::grey_from_rgb(&px.concat());
     let mask = peaking_mask(&grey, W, H, Sensitivity::Medium);
-    let out = render(Mode::Peaking);
+    let out = render(&[Mode::Peaking]);
     let (mut agree, mut total) = (0usize, 0usize);
     for y in 0..H {
         for x in 0..W {
@@ -133,7 +136,7 @@ fn peaking_on_the_gpu_matches_the_cpu_rule() {
 #[ignore = "needs a GPU or software renderer; run by the CI screenshot job"]
 fn clipping_on_the_gpu_matches_the_cpu_rule() {
     let px = card();
-    let out = render(Mode::Clipping);
+    let out = render(&[Mode::Clipping]);
     for y in 0..H {
         for x in 0..W {
             let p = out.get_pixel(u32::try_from(x).unwrap(), u32::try_from(y).unwrap());
@@ -147,4 +150,25 @@ fn clipping_on_the_gpu_matches_the_cpu_rule() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "needs a GPU or software renderer; run by the CI screenshot job"]
+fn peaking_and_clipping_together_each_keep_their_own_rule() {
+    let px = card();
+    let grey = imai_vision::grey_from_rgb(&px.concat());
+    let mask = peaking_mask(&grey, W, H, Sensitivity::Medium);
+    let out = render(&[Mode::Peaking, Mode::Clipping]);
+    let at =
+        |x: usize, y: usize| *out.get_pixel(u32::try_from(x).unwrap(), u32::try_from(y).unwrap());
+    // An edge pixel in the grey field (no clipping there) is green...
+    let (ex, ey) = (0..W)
+        .flat_map(|x| (12..50).map(move |y| (x, y)))
+        .find(|&(x, y)| mask[y * W + x] && clip(px[y * W + x]) == Clip::None)
+        .unwrap();
+    let e = at(ex, ey);
+    assert!(e[1] > 200 && e[0] < 120, "edge {ex},{ey}: {e:?}");
+    // ...and a blown pixel away from any edge is red, not peaking's green.
+    let b = at(90, 4);
+    assert!(b[0] > 200 && b[1] < 120, "blown: {b:?}");
 }

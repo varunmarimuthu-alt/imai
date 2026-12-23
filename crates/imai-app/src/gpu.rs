@@ -111,10 +111,19 @@ fn fs(o: Out) -> @location(0) vec4<f32> {
 }
 ";
 
-/// An image: its pixels' address, width and height.
-type ImageKey = (usize, u32, u32);
-/// A photo on the GPU: texture, uniform buffer, bind group, and the frame it was last used.
-type Uploaded = (wgpu::Texture, wgpu::Buffer, wgpu::BindGroup, u64);
+/// An image and an overlay: the pixels' address, width, height, and the mode. Each overlay
+/// has its own uniforms, so peaking and clipping can both be drawn over one photo in a frame.
+type ImageKey = (usize, u32, u32, u8);
+/// A photo on the GPU for one overlay: texture, uniform buffer, bind group, the frame it was
+/// last used, and the image itself, held so its address cannot be reused by another image
+/// while the entry lives.
+type Uploaded = (
+    wgpu::Texture,
+    wgpu::Buffer,
+    wgpu::BindGroup,
+    u64,
+    Arc<egui::ColorImage>,
+);
 
 /// The GPU side: the pipeline and each photo's texture.
 struct Resources {
@@ -126,8 +135,8 @@ struct Resources {
     frame: u64,
 }
 
-/// The most photo textures kept: the compare view's four plus a couple to spare.
-const KEEP: usize = 6;
+/// The most photo textures kept: the compare view's four, with both overlays.
+const KEEP: usize = 8;
 
 /// Marks a context whose window draws overlays on the GPU.
 #[derive(Debug, Clone, Copy)]
@@ -235,6 +244,10 @@ impl Overlay {
             self.image.as_raw().as_ptr() as usize,
             u32::try_from(w).unwrap_or(0),
             u32::try_from(h).unwrap_or(0),
+            match self.mode {
+                Mode::Peaking => 0,
+                Mode::Clipping => 1,
+            },
         )
     }
 
@@ -296,6 +309,17 @@ impl egui_wgpu::CallbackTrait for Overlay {
         r.frame += 1;
         let frame = r.frame;
         let key = self.key();
+        // Larger than the GPU can hold (a full preview on a small GPU): no overlay.
+        let max = device.limits().max_texture_dimension_2d;
+        if key.1 == 0 || key.2 == 0 || key.1 > max || key.2 > max {
+            return Vec::new();
+        }
+        if r.images
+            .get(&key)
+            .is_some_and(|e| !Arc::ptr_eq(&e.4, &self.image))
+        {
+            r.images.remove(&key);
+        }
         if !r.images.contains_key(&key) {
             // Room first: drop the least recently used.
             while r.images.len() >= KEEP {
@@ -356,7 +380,8 @@ impl egui_wgpu::CallbackTrait for Overlay {
                     },
                 ],
             });
-            r.images.insert(key, (texture, buffer, bind, frame));
+            r.images
+                .insert(key, (texture, buffer, bind, frame, self.image.clone()));
         }
         if let Some(e) = r.images.get_mut(&key) {
             e.3 = frame;
