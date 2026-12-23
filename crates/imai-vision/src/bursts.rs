@@ -145,9 +145,8 @@ pub fn split_moments(burst: &[&Frame]) -> Vec<Option<Split>> {
         // The camera writing its pre-capture buffer after the full press is not the
         // photographer pausing: the frames before and after the press are one moment.
         let press = burst[k - 1].pre_capture && !burst[k].pre_capture;
-        let paused = !press
-            && g >= MOMENT_PAUSE_MIN
-            && usual.is_none_or(|u| g >= MOMENT_PAUSE_FACTOR * u);
+        let paused =
+            !press && g >= MOMENT_PAUSE_MIN && usual.is_none_or(|u| g >= MOMENT_PAUSE_FACTOR * u);
         if paused {
             out[k] = Some(Split::Pause {
                 gap: g,
