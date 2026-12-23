@@ -67,6 +67,8 @@ pub struct Analysis {
     pub suggest: bool,
     /// When places were last worked out.
     worked_out: std::time::Instant,
+    /// The photos (count, metadata read) the saved measurements were last applied to.
+    cache_applied: Option<(usize, bool)>,
 }
 
 /// How often places are worked out again while measurements stream in.
@@ -92,6 +94,7 @@ impl Analysis {
             generation: 0,
             suggest: true,
             worked_out: std::time::Instant::now(),
+            cache_applied: None,
         }
     }
 
@@ -127,8 +130,10 @@ impl Analysis {
             self.measured.insert(id, m);
             self.dirty = true;
         }
-        // Saved measurements for photos now known.
-        if !self.cached.is_empty() {
+        // Saved measurements for photos now known (once per change in the photos).
+        let photos_key = (photos.len(), ready);
+        if !self.cached.is_empty() && self.cache_applied != Some(photos_key) {
+            self.cache_applied = Some(photos_key);
             for p in photos {
                 if !self.measured.contains_key(&p.id)
                     && let Some(m) = self.cached.get(&crate::session::photo_id(p))
@@ -269,6 +274,13 @@ impl Analysis {
             })
             .collect();
         self.scorer.want(jobs);
+    }
+
+    /// Works everything out again on the next tick (the photos were re-sorted).
+    pub fn invalidate(&mut self) {
+        self.key = None;
+        self.plan = None;
+        self.cache_applied = None;
     }
 
     /// Sets what was measured for a photo, as if the scorer had (tests, and a photo measured

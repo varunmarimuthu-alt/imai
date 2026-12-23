@@ -144,6 +144,9 @@ impl Viewer {
             };
             edits.push((session::key(p), Edit::Decide(Some(d))));
         }
+        // The photo after the moment as the filmstrip stands now: once decided, the moment's
+        // frames may leave it (under the Unmarked filter, say).
+        let next = self.after(&frames);
         let all = self.all_photos();
         self.cull.apply(edits, &all);
         let rejected = frames.len() - 1 - kept;
@@ -158,7 +161,7 @@ impl Viewer {
         } else {
             format!("Kept {name}; rejected the other {rejected}")
         };
-        if let Some(next) = self.after(&frames) {
+        if let Some(next) = next {
             self.go(next);
         }
         self.note = Some(note);
@@ -207,21 +210,34 @@ impl Viewer {
         }
     }
 
-    /// The frame Compare pins: the one pinned with Shift+C, else the suggested frame, else the
-    /// sharpest measured so far, else the moment's first frame.
-    pub fn pinned(&self) -> Option<usize> {
+    /// The frame Compare pins, among the frames the filter shows: the one pinned with Shift+C,
+    /// else the suggested frame, else the sharpest measured so far, else the first.
+    pub fn pinned(&mut self) -> Option<usize> {
         let View::Compare { pinned, .. } = self.view else {
             return None;
         };
-        let frames = self.analysis.moment_frames(self.cur);
+        let shown: std::collections::HashSet<usize> = self.order().iter().copied().collect();
+        let frames: Vec<usize> = self
+            .analysis
+            .moment_frames(self.cur)
+            .into_iter()
+            .filter(|j| shown.contains(j))
+            .collect();
         pinned
             .filter(|p| frames.contains(p))
-            .or_else(|| self.analysis.suggested_in(self.cur))
             .or_else(|| {
+                self.analysis
+                    .suggested_in(self.cur)
+                    .filter(|s| frames.contains(s))
+            })
+            .or_else(|| {
+                // The sharpest frame the filter shows.
                 frames
                     .iter()
                     .copied()
-                    .find(|&j| self.analysis.place(j).and_then(|p| p.rank) == Some(1))
+                    .filter_map(|j| self.analysis.place(j).and_then(|p| p.rank).map(|r| (r, j)))
+                    .min()
+                    .map(|(_, j)| j)
             })
             .or_else(|| frames.first().copied())
     }

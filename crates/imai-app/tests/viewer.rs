@@ -178,7 +178,8 @@ fn zoom_toggles_and_space_peeks_at_100_percent() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num0);
     h.step();
     assert_eq!(h.state().viewer.as_ref().unwrap().zoom.scale, None);
-    // Hold Space: a peek at 100 %, released back to fit.
+    // Hold Space (chosen in Settings): a peek at 100 %, released back to fit.
+    h.state_mut().settings.space_peek = true;
     h.input_mut().events.push(egui::Event::Key {
         key: egui::Key::Space,
         physical_key: None,
@@ -488,6 +489,7 @@ fn space_peek_ends_when_something_else_takes_the_keyboard() {
     let f = make_folder(10);
     let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
     wait_ready(&mut h);
+    h.state_mut().settings.space_peek = true;
     h.input_mut().events.push(egui::Event::Key {
         key: egui::Key::Space,
         physical_key: None,
@@ -1035,14 +1037,60 @@ fn the_last_pass_flags_the_softer_of_two_picks_and_can_put_it_last() {
     h.step();
     assert!(h.query_all_by_label("Last pass").next().is_some());
     h.get_by_label_contains("another pick of this moment is sharper");
-    assert!(h.query_all_by_label_contains("still undecided").count() >= 3);
+    h.get_by_label_contains("still undecided: go to the first");
     h.get_by_label("Show flagged picks at the end of the filmstrip")
         .click();
     h.step();
     h.step();
+    {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        assert!(v.flagged_last.contains(&2));
+        assert_eq!(v.order().last(), Some(&2));
+    }
+    // Rejected after the review, it goes back into place.
+    h.state_mut().viewer.as_mut().unwrap().go(2);
+    h.key_press(egui::Key::X);
+    h.step();
     let v = h.state_mut().viewer.as_mut().unwrap();
-    assert!(v.flagged_last.contains(&2));
-    assert_eq!(v.order().last(), Some(&2));
+    v.reorder();
+    assert_eq!(v.order().get(2), Some(&2));
+    // Esc closes the review and the flags with it.
+    h.key_press(egui::Key::Escape);
+    h.step();
+    assert!(h.state().viewer.as_ref().unwrap().flagged_last.is_empty());
+}
+
+#[test]
+fn space_backspace_and_delete_work_as_in_imai_1() {
+    let _serial = serial();
+    let f = make_folder(6);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.key_press(egui::Key::Space);
+    h.step();
+    assert_eq!(
+        h.state().viewer.as_ref().unwrap().cur,
+        1,
+        "Space: next photo"
+    );
+    assert!(!h.state().viewer.as_ref().unwrap().peeking);
+    h.key_press(egui::Key::Backspace);
+    h.step();
+    assert_eq!(
+        h.state().viewer.as_ref().unwrap().cur,
+        0,
+        "Backspace: the photo before"
+    );
+    h.key_press(egui::Key::Delete);
+    h.step();
+    h.key_press(egui::Key::Escape); // where keepers go: later
+    h.step();
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(
+        v.cull.marks(&v.lib.photos[0]).decision,
+        Some(Decision::Reject)
+    );
 }
 
 #[test]

@@ -105,6 +105,8 @@ pub struct Settings {
     pub peaking_colour: PeakingColour,
     /// Focus peaking's sensitivity.
     pub peaking_sensitivity: imai_vision::overlay::Sensitivity,
+    /// Hold Space to peek at 100 %; off, Space goes to the next photo (Imai 1's default).
+    pub space_peek: bool,
     /// The first pass: suggest each moment's sharpest frame and mark soft frames.
     pub first_pass: bool,
     /// …and also reject the soft frames, moved to the end of the filmstrip until confirmed.
@@ -202,6 +204,7 @@ impl Default for Settings {
             burst_gap: imai_vision::BURST_GAP_DEFAULT,
             peaking_colour: PeakingColour::default(),
             peaking_sensitivity: imai_vision::overlay::Sensitivity::default(),
+            space_peek: false,
             first_pass: true,
             first_pass_rejects: false,
         }

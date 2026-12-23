@@ -51,25 +51,25 @@ fn f1_and_question_mark_toggle_the_shortcuts_sheet() {
     let mut h = harness(egui::Theme::Dark);
     h.run();
     assert!(
-        h.query_by_label("Peek at 100 % at the focus point")
+        h.query_by_label("Peek at 100 % (when chosen in Settings)")
             .is_none()
     );
     h.key_press(egui::Key::F1);
     h.run();
     assert!(
-        h.query_by_label("Peek at 100 % at the focus point")
+        h.query_by_label("Peek at 100 % (when chosen in Settings)")
             .is_some()
     );
     h.key_press(egui::Key::F1);
     h.run();
     assert!(
-        h.query_by_label("Peek at 100 % at the focus point")
+        h.query_by_label("Peek at 100 % (when chosen in Settings)")
             .is_none()
     );
     h.key_press(egui::Key::Questionmark);
     h.run();
     assert!(
-        h.query_by_label("Peek at 100 % at the focus point")
+        h.query_by_label("Peek at 100 % (when chosen in Settings)")
             .is_some()
     );
 }
@@ -96,7 +96,7 @@ fn close_button_hides_the_shortcuts_sheet() {
     h.get_by_role_and_label(Role::Button, "Close").click();
     h.run();
     assert!(
-        h.query_by_label("Peek at 100 % at the focus point")
+        h.query_by_label("Peek at 100 % (when chosen in Settings)")
             .is_none()
     );
 }

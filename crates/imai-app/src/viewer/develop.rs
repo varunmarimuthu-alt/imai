@@ -30,14 +30,35 @@ impl Viewer {
             return;
         }
         self.raw_render = Some(id);
-        if self.rendered.contains_key(&id) || self.render_rx.is_some() {
-            return;
+        match self.rendered.get(&id) {
+            Some(Ok(_)) => {
+                self.note = Some("Rendered from the raw data (R: back to the preview)".to_owned());
+                return;
+            }
+            Some(Err(e)) => {
+                self.note = Some(format!("Could not render from the raw data: {e}"));
+                return;
+            }
+            None => {}
         }
         if p.kind == crate::library::Kind::Jpeg {
             self.rendered
                 .insert(id, Err("a JPEG has no raw data".to_owned()));
+            self.note =
+                Some("Could not render from the raw data: a JPEG has no raw data".to_owned());
             return;
         }
+        if self.render_rx.is_some() {
+            // One render at a time: this one follows the one under way.
+            self.render_next = Some(id);
+            self.note = Some("Rendering from the raw data after the frame before…".to_owned());
+            return;
+        }
+        self.start_render(ctx, &p);
+    }
+
+    fn start_render(&mut self, ctx: &egui::Context, p: &crate::library::Photo) {
+        let id = p.id;
         let (path, mode, bytes) = (p.path.clone(), self.mode, self.card_bytes.clone());
         let (tx, rx) = mpsc::channel();
         let ctx2 = ctx.clone();
@@ -61,7 +82,8 @@ impl Viewer {
         }
     }
 
-    /// Takes in a finished render (each frame).
+    /// Takes in a finished render (each frame), and starts the one waiting, if R is still on
+    /// for it.
     pub(super) fn render_tick(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.render_rx else { return };
         match rx.try_recv() {
@@ -80,6 +102,13 @@ impl Viewer {
                     });
                 }
                 self.rendered.insert(id, r);
+                if let Some(next) = self.render_next.take()
+                    && self.raw_render == Some(next)
+                    && !self.rendered.contains_key(&next)
+                    && let Some(p) = self.lib.photos.iter().find(|p| p.id == next).cloned()
+                {
+                    self.start_render(ctx, &p);
+                }
             }
             Err(mpsc::TryRecvError::Disconnected) => self.render_rx = None,
             Err(mpsc::TryRecvError::Empty) => {}

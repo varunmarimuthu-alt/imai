@@ -228,6 +228,8 @@ pub struct Viewer {
     /// RAW renders by photo id.
     rendered: HashMap<usize, develop::Rendered>,
     render_rx: Option<Receiver<(usize, Result<egui::ColorImage, String>)>>,
+    /// A photo waiting to be rendered after the one under way.
+    render_next: Option<usize>,
     /// Keep the zoom when moving to another photo (L); off, each photo opens at fit.
     pub zoom_lock: bool,
     /// The photo was changed since the folder opened.
@@ -238,6 +240,10 @@ pub struct Viewer {
     pub flagged_last: std::collections::HashSet<usize>,
     /// Filters by ISO, lens and capture time, on top of the decision filter.
     pub facets: passes::Facets,
+    /// Counts re-sorts of the photos, so state held by index elsewhere can be dropped.
+    pub sort_generation: u64,
+    /// The folder's ISO and time ranges and lenses, for the filters (worked out once).
+    facet_ranges: Option<(passes::Ranges, Vec<String>)>,
     /// Single photo, or one of the moment views (compare, survey, burst).
     pub view: views::View,
     /// Where each tile of a moment view was drawn in the last frame, with its photo (tests).
@@ -412,11 +418,14 @@ impl Viewer {
             raw_render: None,
             rendered: HashMap::new(),
             render_rx: None,
+            render_next: None,
             zoom_lock: true,
             moved: false,
             soft_last: false,
             flagged_last: std::collections::HashSet::new(),
             facets: passes::Facets::default(),
+            sort_generation: 0,
+            facet_ranges: None,
             view: views::View::Single,
             view_tiles: Vec::new(),
             analysis: crate::analysis::Analysis::new(scorer, saved_analysis.as_deref()),
@@ -523,7 +532,15 @@ impl Viewer {
                         .get(i)
                         .is_some_and(|p| self.cull.marks(p).decision.is_none())
             };
-            let flagged = |i: usize| self.flagged_last.contains(&i);
+            // Flagged picks stay at the end only while they are still picked.
+            let flagged = |i: usize| {
+                self.flagged_last.contains(&i)
+                    && self
+                        .lib
+                        .photos
+                        .get(i)
+                        .is_some_and(|p| self.cull.marks(p).decision == Some(Decision::Pick))
+            };
             let (mut main, mut end_soft, mut end_flagged) = (Vec::new(), Vec::new(), Vec::new());
             for i in shown {
                 if flagged(i) {
@@ -713,8 +730,20 @@ impl Viewer {
         self.standalone = s;
         let id = self.current().map(|p| p.id);
         self.lib.apply_standalone(s);
+        self.resorted();
         self.reorder();
         self.reselect(id);
+    }
+
+    /// The photos were re-sorted: state held by index (the last pass's flags, a moment view,
+    /// a RAW render shown) no longer names the same photos, so it is cleared, and the
+    /// analysis works its places out again.
+    fn resorted(&mut self) {
+        self.sort_generation += 1;
+        self.flagged_last.clear();
+        self.view = views::View::Single;
+        self.analysis.invalidate();
+        self.facet_ranges = None;
     }
 
     /// Changes the cache size.
@@ -838,12 +867,19 @@ impl Viewer {
                 .get(i)
                 .is_some_and(|p| v.cull.marks(p).decision.is_none())
         };
-        let at = order.iter().position(|&i| i == cur).unwrap_or(0);
+        // From the photo after this one; from where this one would be if the filter hides it.
+        let at = pipeline::position_in(&order, cur);
+        let from = if order.get(at) == Some(&cur) {
+            at + 1
+        } else {
+            at
+        };
         let next = order
             .iter()
             .copied()
-            .skip(at + 1)
-            .chain(order.iter().copied().take(at))
+            .skip(from)
+            .chain(order.iter().copied().take(from))
+            .filter(|&i| i != cur)
             .find(|&i| undecided(self, i));
         match next {
             Some(i) => self.go(i),
@@ -893,9 +929,13 @@ impl Viewer {
         if finished && !self.ready {
             let id = self.current().map(|p| p.id);
             self.lib.finish(self.standalone);
+            self.resorted();
             self.reorder();
             self.reselect(id);
             self.ready = true;
+            // Places by index are worked out again for the sorted photos before resuming.
+            self.analysis_tick(ctx);
+            self.reorder();
             self.resume_at_first_undecided();
             tracing::info!(
                 photos = self.lib.photos.len(),

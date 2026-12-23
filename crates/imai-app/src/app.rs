@@ -523,6 +523,10 @@ impl ImaiApp {
                 self.close_summary();
             } else if self.scorecard.is_some() {
                 self.scorecard = None;
+            } else if self.last_pass.is_some() {
+                self.close_last_pass();
+            } else if self.show_filters {
+                self.show_filters = false;
             } else if let Some(v) = &mut self.viewer {
                 if v.view != crate::viewer::views::View::Single && v.zoom.scale.is_none() {
                     v.view = crate::viewer::views::View::Single;
@@ -575,10 +579,13 @@ impl ImaiApp {
         let advance = self.settings.auto_advance;
         let Some(v) = &mut self.viewer else { return };
         let k = |key: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
-        if k(Key::ArrowRight) || k(Key::ArrowDown) {
+        // Space: the next photo, as in Imai 1; held, a peek at 100 % when that is chosen in
+        // Settings. Backspace: the photo before.
+        let space_next = !self.settings.space_peek && k(Key::Space);
+        if k(Key::ArrowRight) || k(Key::ArrowDown) || space_next {
             v.next();
         }
-        if k(Key::ArrowLeft) || k(Key::ArrowUp) {
+        if k(Key::ArrowLeft) || k(Key::ArrowUp) || k(Key::Backspace) {
             v.prev();
         }
         if k(Key::Home) {
@@ -602,7 +609,7 @@ impl ImaiApp {
         if k(Key::P) {
             v.decide(Some(Decision::Pick), advance);
         }
-        if k(Key::X) {
+        if k(Key::X) || k(Key::Delete) {
             v.decide(Some(Decision::Reject), advance);
         }
         if k(Key::U) {
@@ -711,7 +718,7 @@ impl ImaiApp {
         if zfit {
             v.fit();
         }
-        v.peeking = space;
+        v.peeking = space && self.settings.space_peek;
     }
 
     fn toggle_panel(&mut self, name: &str) {
@@ -1762,7 +1769,12 @@ impl ImaiApp {
             ("V".into(), "Survey the whole moment"),
             ("B".into(), "The whole burst, moment by moment"),
             ("Z".into(), "Fit ↔ 100 % at the focus point"),
-            ("Space (hold)".into(), "Peek at 100 % at the focus point"),
+            ("Space  Backspace".into(), "Next / previous photo"),
+            (
+                "Space (hold)".into(),
+                "Peek at 100 % (when chosen in Settings)",
+            ),
+            ("Delete".into(), "Reject, like X"),
             ("F".into(), "Fit"),
             (
                 format!(
@@ -1990,6 +2002,10 @@ impl ImaiApp {
                 .small()
                 .color(p.text2),
             );
+                    ui.checkbox(
+                        &mut s.space_peek,
+                        "Hold Space to peek at 100 % (Space is then not “next photo”)",
+                    );
                     ui.checkbox(
                         &mut s.first_pass,
                         "First pass: suggest each moment's sharpest frame and mark soft frames",
@@ -2384,8 +2400,14 @@ impl ImaiApp {
                 let program = "open";
                 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                 let program = "xdg-open";
-                if let Err(e) = std::process::Command::new(program).arg(&dir).spawn() {
-                    tracing::warn!(op = "show_output", error = %e, "file manager not started");
+                // Waited for on this thread, so no finished process is left behind.
+                match std::process::Command::new(program).arg(&dir).spawn() {
+                    Ok(mut child) => {
+                        let _ = child.wait();
+                    }
+                    Err(e) => {
+                        tracing::warn!(op = "show_output", error = %e, "file manager not started");
+                    }
                 }
             });
     }
@@ -2404,36 +2426,29 @@ impl ImaiApp {
         }
     }
 
-    /// The last pass's review (Ctrl+L): each flagged photo with its warnings; click one to go
-    /// there.
+    /// The last pass's review (Ctrl+L): each flagged pick with its warnings, and how many
+    /// photos are undecided; click one to go there.
     fn last_pass_window(&mut self, ctx: &egui::Context) {
-        let Some(mut review) = self.last_pass.clone() else {
+        let Some(mut review) = self.last_pass.take() else {
             return;
         };
+        // Made before the photos were re-sorted: its indexes name other photos now.
+        if self
+            .viewer
+            .as_ref()
+            .is_none_or(|v| v.sort_generation != review.sort_generation)
+        {
+            self.close_last_pass();
+            return;
+        }
         let p = theme::current(ctx);
-        let names: Vec<(usize, String)> = self.viewer.as_ref().map_or_else(Vec::new, |v| {
-            review
-                .items
-                .iter()
-                .map(|(i, _)| {
-                    (
-                        *i,
-                        v.lib
-                            .photos
-                            .get(*i)
-                            .map(|p| p.name.clone())
-                            .unwrap_or_default(),
-                    )
-                })
-                .collect()
-        });
         let mut go = None;
         let mut picks_last = review.picks_last;
         let icon = self.icons.info.clone();
         let anchor = (Align2::RIGHT_TOP, Vec2::new(-2.0 * UNIT, 8.0 * UNIT));
         let open = floating(ctx, "Last pass", &icon, anchor, |ui| {
             ui.set_width(56.0 * UNIT);
-            if review.items.is_empty() {
+            if review.items.is_empty() && review.undecided.is_empty() {
                 ui.label(
                     "Nothing to look at again: every pick checks out and nothing is undecided.",
                 );
@@ -2445,23 +2460,36 @@ impl ImaiApp {
                 .map(|(k, n)| format!("{n} {k}"))
                 .collect();
             ui.label(RichText::new(summary.join("  ·  ")).small().color(p.text2));
-            ui.checkbox(
-                &mut picks_last,
-                "Show flagged picks at the end of the filmstrip",
-            );
-            ui.add_space(UNIT / 2.0);
-            egui::ScrollArea::vertical()
-                .max_height(40.0 * UNIT)
-                .show(ui, |ui| {
-                    for ((i, words), (_, name)) in review.items.iter().zip(&names) {
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.link(name).clicked() {
-                                go = Some(*i);
-                            }
-                            ui.label(RichText::new(words.join("; ")).small().color(p.text2));
-                        });
-                    }
-                });
+            if !review.undecided.is_empty() {
+                let n = review.undecided.len();
+                let text = format!(
+                    "{n} photo{} still undecided: go to the first",
+                    if n == 1 { "" } else { "s" }
+                );
+                if ui.link(text).clicked() {
+                    go = review.undecided.first().copied();
+                }
+            }
+            if !review.items.is_empty() {
+                ui.checkbox(
+                    &mut picks_last,
+                    "Show flagged picks at the end of the filmstrip",
+                );
+                ui.add_space(UNIT / 2.0);
+                let row_h = ui.text_style_height(&egui::TextStyle::Body) + UNIT / 2.0;
+                egui::ScrollArea::vertical()
+                    .max_height(40.0 * UNIT)
+                    .show_rows(ui, row_h, review.items.len(), |ui, rows| {
+                        for (i, name, words) in &review.items[rows] {
+                            ui.horizontal(|ui| {
+                                if ui.link(name).clicked() {
+                                    go = Some(*i);
+                                }
+                                ui.label(RichText::new(words.join("; ")).small().color(p.text2));
+                            });
+                        }
+                    });
+            }
             ui.label(
                 RichText::new("Suggestions only: nothing changes until you decide.")
                     .small()
@@ -2481,13 +2509,18 @@ impl ImaiApp {
         if open {
             self.last_pass = Some(review);
         } else {
-            self.last_pass = None;
-            if let Some(v) = &mut self.viewer
-                && !v.flagged_last.is_empty()
-            {
-                v.flagged_last.clear();
-                v.reorder();
-            }
+            self.close_last_pass();
+        }
+    }
+
+    /// Closes the last pass's review and puts flagged picks back in place.
+    fn close_last_pass(&mut self) {
+        self.last_pass = None;
+        if let Some(v) = &mut self.viewer
+            && !v.flagged_last.is_empty()
+        {
+            v.flagged_last.clear();
+            v.reorder();
         }
     }
 
@@ -2500,8 +2533,7 @@ impl ImaiApp {
         };
         let p = theme::current(ctx);
         let mut f = v.facets.clone();
-        let (iso_range, time_range) = v.ranges();
-        let lenses = v.lenses();
+        let ((iso_range, time_range), lenses) = v.facet_ranges();
         let icon = self.icons.info.clone();
         let anchor = (Align2::CENTER_TOP, Vec2::new(0.0, 8.0 * UNIT));
         let mut clear = false;
@@ -2552,10 +2584,14 @@ impl ImaiApp {
                             let mut on = f.time.is_some();
                             ui.checkbox(&mut on, "");
                             let (a, b) = f.time.unwrap_or((t0, t1));
-                            // Minutes from the first capture.
-                            let span = ((t1 - t0) / 60.0).ceil();
-                            let (mut ma, mut mb) =
-                                (((a - t0) / 60.0).floor(), ((b - t0) / 60.0).ceil());
+                            // Whole minutes from the first capture: the start of minute `ma`
+                            // to the end of minute `mb`. Stored as times and read back by
+                            // rounding, so the values hold still from frame to frame.
+                            let span = ((t1 - t0) / 60.0).floor();
+                            let (mut ma, mut mb) = (
+                                ((a - t0) / 60.0).round().clamp(0.0, span),
+                                ((b - t0 - MINUTE_END) / 60.0).round().clamp(0.0, span),
+                            );
                             ui.add_enabled(
                                 on,
                                 egui::DragValue::new(&mut ma)
@@ -2571,7 +2607,7 @@ impl ImaiApp {
                             );
                             f.time = on.then(|| {
                                 let (x, y) = (ma.min(mb), ma.max(mb));
-                                (t0 + x * 60.0, (t0 + y * 60.0 + 59.999).min(t1))
+                                (t0 + x * 60.0, t0 + y * 60.0 + MINUTE_END)
                             });
                         } else {
                             ui.label(RichText::new("one moment only").color(p.text2));
@@ -3345,6 +3381,9 @@ fn count(n: usize, one: &str, many: &str) -> String {
         if n == 1 { one } else { many }
     )
 }
+
+/// The last instant of a minute, in seconds from its start (the time filter's end).
+const MINUTE_END: f64 = 59.999;
 
 /// Seconds (as `captured_seconds`) as "14:06".
 fn clock(t: f64) -> String {

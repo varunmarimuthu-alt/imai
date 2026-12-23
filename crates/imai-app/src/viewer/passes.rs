@@ -63,8 +63,12 @@ pub type Ranges = (Option<(u32, u32)>, Option<(f64, f64)>);
 /// The last pass's review: picks that may need a second look, and photos still undecided.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Review {
-    /// Each flagged photo (index) and its warnings in words, in filmstrip order.
-    pub items: Vec<(usize, Vec<String>)>,
+    /// Each flagged pick (index), its name and its warnings in words, in filmstrip order.
+    pub items: Vec<(usize, String, Vec<String>)>,
+    /// Photos still undecided (indexes), in filmstrip order.
+    pub undecided: Vec<usize>,
+    /// The photos' sort generation when the review was made: a re-sort makes it stale.
+    pub sort_generation: u64,
     /// How many photos each kind of warning flagged: (kind, count).
     pub counts: Vec<(&'static str, usize)>,
     /// Flagged picks shown at the end of the filmstrip.
@@ -146,9 +150,15 @@ impl Viewer {
         };
         let order = self.order().to_vec();
         let mut out = Vec::new();
+        let mut undecided = Vec::new();
         for i in order {
             let w = &warnings[i];
             if w.is_empty() {
+                continue;
+            }
+            if w.iter().all(|x| *x == Warning::Undecided) {
+                count("undecided");
+                undecided.push(i);
                 continue;
             }
             let words: Vec<String> = w
@@ -171,16 +181,24 @@ impl Viewer {
                             "blown highlights",
                             format!("picked with {:.1} % blown highlights", c * 100.0),
                         ),
-                        Warning::Undecided => ("undecided", "still undecided".to_owned()),
+                        Warning::Undecided => ("undecided", "undecided".to_owned()),
                     };
                     count(kind);
                     text
                 })
                 .collect();
-            out.push((i, words));
+            let name = self
+                .lib
+                .photos
+                .get(i)
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+            out.push((i, name, words));
         }
         Review {
             items: out,
+            undecided,
+            sort_generation: self.sort_generation,
             counts,
             picks_last: false,
         }
@@ -190,17 +208,25 @@ impl Viewer {
     pub fn set_flagged_last(&mut self, review: &Review, on: bool) {
         self.flagged_last.clear();
         if on {
-            for (i, words) in &review.items {
+            for (i, _, _) in &review.items {
                 let picked = self
                     .lib
                     .photos
                     .get(*i)
                     .is_some_and(|p| self.cull.marks(p).decision == Some(Decision::Pick));
-                if picked && !words.iter().all(|w| w == "still undecided") {
+                if picked {
                     self.flagged_last.insert(*i);
                 }
             }
         }
+    }
+
+    /// The folder's ranges and lenses for the filters, worked out once per sort.
+    pub fn facet_ranges(&mut self) -> (Ranges, Vec<String>) {
+        if self.facet_ranges.is_none() || !self.ready {
+            self.facet_ranges = Some((self.ranges(), self.lenses()));
+        }
+        self.facet_ranges.clone().unwrap_or_default()
     }
 
     /// The lenses in the folder, most used first (for the filter).

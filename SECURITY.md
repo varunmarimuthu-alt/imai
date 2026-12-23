@@ -128,7 +128,8 @@ findings. Dependabot proposes updates for Cargo and GitHub Actions.
 
 - **The system's file manager**, only when you choose *Show output folder* (Ctrl+E): `explorer`
   on Windows, `xdg-open` on Linux, `open` on macOS, given the output folder's path. Nothing
-  else is passed, and Imai does not wait for it.
+  else is passed. A worker thread waits for it to exit, so no finished process is left behind;
+  the window never waits.
 
 No part of Part 5 (sharpness, moments, the passes, peaking, clipping, the RAW render) uses the
 network or writes outside Imai's data folder; the overlays only read pixels already decoded.
