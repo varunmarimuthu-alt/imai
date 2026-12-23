@@ -115,6 +115,11 @@ impl Scorer {
         self.shared.ready.notify_all();
     }
 
+    /// How many photos are waiting to be measured.
+    pub fn queued(&self) -> usize {
+        self.shared.queue.lock().map_or(0, |q| q.len())
+    }
+
     /// Results since the last call: (photo id, what was measured, or `None` if it could not
     /// be).
     pub fn poll(&self) -> Vec<(usize, Option<Measured>)> {

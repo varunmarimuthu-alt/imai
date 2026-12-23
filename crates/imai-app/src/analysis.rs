@@ -65,8 +65,9 @@ pub struct Analysis {
     members: HashMap<usize, Vec<usize>>,
     /// What `places` was worked out from: (photos, ready, gap in ms, measured, suggest).
     key: Option<(usize, bool, u64, usize, bool)>,
-    /// What the scorer was last asked for: (current, photos, ready, moments known).
-    plan: Option<(usize, usize, bool, usize)>,
+    /// What the scorer was last asked for: (current moment, current photo / stretch, photos,
+    /// ready, moments known, the scorer running low).
+    plan: Option<(usize, usize, usize, bool, usize, bool)>,
     /// New measurements not yet saved.
     pub dirty: bool,
     /// Counts each time places are worked out again.
@@ -78,6 +79,11 @@ pub struct Analysis {
     /// The photos (count, metadata read) the saved measurements were last applied to.
     cache_applied: Option<(usize, bool)>,
 }
+
+/// The most photos handed to the scorer at once; it is given more as it runs low.
+const PLAN_AHEAD: usize = 96;
+/// How far the current photo may move before the scorer's order is planned again.
+const PLAN_STRETCH: usize = 16;
 
 /// How often places are worked out again while measurements stream in.
 const RECOMPUTE_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
@@ -178,7 +184,18 @@ impl Analysis {
             self.worked_out = std::time::Instant::now();
             changed = true;
         }
-        let plan = (cur, photos.len(), ready, self.members.len());
+        // Plan again when the current moment changes, the current photo moves a stretch, or the
+        // scorer runs low: not on every key press (planning sorts every unmeasured photo).
+        let here = self.places.get(cur).map_or(usize::MAX, |p| p.moment);
+        let low = self.scorer.queued() < PLAN_AHEAD / 4;
+        let plan = (
+            here,
+            cur / PLAN_STRETCH,
+            photos.len(),
+            ready,
+            self.members.len(),
+            low,
+        );
         if self.plan != Some(plan) {
             self.plan = Some(plan);
             self.ask(photos, cur);
@@ -273,6 +290,7 @@ impl Analysis {
         });
         let jobs = idx
             .into_iter()
+            .take(PLAN_AHEAD)
             .map(|i| {
                 let p = &photos[i];
                 let focus = p
