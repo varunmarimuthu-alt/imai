@@ -19,9 +19,14 @@ path = "src/main.rs"
 default = []
 # Adds `inspect --histogram` (true RAW histogram via rawler).
 full-decode = ["imai-raw/full-decode"]
+# Runs the identification models (ONNX Runtime, loaded at run time).
+onnx = ["imai-id/onnx"]
+# Opt-in network: GBIF records near a place, model downloads.
+online = ["imai-id/online"]
 
 [dependencies]
 anyhow.workspace = true
+imai-id.workspace = true
 imai-raw.workspace = true
 serde.workspace = true
 serde_json.workspace = true

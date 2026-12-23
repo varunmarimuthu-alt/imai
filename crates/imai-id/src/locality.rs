@@ -1,0 +1,147 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! From a place to soft priors for every ready group: the gazetteer finds the town (from GPS or
+//! typed text), each group's country list (or, opt-in, GBIF records within 100 km) gives what
+//! is expected there.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+use crate::IdError;
+use crate::lists::{self, Fetch, SpeciesList};
+use crate::pack::{Group, GroupState, Pack};
+use crate::places::{Gazetteer, Place};
+
+/// Radius for nearby records.
+pub const NEARBY_KM: u32 = 100;
+
+struct GroupLists {
+    countries: HashMap<String, Vec<usize>>,
+    gbif_keys: HashMap<u64, Vec<usize>>,
+    taxon: Option<u64>,
+    species: usize,
+}
+
+/// The place data of an installed pack.
+pub struct Locality {
+    gazetteer: Option<Gazetteer>,
+    country_names: BTreeMap<String, String>,
+    groups: BTreeMap<Group, GroupLists>,
+}
+
+/// The lists chosen for one place.
+#[derive(Debug, Clone, Default)]
+pub struct PlacePriors {
+    /// The town, when known.
+    pub place: Option<Place>,
+    /// Log priors per group.
+    pub priors: BTreeMap<Group, Vec<f32>>,
+    /// The list used per group, for display ("Recorded in India (GBIF)").
+    pub lists: BTreeMap<Group, String>,
+}
+
+impl Locality {
+    /// Reads the gazetteer and every ready group's lists.
+    ///
+    /// # Errors
+    /// If a listed file cannot be read.
+    pub fn load(pack: &Pack) -> Result<Self, IdError> {
+        let m = &pack.manifest;
+        let text = |n: &str| -> Result<String, IdError> {
+            String::from_utf8(std::fs::read(pack.path(n))?)
+                .map_err(|_| IdError::Pack(format!("{n} is not UTF-8")))
+        };
+        let gazetteer = m
+            .gazetteer
+            .as_deref()
+            .map(|g| Gazetteer::from_csv(&text(g)?))
+            .transpose()?;
+        let mut groups = BTreeMap::new();
+        for spec in &m.groups {
+            if pack.groups.get(&spec.group) != Some(&GroupState::Ready) {
+                continue;
+            }
+            let countries = match &spec.country_lists {
+                Some(c) => lists::load_country_lists(&text(c)?)?,
+                None => HashMap::new(),
+            };
+            let gbif_keys = match &spec.gbif_keys {
+                Some(k) => lists::load_gbif_keys(&text(k)?),
+                None => HashMap::new(),
+            };
+            let species = crate::csv::records(&text(&spec.species)?).1.len();
+            groups.insert(
+                spec.group,
+                GroupLists {
+                    countries,
+                    gbif_keys,
+                    taxon: spec.gbif_taxon_key,
+                    species,
+                },
+            );
+        }
+        Ok(Self {
+            gazetteer,
+            country_names: m.country_names.clone(),
+            groups,
+        })
+    }
+
+    /// Whether places can be used at all.
+    pub fn has_gazetteer(&self) -> bool {
+        self.gazetteer.is_some()
+    }
+
+    /// The town for GPS, or for typed text (the best match).
+    pub fn place(&self, gps: Option<(f64, f64)>, typed: Option<&str>) -> Option<Place> {
+        let g = self.gazetteer.as_ref()?;
+        if let Some((lat, lon)) = gps {
+            let (p, _) = g.nearest(lat, lon);
+            return Some(Place {
+                lat,
+                lon,
+                ..p.clone()
+            });
+        }
+        g.search(typed?, 1).into_iter().next()
+    }
+
+    /// Priors for every ready group at `place`. With `online` (opt-in), GBIF records within
+    /// 100 km come first, cached in the given folder.
+    pub fn priors(&self, place: &Place, online: Option<(&dyn Fetch, &Path)>) -> PlacePriors {
+        let mut out = PlacePriors {
+            place: Some(place.clone()),
+            ..PlacePriors::default()
+        };
+        let cname = self
+            .country_names
+            .get(&place.country.to_uppercase())
+            .map(String::as_str);
+        for (g, gl) in &self.groups {
+            let nearby: Option<SpeciesList> = match (online, gl.taxon) {
+                (Some((fetch, cache)), Some(taxon)) if !gl.gbif_keys.is_empty() => {
+                    lists::nearby_list(
+                        g.key(),
+                        taxon,
+                        place.lat,
+                        place.lon,
+                        &gl.gbif_keys,
+                        cache,
+                        Some(fetch),
+                        NEARBY_KM,
+                    )
+                }
+                _ => None,
+            };
+            let list = nearby.or_else(|| lists::country_list(&gl.countries, &place.country, cname));
+            if let Some(p) = lists::place_prior(gl.species, list.as_ref()) {
+                out.priors.insert(*g, p);
+            }
+            if let Some(l) = list {
+                out.lists.insert(*g, l.name);
+            }
+        }
+        out
+    }
+}
