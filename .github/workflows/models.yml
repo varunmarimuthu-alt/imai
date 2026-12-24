@@ -193,7 +193,7 @@ jobs:
         with: { python-version: "3.12" }
       - name: ONNX Runtime (DirectML build on Windows) and the Python engine's needs
         run: |
-          if [ "$RUNNER_OS" = Windows ]; then pkg=onnxruntime-directml==; lib=onnxruntime.dll; else pkg=onnxruntime==1.32.0; lib=libonnxruntime.so; fi
+          if [ "$RUNNER_OS" = Windows ]; then pkg=onnxruntime-directml==1.24.4; lib=onnxruntime.dll; else pkg=onnxruntime==1.32.0; lib=libonnxruntime.so; fi
           python -m pip install "$pkg" numpy==2.5.5 pillow==13.0.0
           capi=$(python -c "import onnxruntime, os; print(os.path.join(os.path.dirname(onnxruntime.__file__), 'capi'))")
           ls "$capi"
