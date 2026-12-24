@@ -1,6 +1,6 @@
 # Imai (c) 2026 Varun Marimuthu
 # SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
-# What the snapshot needs besides Python: reading AviList's spreadsheet, and exporting MegaDetector v5a with
+# What the snapshot needs besides Python: reading AviList's table (an R data file), and exporting MegaDetector v5a with
 # YOLOv5's own code (tools/export_detector.py). Versions that worked together on 2026-12-24.
 GitPython==3.2.1
 ipython==9.19.1
@@ -9,11 +9,11 @@ numpy==2.5.5
 onnx==1.24.0
 onnxruntime==1.32.0
 opencv-python-headless==5.1.0.95
-openpyxl==3.1.5
 pandas==3.1.2
 pillow==13.0.0
 psutil==7.2.2
 PyYAML==6.0.5
+pyreadr==0.5.9
 requests==2.34.2
 scipy==1.18.1
 seaborn==0.13.2

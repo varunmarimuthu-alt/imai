@@ -45,8 +45,9 @@ GBIF = "https://api.gbif.org/v1"
 GBIF_BACKBONE = "d7dddbf4-2cf0-4f39-9b2a-bb099caae36c"
 GEONAMES = "https://download.geonames.org/export/dump/"
 GEONAMES_FILES = ("cities1000.zip", "admin1CodesASCII.txt", "countryInfo.txt")
-AVILIST = {"url": "https://www.avilist.org/wp-content/uploads/2026/06/AviList-v2025b-10Jun2026-extended.xlsx",
-           "version": "v2025b"}
+# avilist.org refuses automated downloads, so the copy in CRAN's avilistr package is used, at a fixed commit.
+AVILIST = {"url": "https://raw.githubusercontent.com/cran/avilistr/32871967572ce6059164ce7d0613b33bd5a11e6e/data/avilist_2025.rda",
+           "sha256": "4b8287a7cc727b3dfdfaaccd6968dd4648bba4ba4196cb409d0a562bcef616a1", "version": "v2025"}
 BIRDS = "avilist-birds.csv"
 BIRD_FIELDS = ["code", "common", "scientific", "order", "family", "aliases"]
 # Files of earlier snapshots that a newer one replaces.
@@ -293,8 +294,7 @@ def plain(name: str) -> str:
 
 
 def avilist_rows(sheet) -> list[dict[str, str]]:
-    """AviList's living species from its spreadsheet's rows (the first row that names the columns, then the
-    list). The English name is eBird's, or AviList's own; the others are kept as aliases, so a folder named
+    """AviList's living species from its rows (the first that names the columns, then the list). The English name is eBird's, or AviList's own; the others are kept as aliases, so a folder named
     either way is understood. The code is eBird's species code, or one made from the scientific name."""
     rows = iter(sheet)
     head: dict[str, int] = {}
@@ -307,7 +307,7 @@ def avilist_rows(sheet) -> list[dict[str, str]]:
         raise SystemExit("AviList: no row names the columns")
 
     def column(prefix: str) -> int:
-        """Some columns carry the version they follow (English_name_Clements_v2025)."""
+        """Some columns carry the version they follow (English_name_Clements_v2024)."""
         found = [i for c, i in head.items() if c == prefix or c.startswith(prefix + "_v")]
         if len(found) != 1:
             raise SystemExit(f"AviList: {len(found)} columns named {prefix}")
@@ -340,12 +340,13 @@ def snapshot_birdlist(out: str, work: str) -> None:
     dest = os.path.join(out, BIRDS)
     if os.path.exists(dest):
         return
-    import openpyxl
-    book = os.path.join(work, "avilist.xlsx")
-    if not os.path.exists(book):
-        download(AVILIST["url"], book)
-    sheets = openpyxl.load_workbook(book, read_only=True, data_only=True).worksheets
-    rows = avilist_rows(max(sheets, key=lambda s: s.max_row or 0).iter_rows(values_only=True))
+    import pyreadr
+    data = os.path.join(work, "avilist.rda")
+    if not os.path.exists(data):
+        download(AVILIST["url"], data, "sha256", AVILIST["sha256"])
+    (table,) = pyreadr.read_r(data).values()
+    listed = ([None if v != v else v for v in r] for r in table.itertuples(index=False))      # NaN is an empty cell
+    rows = avilist_rows([list(table.columns), *listed])
     log(f"AviList {AVILIST['version']}: {len(rows)} living species, "
         f"{sum(r['code'].startswith('avl-') for r in rows)} without an eBird code, e.g. {rows[100]}")
     with open(dest + ".part", "w", newline="", encoding="utf-8") as f:

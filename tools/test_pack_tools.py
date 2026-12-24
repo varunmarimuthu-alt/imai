@@ -216,7 +216,7 @@ class PackTools(unittest.TestCase):
 
     def test_the_bird_list_is_read_from_avilist(self) -> None:
         head = ["Sequence", "Taxon_rank", "Order", "Family", "Scientific_name", "English_name_AviList",
-                "English_name_Clements_v2025", "English_name_BirdLife_v10", "Extinct_or_possibly_extinct",
+                "English_name_Clements_v2024", "English_name_BirdLife_v9", "Extinct_or_possibly_extinct",
                 "Species_code_Cornell_Lab"]
         rows: list[list] = [["AviList"], head,
                             [1, "order", "O", None, "O"],
