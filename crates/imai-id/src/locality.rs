@@ -121,16 +121,14 @@ impl Locality {
         for (g, gl) in &self.groups {
             let nearby: Option<SpeciesList> = match online {
                 Some((fetch, cache)) if !gl.gbif_keys.is_empty() && !gl.taxa.is_empty() => {
-                    lists::nearby_list(
-                        g.key(),
-                        &gl.taxa,
-                        place.lat,
-                        place.lon,
-                        &gl.gbif_keys,
-                        cache,
-                        Some(fetch),
-                        NEARBY_KM,
-                    )
+                    let src = lists::NearbySource {
+                        group_key: g.key(),
+                        taxon_keys: &gl.taxa,
+                        gbif_keys: &gl.gbif_keys,
+                        cache_dir: cache,
+                        radius_km: NEARBY_KM,
+                    };
+                    lists::nearby_list(&src, place.lat, place.lon, Some(fetch))
                 }
                 _ => None,
             };

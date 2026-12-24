@@ -1,8 +1,12 @@
-name: Build bird-ID model pack
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Build wildlife-ID model pack
 
-# Builds the pack, checks it against the original models, and publishes it as a pre-release
-# (never marked "latest", so the app's download page is unaffected). Runs by hand, or when the
-# builder itself changes on the current release branch (a new workflow cannot be run by hand before it is on main).
+# Builds pack v3 (shared part, router, birds, mammals, reptiles, butterflies, amphibians), checks it
+# against the original models, then checks Imai 2's Rust engine on it on Linux and Windows: numeric
+# parity with Imai 1.x's Python engine on the four Wikimedia bird photos (within 1%), and
+# `imai-cli accuracy` on one public-domain photo per group. Publishing is a separate choice: the
+# pack goes out as a pre-release (never "latest") only when asked.
 on:
   push:
     branches: ["release/1.6.0-places"]
@@ -11,20 +15,28 @@ on:
     inputs:
       tag:
         description: "Release tag for the pack"
-        default: "models-v2"
+        default: "models-v3"
+        required: true
+      groups:
+        description: "Groups besides birds"
+        default: "mammals,reptiles,butterflies,amphibians"
         required: true
       publish:
         description: "Publish the pack as a pre-release"
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
+    timeout-minutes: 340
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,27 +44,95 @@ jobs:
       - run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision   # matching pair
       - run: python -m pip install open_clip_torch onnxruntime onnx numpy pillow
       - name: Build and check the pack
-        run: python tools/build_model_pack.py --out modelpack --version "${{ inputs.tag || 'models-v2' }}"
-      - run: ls -la modelpack && cat modelpack/manifest.json && cat modelpack/prompts-sample.txt
+        run: >
+          python tools/build_model_pack.py --out modelpack --work build/work
+          --version "${{ inputs.tag || 'models-v3' }}"
+          --groups "${{ inputs.groups || 'mammals,reptiles,butterflies,amphibians' }}"
+      - name: Show the pack
+        run: |
+          ls -la modelpack
+          cat modelpack/prompts-sample.txt
+          python - <<'PY'
+          import json
+          m = json.load(open("modelpack/manifest.json"))
+          skip = ("files", "country_names", "prompts")
+          print(json.dumps({k: {x: y for x, y in v.items() if x not in skip} for k, v in m["packs"].items()}, indent=1))
+          PY
       - uses: actions/upload-artifact@v4
-        with: { name: modelpack-manifest, path: "modelpack/manifest.json" }
+        with: { name: modelpack, path: "modelpack/", retention-days: 14, compression-level: 0 }
+      - uses: actions/upload-artifact@v4
+        with: { name: testphotos, path: "build/work/testphotos/", retention-days: 14 }
       - if: github.event_name == 'push' || inputs.publish
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag || 'models-v2' }}
-          name: "Bird-ID model pack (${{ inputs.tag || 'models-v2' }})"
+          tag_name: ${{ inputs.tag || 'models-v3' }}
+          name: "Wildlife-ID model pack (${{ inputs.tag || 'models-v3' }})"
           prerelease: true
           make_latest: false
           files: |
-            modelpack/manifest.json
-            modelpack/detector.onnx
-            modelpack/image_encoder.onnx
-            modelpack/species.csv
-            modelpack/species_text.npy
-            modelpack/places.csv
-            modelpack/country_species.json
-            modelpack/gbif_keys.csv
+            modelpack/*.json
+            modelpack/*.onnx
+            modelpack/*.csv
+            modelpack/*.npy
           body: |
-            Model files for Imai's bird identification. Imai downloads these itself; you do not need them.
+            Model files for Imai's wildlife identification. Imai downloads the groups you choose; you do not need these.
             MegaDetector V6 MIT YOLOv9-compact (MIT, Microsoft AI for Good Lab) and the BioCLIP 2 image encoder
-            (MIT, Imageomics Institute), both from the SPARROW model zoo; species names from the eBird taxonomy.
+            (MIT, Imageomics Institute), both from the SPARROW model zoo. Birds from the eBird taxonomy; mammals,
+            reptiles, butterflies and amphibians from the GBIF Backbone Taxonomy (CC BY 4.0); country lists from
+            GBIF occurrence data; towns from GeoNames (CC BY 4.0).
+
+  check:
+    name: Rust engine on the pack (${{ matrix.os }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: modelpack, path: modelpack }
+      - uses: actions/download-artifact@v4
+        with: { name: testphotos, path: testphotos }
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with: { key: models-check }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: ONNX Runtime (DirectML build on Windows) and the Python engine's needs
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then pkg=onnxruntime-directml; lib=onnxruntime.dll; else pkg=onnxruntime; lib=libonnxruntime.so; fi
+          python -m pip install "$pkg" numpy pillow
+          capi=$(python -c "import onnxruntime, os; print(os.path.join(os.path.dirname(onnxruntime.__file__), 'capi'))")
+          ls "$capi"
+          dylib=$(ls "$capi"/$lib* | head -n1)
+          echo "ORT_DYLIB_PATH=$dylib" >> "$GITHUB_ENV"
+          echo "$capi" >> "$GITHUB_PATH"
+      - name: Python reference answers (Imai 1.x engine, CPU)
+        run: python tools/id_parity_reference.py modelpack testphotos/parity/* | tee reference.json
+      - name: Parity with the Python engine (within 1%)
+        run: >
+          IMAI_ID_PACK=modelpack IMAI_ID_REFERENCE=reference.json
+          cargo test --release --locked -p imai-id --features onnx --test parity -- --ignored --nocapture
+      - name: Build imai-cli
+        run: cargo build --release --locked -p imai-cli --features onnx,online
+      - name: Installed groups
+        run: target/release/imai-cli models --models modelpack --groups birds,mammals,reptiles,butterflies,amphibians
+      - name: Identify each test photo
+        run: target/release/imai-cli identify --models modelpack --groups birds,mammals,reptiles,butterflies,amphibians testphotos/groups/*/*/*
+      - name: Accuracy (with and without the place list; GBIF nearby records opt-in)
+        run: |
+          target/release/imai-cli accuracy --models modelpack --groups birds,mammals,reptiles,butterflies,amphibians \
+            --place=Denver --online testphotos/groups | tee accuracy.txt
+          { echo '```'; cat accuracy.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          target/release/imai-cli accuracy --models modelpack --groups birds,mammals,reptiles,butterflies,amphibians --json testphotos/groups > accuracy.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: accuracy-${{ runner.os }}
+          path: |
+            accuracy.txt
+            accuracy.json
+            reference.json

@@ -3,7 +3,7 @@
 
 //! Offline wildlife identification, as suggestions only.
 //!
-//! One image embedding per photo (BioCLIP 2) does two jobs: a router names the group (bird,
+//! One image embedding per photo (`BioCLIP` 2) does two jobs: a router names the group (bird,
 //! mammal, reptile, amphibian, butterfly, moth, other insect, other animal, no animal), then the
 //! group's species list names the species (top 3). Insects other than butterflies stop at their
 //! order. Places shift the odds softly and never rule a species out. Nothing here writes outside
@@ -11,7 +11,7 @@
 //! `online` feature and the user opts in.
 //!
 //! The pieces, in the order a photo meets them: [`pack`] (what is installed, checked by
-//! SHA-256), [`image`] (crops and model inputs, matching Pillow), [`detector`] (MegaDetector),
+//! SHA-256), [`image`] (crops and model inputs, matching Pillow), [`detector`] (`MegaDetector`),
 //! [`engine`] (subject, route, species, status), [`places`] and [`lists`] (where, and what is
 //! expected there), [`moments`] (one frame per moment, shared) and [`embeddings`] (kept for
 //! search).

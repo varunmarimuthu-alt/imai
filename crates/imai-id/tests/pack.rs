@@ -3,7 +3,12 @@
 
 //! A pack v3 on disk: groups ready, off, missing and damaged; the engine loads what is ready.
 
-#![allow(clippy::unwrap_used)] // tests
+#![allow(
+    clippy::unwrap_used,
+    clippy::float_cmp,
+    clippy::format_collect,
+    clippy::format_push_string
+)] // tests
 
 use std::path::Path;
 

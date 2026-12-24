@@ -37,34 +37,36 @@ fn raw_err(e: impl std::fmt::Display) -> IdError {
 
 /// Pillow's `thumbnail` size: fits (`max`, `max`), keeping the aspect ratio, rounded the way
 /// Pillow rounds. `None` if it already fits.
-pub fn thumbnail_size(w: usize, h: usize, max: usize) -> Option<(usize, usize)> {
-    if w <= max && h <= max {
+pub fn thumbnail_size(width: usize, height: usize, max: usize) -> Option<(usize, usize)> {
+    if width <= max && height <= max {
         return None;
     }
     #[allow(clippy::cast_precision_loss)] // image sizes
-    let (aspect, x, y) = (w as f64 / h as f64, max as f64, max as f64);
-    let round_aspect = |n: f64, key: &dyn Fn(f64) -> f64| -> f64 {
-        let (f, c) = (n.floor(), n.ceil());
+    let (aspect, bound) = (width as f64 / height as f64, max as f64);
+    let round_aspect = |value: f64, key: &dyn Fn(f64) -> f64| -> f64 {
+        let (down, up) = (value.floor(), value.ceil());
         // Python's min(…, key=…) keeps the first on ties.
-        let m = if key(c) < key(f) { c } else { f };
-        m.max(1.0)
+        let pick = if key(up) < key(down) { up } else { down };
+        pick.max(1.0)
     };
-    let (nx, ny) = if x / y >= aspect {
-        (round_aspect(y * aspect, &|n| (aspect - n / y).abs()), y)
+    // Pillow's thumbnail into a square box: the long side takes the bound.
+    let (new_w, new_h) = if aspect >= 1.0 {
+        let k = |v: f64| {
+            if v == 0.0 {
+                0.0
+            } else {
+                (aspect - bound / v).abs()
+            }
+        };
+        (bound, round_aspect(bound / aspect, &k))
     } else {
         (
-            x,
-            round_aspect(x / aspect, &|n| {
-                if n == 0.0 {
-                    0.0
-                } else {
-                    (aspect - x / n).abs()
-                }
-            }),
+            round_aspect(bound * aspect, &|v| (aspect - v / bound).abs()),
+            bound,
         )
     };
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // positive pixel counts
-    Some((nx as usize, ny as usize))
+    Some((new_w as usize, new_h as usize))
 }
 
 /// Loads a RAW's preview or a JPEG for identification.

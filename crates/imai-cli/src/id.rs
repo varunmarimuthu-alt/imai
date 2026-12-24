@@ -11,20 +11,28 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context as _, bail};
-use imai_id::engine::{EngineConfig, FoundBy, Identification, Status, Subject};
+use imai_id::engine::{FoundBy, Identification, Status, Subject};
 use imai_id::locality::{Locality, PlacePriors};
 use imai_id::pack::{Group, Pack};
 use imai_id::{Engine, lists::Fetch};
 use serde_json::json;
 
+/// `--place` (each photo's GPS) or `--place=<town>` (that town when a photo has no GPS).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PlaceArg {
+    Gps,
+    Typed(String),
+}
+
 /// Options shared by the identification commands.
 #[derive(Debug, Default)]
+#[allow(clippy::struct_excessive_bools)] // command-line switches
 pub(crate) struct Opts {
     models: Option<PathBuf>,
     cpu: bool,
     json: bool,
     online: bool,
-    place: Option<Option<String>>,
+    place: Option<PlaceArg>,
     groups: Option<Vec<Group>>,
     download: Vec<Group>,
     version: Option<String>,
@@ -53,18 +61,18 @@ pub(crate) fn parse(args: &[String]) -> anyhow::Result<Opts> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--models" => {
-                o.models = Some(PathBuf::from(it.next().context("--models needs a folder")?))
+                o.models = Some(PathBuf::from(it.next().context("--models needs a folder")?));
             }
             "--cpu" => o.cpu = true,
             "--json" => o.json = true,
             "--online" => o.online = true,
             "--verify" => o.verify = true,
-            "--place" => o.place = Some(None),
+            "--place" => o.place = Some(PlaceArg::Gps),
             "--groups" => o.groups = Some(groups(it.next().context("--groups needs a list")?)?),
             "--download" => o.download = groups(it.next().context("--download needs groups")?)?,
             "--version" => o.version = Some(it.next().context("--version needs a tag")?.clone()),
             p if p.starts_with("--place=") => {
-                o.place = Some(Some(p["--place=".len()..].to_owned()))
+                o.place = Some(PlaceArg::Typed(p["--place=".len()..].to_owned()));
             }
             p if p.starts_with("--") => bail!("unknown option {p:?}"),
             _ => o.rest.push(a.clone()),
@@ -99,7 +107,11 @@ fn engine(o: &Opts, pack: &Pack) -> anyhow::Result<Engine> {
         },
         threads: 0,
     };
-    Ok(Engine::load(pack, &loader, EngineConfig::default())?)
+    Ok(Engine::load(
+        pack,
+        &loader,
+        imai_id::EngineConfig::default(),
+    )?)
 }
 
 #[cfg(not(feature = "onnx"))]
@@ -200,7 +212,7 @@ fn download(o: &Opts, dir: &Path, out: &mut impl Write) -> anyhow::Result<()> {
         &version,
         &o.download,
         &mut |done, total, name| {
-            let pct = if total == 0 { 100 } else { done * 100 / total };
+            let pct = (done * 100).checked_div(total).unwrap_or(100);
             if pct >= last + 5 || done == total {
                 last = pct;
                 eprintln!("{pct:>3}%  {name}");
@@ -263,7 +275,10 @@ fn priors_for(
     fetch: Option<&dyn Fetch>,
     cache: &Path,
 ) -> PlacePriors {
-    let typed = o.place.as_ref().and_then(|p| p.as_deref());
+    let typed = match &o.place {
+        Some(PlaceArg::Typed(t)) => Some(t.as_str()),
+        _ => None,
+    };
     match loc.place(gps, typed) {
         Some(p) => loc.priors(&p, fetch.map(|f| (f, cache))),
         None => PlacePriors::default(),
@@ -684,7 +699,7 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
             writeln!(
                 out,
                 "{no_place} photo(s) had no GPS{}: scored without a place.\n",
-                if o.place.as_ref().is_some_and(Option::is_some) {
+                if matches!(o.place, Some(PlaceArg::Typed(_))) {
                     " and the typed place was not found"
                 } else {
                     ""

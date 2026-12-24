@@ -468,15 +468,15 @@ impl Manifest {
         let router = packs
             .get("router")
             .map(|r| -> Result<RouterSpec, IdError> {
-                let sec = "packs.router";
+                let section = "packs.router";
                 let spec = RouterSpec {
-                    labels: strings(r, "labels", sec)?,
-                    embeddings: safe_name(s(r, "embeddings", sec)?)?.to_owned(),
-                    insect_orders: strings(r, "insect_orders", sec)?,
-                    insect_order_names: strings(r, "insect_order_names", sec)?,
-                    insect_order_embeddings: safe_name(s(r, "insect_order_embeddings", sec)?)?
+                    labels: strings(r, "labels", section)?,
+                    embeddings: safe_name(s(r, "embeddings", section)?)?.to_owned(),
+                    insect_orders: strings(r, "insect_orders", section)?,
+                    insect_order_names: strings(r, "insect_order_names", section)?,
+                    insect_order_embeddings: safe_name(s(r, "insect_order_embeddings", section)?)?
                         .to_owned(),
-                    files: files(r.get("files"), sec)?,
+                    files: files(r.get("files"), section)?,
                 };
                 if spec.insect_orders.len() != spec.insect_order_names.len() {
                     return Err(bad("router insect orders and names differ in length"));
@@ -494,12 +494,12 @@ impl Manifest {
             let Some(p) = packs.get(g.key()) else {
                 continue;
             };
-            let sec = format!("packs.{}", g.key());
-            let gf = files(p.get("files"), &sec)?;
+            let section = format!("packs.{}", g.key());
+            let gf = files(p.get("files"), &section)?;
             let spec = GroupSpec {
                 group: g,
-                species: safe_name(s(p, "species", &sec)?)?.to_owned(),
-                embeddings: safe_name(s(p, "embeddings", &sec)?)?.to_owned(),
+                species: safe_name(s(p, "species", &section)?)?.to_owned(),
+                embeddings: safe_name(s(p, "embeddings", &section)?)?.to_owned(),
                 country_lists: opt_s(p, "country_lists"),
                 gbif_keys: opt_s(p, "gbif_keys"),
                 gbif_taxon_keys: p
@@ -507,9 +507,9 @@ impl Manifest {
                     .and_then(Value::as_array)
                     .map(|a| a.iter().filter_map(Value::as_u64).collect())
                     .unwrap_or_default(),
-                source: s(p, "source", &sec)?.to_owned(),
-                licence: s(p, "licence", &sec)?.to_owned(),
-                species_count: usize::try_from(n(p, "species_count", &sec)?).unwrap_or(0),
+                source: s(p, "source", &section)?.to_owned(),
+                licence: s(p, "licence", &section)?.to_owned(),
+                species_count: usize::try_from(n(p, "species_count", &section)?).unwrap_or(0),
                 built: opt_s(p, "built").unwrap_or_else(|| built.clone()),
                 enabled_by_default: p
                     .get("enabled_by_default")
@@ -630,7 +630,18 @@ pub fn sha256_file(path: &Path) -> Result<String, IdError> {
         }
         h.update(&buf[..k]);
     }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hex(&h.finalize()))
+}
+
+/// Lower-case hex.
+pub fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
 }
 
 /// Checks files by size, then (if `hashes`) by SHA-256.
@@ -774,10 +785,7 @@ pub(crate) mod tests {
     use serde_json::json;
 
     pub(crate) fn entry(bytes: &[u8]) -> Value {
-        let h: String = Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let h = hex(&Sha256::digest(bytes));
         json!({"sha256": h, "bytes": bytes.len()})
     }
 

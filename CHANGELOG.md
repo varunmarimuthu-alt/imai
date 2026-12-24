@@ -4,6 +4,34 @@
 
 All notable changes. Versions follow `major.minor.patch`.
 
+## Unreleased — 2.0.0-alpha.6 wildlife identification (engine)
+
+The identification engine and its test tool; the app shows its suggestions in Part 7.
+
+- **More than birds.** Suggestions name the species of birds, mammals, reptiles and butterflies;
+  every other insect is named to its order ("Dragonflies and damselflies"). Amphibians are
+  ready but off until you turn them on. There is no cap on the number of species in a group.
+- **One look, two questions.** Each photo's subject is found (the animal under the camera's
+  focus point; for small insects the detector misses, two crops around the focus point), and
+  one look at it decides the group and then the top 3 species. When the group is unclear,
+  both are tried and the better kept.
+- **Places help, never forbid.** With a place (the photo's GPS, or a town you type), species
+  recorded in that country count for more; with the online option (off unless you choose it),
+  species recorded within 100 km. A species is never ruled out, and an unusual first guess is
+  always left for you to check.
+- **Honest results.** Each photo is *identified* (sure enough to sort without asking),
+  *check*, or *no animal*. One frame per moment is identified and its answer shared with the
+  rest; standalone JPEGs, pre-capture frames included, are identified like RAWs.
+- **The same answers as Imai 1.6.** On the same photo the new engine agrees with the old one
+  well within 1% in probability (0.001% on the photos tested so far).
+- **Model packs, checked.** The groups you choose are read from Imai's model folder, every file
+  checked against its checksum; a missing or damaged group is named, with the command to
+  download it again.
+- **`imai-cli accuracy <folder>`** scores the installed packs on folders named by species (or
+  group/species, `insects/<order>`, `no animal`): first guess, top 3, sorted without asking and
+  how often that was right, check, missed, no animal and speed, per group and overall, with
+  and without the place list. `imai-cli identify` and `imai-cli models` are new too.
+
 ## Unreleased — 2.0.0-alpha.5 photographer's aids
 
 Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).

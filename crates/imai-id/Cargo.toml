@@ -36,6 +36,7 @@ ort = { workspace = true, optional = true, features = ["directml"] }
 ort = { workspace = true, optional = true, features = ["cuda"] }
 
 [dev-dependencies]
+imai-raw = { workspace = true, features = ["fixtures"] }
 tempfile.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

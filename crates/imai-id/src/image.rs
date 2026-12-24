@@ -42,6 +42,7 @@ impl Rgb {
     }
 
     /// The pixels inside `[x0, x1) × [y0, y1)` (clamped to the image, at least one pixel).
+    #[must_use]
     pub fn sub(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> Self {
         let x0 = x0.min(self.width.saturating_sub(1));
         let y0 = y0.min(self.height.saturating_sub(1));
@@ -61,6 +62,7 @@ impl Rgb {
     }
 
     /// Mirrored left to right.
+    #[must_use]
     pub fn flipped(&self) -> Self {
         let mut pixels = Vec::with_capacity(self.pixels.len());
         for y in 0..self.height {
@@ -141,9 +143,10 @@ struct Coeffs {
 
 #[allow(
     clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
     clippy::cast_precision_loss,
     clippy::cast_sign_loss
-)] // Pillow's own arithmetic, on image sizes
+)] // Pillow's own arithmetic, on image sizes (far below 2^52)
 fn coeffs(in_size: usize, out_size: usize, filter: Filter) -> Coeffs {
     let scale = in_size as f64 / out_size as f64;
     let filterscale = scale.max(1.0);

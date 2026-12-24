@@ -40,24 +40,24 @@ impl Place {
 
 /// "10.32, 76.95" or "10.32 76.95" → (lat, lon).
 pub fn parse_coordinates(text: &str) -> Option<(f64, f64)> {
-    let t = text.trim();
-    let mut parts = t
+    let mut parts = text
+        .trim()
         .split(|c: char| c == ',' || c.is_whitespace())
         .filter(|p| !p.is_empty());
-    let (a, b) = (parts.next()?, parts.next()?);
+    let (first, second) = (parts.next()?, parts.next()?);
     if parts.next().is_some() {
         return None;
     }
-    let num = |s: &str, int_digits: usize| -> Option<f64> {
+    let number = |s: &str, int_digits: usize| -> Option<f64> {
         let body = s.strip_prefix('-').unwrap_or(s);
-        let (i, f) = body.split_once('.').unwrap_or((body, "0"));
-        let ok = (1..=int_digits).contains(&i.len())
-            && i.bytes().all(|c| c.is_ascii_digit())
-            && !f.is_empty()
-            && f.bytes().all(|c| c.is_ascii_digit());
+        let (whole, frac) = body.split_once('.').unwrap_or((body, "0"));
+        let ok = (1..=int_digits).contains(&whole.len())
+            && whole.bytes().all(|c| c.is_ascii_digit())
+            && !frac.is_empty()
+            && frac.bytes().all(|c| c.is_ascii_digit());
         ok.then(|| s.parse().ok()).flatten()
     };
-    let (lat, lon) = (num(a, 2)?, num(b, 3)?);
+    let (lat, lon) = (number(first, 2)?, number(second, 3)?);
     ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some((lat, lon))
 }
 
@@ -67,6 +67,11 @@ pub fn km_between(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let (dp, dl) = (p2 - p1, (lon2 - lon1).to_radians());
     let a = (dp / 2.0).sin().powi(2) + p1.cos() * p2.cos() * (dl / 2.0).sin().powi(2);
     2.0 * EARTH_KM * a.sqrt().min(1.0).asin()
+}
+
+/// Column `i` of a row, or "".
+fn get(row: &[String], i: Option<usize>) -> &str {
+    i.and_then(|i| row.get(i)).map_or("", String::as_str)
 }
 
 /// The towns.
@@ -91,9 +96,6 @@ impl Gazetteer {
             return Err(IdError::Pack("gazetteer: missing columns".into()));
         };
         let (admin1, pop, alt) = (col("admin1"), col("population"), col("alternates"));
-        fn get(r: &[String], i: Option<usize>) -> &str {
-            i.and_then(|i| r.get(i)).map_or("", String::as_str)
-        }
         let mut places = Vec::new();
         let mut alts = Vec::new();
         for r in &rows {
@@ -167,7 +169,7 @@ impl Gazetteer {
         }
         let words: Vec<&str> = name.split(' ').collect();
         if qualifier.is_empty() && words.len() > 1 && words[words.len() - 1].len() == 2 {
-            qualifier = words[words.len() - 1].to_owned();
+            words[words.len() - 1].clone_into(&mut qualifier);
             name = words[..words.len() - 1].join(" ");
         }
         let mut hits: Vec<(u8, std::cmp::Reverse<u64>, usize)> = Vec::new();

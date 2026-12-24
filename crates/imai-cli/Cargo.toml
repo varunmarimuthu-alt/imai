@@ -16,7 +16,9 @@ name = "imai-cli"
 path = "src/main.rs"
 
 [features]
-default = []
+# The identification commands work out of the box (ONNX Runtime is loaded at run time;
+# the network is used only with --online or models --download).
+default = ["onnx", "online"]
 # Adds `inspect --histogram` (true RAW histogram via rawler).
 full-decode = ["imai-raw/full-decode"]
 # Runs the identification models (ONNX Runtime, loaded at run time).

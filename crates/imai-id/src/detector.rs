@@ -73,7 +73,7 @@ fn candidates(
             .filter(|r| {
                 r.iter().all(|v| v.is_finite())
                     && r[4] >= threshold
-                    && r[5].round_ties_even() == class
+                    && (r[5].round_ties_even() - class).abs() < 0.5
             })
             .map(|r| ([r[0], r[1], r[2], r[3]], r[4]))
             .collect();
@@ -84,7 +84,7 @@ fn candidates(
         return Vec::new();
     };
     let k = b.data.len() / 4;
-    let c = if k == 0 { 0 } else { s.data.len() / k };
+    let c = s.data.len().checked_div(k).unwrap_or(0);
     let ci = usize::try_from(spec.animal_class).unwrap_or(0);
     if c <= ci {
         return Vec::new();

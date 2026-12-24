@@ -35,7 +35,7 @@ impl Default for Https {
         let agent = ureq::Agent::config_builder()
             .https_only(true)
             .tls_config(tls)
-            .timeout_global(Some(Duration::from_secs(600)))
+            .timeout_global(Some(Duration::from_mins(10)))
             .user_agent("Imai (github.com/varunmarimuthu-alt/imai)")
             .build()
             .new_agent();
@@ -116,7 +116,7 @@ pub fn fetch_files(
                 w.write_all(&buf[..k])?;
                 progress(base + got, total, name);
             }
-            let h: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            let h = crate::pack::hex(&hash.finalize());
             if got == entry.bytes && h == entry.sha256 {
                 Ok(())
             } else {

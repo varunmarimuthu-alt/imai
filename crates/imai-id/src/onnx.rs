@@ -89,6 +89,8 @@ fn err(e: impl std::fmt::Display) -> IdError {
     IdError::Model(e.to_string())
 }
 
+// `None` on systems without a GPU provider here (not Windows or Linux).
+#[allow(clippy::unnecessary_wraps)]
 fn gpu_provider() -> Option<(ort::ep::ExecutionProviderDispatch, &'static str)> {
     #[cfg(windows)]
     {
@@ -149,7 +151,11 @@ impl OnnxModel {
             Device::Cpu => session(path, threads, false)?,
         };
         if !session.inputs().iter().any(|i| i.name() == input) {
-            let names: Vec<&str> = session.inputs().iter().map(|i| i.name()).collect();
+            let names: Vec<&str> = session
+                .inputs()
+                .iter()
+                .map(ort::value::Outlet::name)
+                .collect();
             return Err(IdError::Model(format!(
                 "{}: expected input '{input}', model has {names:?}",
                 file_name(path)

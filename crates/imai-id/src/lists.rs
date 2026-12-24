@@ -63,6 +63,7 @@ pub fn load_country_lists(text: &str) -> Result<HashMap<String, Vec<usize>>, IdE
 }
 
 /// The country's list, named for the user.
+#[allow(clippy::implicit_hasher)] // maps made by this module with the standard hasher
 pub fn country_list(
     lists: &HashMap<String, Vec<usize>>,
     country: &str,
@@ -111,6 +112,7 @@ fn round1(v: f64) -> f64 {
 }
 
 /// Species with at least `min_records` records in a GBIF facet response.
+#[allow(clippy::implicit_hasher)] // maps made by this module with the standard hasher
 pub fn parse_facets(
     payload: &serde_json::Value,
     keys: &HashMap<u64, Vec<usize>>,
@@ -152,27 +154,40 @@ pub trait Fetch {
 }
 
 /// How long a cached nearby list is used.
-pub const NEARBY_MAX_AGE: Duration = Duration::from_secs(180 * 86_400);
+pub const NEARBY_MAX_AGE: Duration = Duration::from_hours(180 * 24);
 
-/// Species with at least two GBIF records within `radius_km`, for one group. Cached per 0.1°
-/// square in `cache_dir` (Imai's own). `None` (and the country list takes over) when offline,
-/// when GBIF fails, or when fewer than 20 species are recorded.
+/// Where and how to look for nearby records of one group.
+#[derive(Debug, Clone, Copy)]
+pub struct NearbySource<'a> {
+    /// The group's key, for the cache file's name.
+    pub group_key: &'a str,
+    /// The group's GBIF taxa.
+    pub taxon_keys: &'a [u64],
+    /// GBIF species key → species indices.
+    pub gbif_keys: &'a HashMap<u64, Vec<usize>>,
+    /// Imai's own cache folder.
+    pub cache_dir: &'a Path,
+    /// Radius in km.
+    pub radius_km: u32,
+}
+
+/// Species with at least two GBIF records within the radius, for one group. Cached per 0.1°
+/// square in the cache folder (Imai's own). `None` (and the country list takes over) when
+/// offline, when GBIF fails, or when fewer than 20 species are recorded.
 pub fn nearby_list(
-    group_key: &str,
-    taxon_keys: &[u64],
+    src: &NearbySource<'_>,
     lat: f64,
     lon: f64,
-    gbif_keys: &HashMap<u64, Vec<usize>>,
-    cache_dir: &Path,
     fetch: Option<&dyn Fetch>,
-    radius_km: u32,
 ) -> Option<SpeciesList> {
+    let radius_km = src.radius_km;
     let cell = format!(
-        "gbif_{group_key}_{:+.1}_{:+.1}_{radius_km}.json",
+        "gbif_{}_{:+.1}_{:+.1}_{radius_km}.json",
+        src.group_key,
         round1(lat),
         round1(lon)
     );
-    let path = cache_dir.join(&cell);
+    let path = src.cache_dir.join(&cell);
     let fresh = std::fs::metadata(&path)
         .and_then(|m| m.modified())
         .ok()
@@ -183,22 +198,21 @@ pub fn nearby_list(
         .flatten()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
         .and_then(|v| serde_json::from_value(v.get("species")?.clone()).ok());
-    let species = match cached {
-        Some(s) => s,
-        None => {
-            let body = fetch?
-                .get(&nearby_url(taxon_keys, lat, lon, radius_km))
-                .ok()?;
-            let payload: serde_json::Value = serde_json::from_slice(&body).ok()?;
-            let s = parse_facets(&payload, gbif_keys, 2);
-            let doc = serde_json::json!({"species": s, "taxa": taxon_keys});
-            if let Err(e) =
-                crate::own_files::write_atomic(cache_dir, &cell, doc.to_string().as_bytes())
-            {
-                tracing::warn!("could not cache GBIF nearby list: {e}");
-            }
-            s
+    let species = if let Some(s) = cached {
+        s
+    } else {
+        let body = fetch?
+            .get(&nearby_url(src.taxon_keys, lat, lon, radius_km))
+            .ok()?;
+        let payload: serde_json::Value = serde_json::from_slice(&body).ok()?;
+        let s = parse_facets(&payload, src.gbif_keys, 2);
+        let doc = serde_json::json!({"species": s, "taxa": src.taxon_keys});
+        if let Err(e) =
+            crate::own_files::write_atomic(src.cache_dir, &cell, doc.to_string().as_bytes())
+        {
+            tracing::warn!("could not cache GBIF nearby list: {e}");
         }
+        s
     };
     (species.len() >= 20).then(|| SpeciesList {
         name: format!("Recorded within {radius_km} km (GBIF)"),
@@ -208,7 +222,7 @@ pub fn nearby_list(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)] // tests
+#[allow(clippy::unwrap_used, clippy::float_cmp)] // tests; exact values
 mod tests {
     use super::*;
     use std::cell::Cell;
@@ -253,34 +267,18 @@ mod tests {
         let body = format!(r#"{{"facets":[{{"counts":[{}]}}]}}"#, counts.join(","));
         let calls = Cell::new(0);
         let f = Fake(&calls, body);
-        let a = nearby_list(
-            "birds",
-            &[212],
-            10.33,
-            76.95,
-            &keys,
-            d.path(),
-            Some(&f),
-            100,
-        )
-        .unwrap();
+        let src = NearbySource {
+            group_key: "birds",
+            taxon_keys: &[212],
+            gbif_keys: &keys,
+            cache_dir: d.path(),
+            radius_km: 100,
+        };
+        let a = nearby_list(&src, 10.33, 76.95, Some(&f)).unwrap();
         assert_eq!(a.species.len(), 29, "one record is not enough");
-        let b = nearby_list(
-            "birds",
-            &[212],
-            10.31,
-            76.95,
-            &keys,
-            d.path(),
-            Some(&f),
-            100,
-        )
-        .unwrap();
+        let b = nearby_list(&src, 10.31, 76.95, Some(&f)).unwrap();
         assert_eq!((a, calls.get()), (b, 1));
-        assert!(
-            nearby_list("birds", &[212], 50.0, 0.0, &keys, d.path(), None, 100).is_none(),
-            "offline"
-        );
+        assert!(nearby_list(&src, 50.0, 0.0, None).is_none(), "offline");
         assert!(nearby_url(&[212], 10.33, 76.95, 100).contains("geoDistance=10.300%2C"));
         assert!(nearby_url(&[212], 10.33, 76.95, 100).contains("taxonKey=212"));
     }

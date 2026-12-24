@@ -426,32 +426,36 @@ impl Engine {
     fn embed(&mut self, crops: &[Rgb]) -> Result<Vec<Vec<f32>>, IdError> {
         let mut views: Vec<Rgb> = crops.to_vec();
         views.extend(crops.iter().map(Rgb::flipped));
-        let s = &self.encoder_spec;
+        let spec = &self.encoder_spec;
         let input = Tensor::new(
-            vec![views.len(), 3, s.size, s.size],
-            clip_input(&views, s.size, s.mean, s.std),
+            vec![views.len(), 3, spec.size, spec.size],
+            clip_input(&views, spec.size, spec.mean, spec.std),
         )
         .ok_or_else(|| IdError::Model("encoder input".into()))?;
         let outs = self.encoder.run(&input)?;
-        let e = output(&outs, "embeddings")
+        let emb = output(&outs, "embeddings")
             .ok_or_else(|| IdError::Model("encoder gave no output".into()))?;
-        let d = e.shape.last().copied().unwrap_or(0);
-        if d == 0 || e.data.len() != views.len() * d {
+        let dim = emb.shape.last().copied().unwrap_or(0);
+        if dim == 0 || emb.data.len() != views.len() * dim {
             return Err(IdError::Model(format!(
                 "encoder output has shape {:?}",
-                e.shape
+                emb.shape
             )));
         }
-        let n = crops.len();
-        Ok((0..n)
+        let count = crops.len();
+        Ok((0..count)
             .map(|i| {
-                let mut a = e.data[i * d..(i + 1) * d].to_vec();
-                let mut b = e.data[(i + n) * d..(i + n + 1) * d].to_vec();
-                normalise(&mut a);
-                normalise(&mut b);
-                let mut m: Vec<f32> = a.iter().zip(&b).map(|(x, y)| (x + y) / 2.0).collect();
-                normalise(&mut m);
-                m
+                let mut plain = emb.data[i * dim..(i + 1) * dim].to_vec();
+                let mut mirror = emb.data[(i + count) * dim..(i + count + 1) * dim].to_vec();
+                normalise(&mut plain);
+                normalise(&mut mirror);
+                let mut mean: Vec<f32> = plain
+                    .iter()
+                    .zip(&mirror)
+                    .map(|(x, y)| (x + y) / 2.0)
+                    .collect();
+                normalise(&mut mean);
+                mean
             })
             .collect())
     }
@@ -524,9 +528,7 @@ impl Engine {
                 best = Some((rank, r));
             }
         }
-        let mut r = best
-            .map(|b| b.1)
-            .unwrap_or_else(|| Identification::nothing("no animal found"));
+        let mut r = best.map_or_else(|| Identification::nothing("no animal found"), |b| b.1);
         if r.status == Status::Identified {
             r.status = Status::Check;
             r.note = "found only by the focus point".into();
