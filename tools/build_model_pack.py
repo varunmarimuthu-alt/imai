@@ -1,66 +1,52 @@
 # Imai (c) 2026 Varun Marimuthu
 # SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
-"""Build Imai's wildlife-ID model pack (pack v3). Runs in CI (.github/workflows/models.yml), not on users' machines.
+"""Build Imai's wildlife-ID model pack (pack v3) from the pinned source snapshot. Runs with the network closed.
 
-Inputs (all downloaded, all permissively licensed):
-  * MegaDetector V6 MIT YOLOv9-compact (MIT, Microsoft AI for Good Lab), ONNX, from the SPARROW model zoo on Zenodo
-  * BioCLIP 2 image encoder (MIT, Imageomics Institute), ONNX, from the same zoo
-  * BioCLIP 2 text encoder via open_clip (hf-hub:imageomics/bioclip-2), used here only to embed names
-  * birds: the eBird taxonomy (species rows only), from the eBird API
+  python tools/get_sources.py --out sources                      # Imai's own release, every file checked
+  python tools/build_model_pack.py --sources sources --out modelpack --version models-v3
+
+Inputs, all in the snapshot folder (made by tools/snapshot_sources.py; origins and licences in its sources.json):
+  * MegaDetector V6 MIT YOLOv9-compact and the BioCLIP 2 image encoder, ONNX (both MIT)
+  * the BioCLIP 2 text encoder (MIT), used here only to embed names
+  * birds: the species list of Imai's models-v2 (eBird/Clements taxonomy)
   * mammals, reptiles, butterflies (Papilionoidea), amphibians: accepted species of the GBIF Backbone Taxonomy
     (CC BY 4.0), with English names from GBIF where they exist, else the scientific name
-  * country lists from GBIF occurrence data; towns from GeoNames (CC BY 4.0)
+  * species per country from GBIF occurrence records; towns from GeoNames (CC BY 4.0); the test photos
 
 Pack v3 keeps format 1's top-level sections (the bird pack, so Imai 1.x still reads it) and adds
 "pack_format": 3 and "packs": a shared part (detector, image encoder, gazetteer), a router (class prompts
 and insect orders) and one pack per group, each with its own species list, text embeddings (float16),
-country lists, source, licence, species count and build date. Every step checks its own result; the build
-fails rather than ship a pack that does not agree with the originals or whose counts look wrong.
+country lists, source, licence, species count and build date.
+
+Everything that can fail quickly is checked first (the lists, the encoder, the router on the test photos);
+--check-only stops there. The slow part, embedding about 65,000 names, is saved in pieces under --work, so a
+build that was stopped carries on where it was.
 """
 from __future__ import annotations
 
 import argparse
 import csv
 import hashlib
-import io
 import json
 import os
+import shutil
+import socket
 import sys
 import time
 import tomllib
-import urllib.error
-import urllib.parse
-import urllib.request
 import zipfile
 
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "legacy"))  # the 1.x app (imai.birdid) lives in legacy/
+from snapshot_sources import GROUPS as SOURCE_GROUPS  # noqa: E402
+from snapshot_sources import ZENODO_RECORD, log, sha256  # noqa: E402
 
-ZENODO_RECORD = "24790698"          # SPARROW model zoo v0.34.0 (microsoft/SPARROW-Engine scripts/catalog.toml)
-DETECTOR_ZIP = "camera_trap__detector__MDV6-mit-yolov9-c.zip"
-ENCODER_ZIP = "general__encoder__bioclip-2.zip"
-EBIRD_TAXONOMY = "https://api.ebird.org/v2/ref/taxonomy/ebird?fmt=csv&cat=species"
 PROMPT = "a photo of Animalia Chordata Aves {order} {family} {scientific} with common name {common}."
 
-# Test photos: tools/test_photos.json, fetched (and their licences checked) by tools/fetch_test_photos.py.
-
-# Groups other than birds, from the GBIF backbone. "taxa": names resolved to GBIF keys at build time (several
-# for reptiles, whose classes the backbone splits, and the seven butterfly families of Papilionoidea).
-# "species": the expected range of accepted species; "country": a known country's list must fall in range.
-GROUPS = {
-    "mammals": {"taxa": [("Mammalia", "CLASS")], "species": (5000, 9000), "country": ("IN", 200, 700),
-                "enabled": True},
-    "reptiles": {"taxa": [("Squamata", "ORDER"), ("Testudines", "ORDER"), ("Crocodylia", "ORDER"),
-                          ("Rhynchocephalia", "ORDER"), ("Reptilia", "CLASS")],
-                 "species": (9000, 14000), "country": ("IN", 250, 1000), "enabled": True},
-    "butterflies": {"taxa": [(f, "FAMILY") for f in ("Papilionidae", "Hesperiidae", "Pieridae", "Lycaenidae",
-                                                       "Riodinidae", "Nymphalidae", "Hedylidae")],
-                    "species": (14000, 25000), "country": ("IN", 500, 2000), "enabled": True},
-    "amphibians": {"taxa": [("Amphibia", "CLASS")], "species": (7000, 10000), "country": ("IN", 150, 600),
-                   "enabled": False},
-}
+GROUPS = tuple(SOURCE_GROUPS)                 # besides birds
+OFF_BY_DEFAULT = ("amphibians",)
 
 # The router: class-level prompts, each label's embedding the mean of its prompts.
 ROUTER = [
@@ -89,39 +75,36 @@ INSECT_ORDERS = [
     ("Megaloptera", "Dobsonflies and alderflies"),
 ]
 
-def log(*a: object) -> None:
-    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+def close_network() -> None:
+    """The build reads the snapshot and nothing else: any attempt to go online is an error, not a dependency."""
+    def refuse(*_a, **_k):
+        raise OSError("the pack build must not use the network (see tools/snapshot_sources.py)")
+    socket.socket.connect = refuse  # type: ignore[method-assign]
+    socket.create_connection = refuse  # type: ignore[assignment]
+    socket.getaddrinfo = refuse  # type: ignore[assignment]
+    os.environ["HF_HUB_OFFLINE"] = "1"
 
 
-def fetch(url: str, timeout: int = 600) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "Imai model-pack builder (github.com/varunmarimuthu-alt/imai)"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - fixed https URLs above
-        return r.read()
-
-
-def sha256(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for b in iter(lambda: f.read(1 << 20), b""):
-            h.update(b)
-    return h.hexdigest()
+def check_sources(src: str) -> dict:
+    """The snapshot's index, after checking every file against it."""
+    with open(os.path.join(src, "sources.json"), encoding="utf-8") as f:
+        index = json.load(f)
+    entries = {**index["files"], "birds-species.csv": index["bird_list"]}
+    wrong = [n for n, e in entries.items()
+             if not os.path.exists(os.path.join(src, n)) or sha256(os.path.join(src, n)) != e["sha256"]]
+    if wrong:
+        raise SystemExit(f"missing or changed in {src}: {wrong}; run tools/get_sources.py")
+    log(f"sources: {index['tag']} of {index['made']}, {len(entries)} files")
+    return index
 
 
 # ------------------------------------------------------------------ zoo models
-def zoo_model(zip_name: str, work: str) -> tuple[str, dict]:
-    """Download one zoo zip, check its Zenodo MD5, unpack, return (onnx path, its manifest.toml as a dict)."""
-    record = json.loads(fetch(f"https://zenodo.org/api/records/{ZENODO_RECORD}"))
-    entry = next((f for f in record["files"] if f["key"] == zip_name), None)
-    if entry is None:
-        raise SystemExit(f"{zip_name} not found in Zenodo record {ZENODO_RECORD}")
-    log("downloading", zip_name, f"{entry['size'] / 1e6:.0f} MB")
-    data = fetch(f"https://zenodo.org/records/{ZENODO_RECORD}/files/{zip_name}?download=1", timeout=3600)
-    algo, want = entry["checksum"].split(":", 1)
-    got = hashlib.new(algo, data).hexdigest()
-    if got != want:
-        raise SystemExit(f"{zip_name}: {algo} mismatch ({got} != {want})")
+def zoo_model(zip_path: str, work: str) -> tuple[str, dict]:
+    """Unpack one zoo zip; return (onnx path, its manifest.toml as a dict)."""
+    zip_name = os.path.basename(zip_path)
     dest = os.path.join(work, zip_name[:-4])
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
+    with zipfile.ZipFile(zip_path) as z:
         for n in z.namelist():
             if n.startswith("/") or ".." in n.split("/"):
                 raise SystemExit(f"unsafe path in {zip_name}: {n}")
@@ -151,208 +134,84 @@ def session(path: str):
 
 
 # ------------------------------------------------------------------ species
-def species_rows(work: str) -> list[dict[str, str]]:
-    log("downloading the eBird taxonomy")
-    text = fetch(EBIRD_TAXONOMY).decode("utf-8-sig")
-    reader = csv.DictReader(io.StringIO(text))
-    cols = {c.upper(): c for c in (reader.fieldnames or [])}
-    log("taxonomy columns:", list(cols))
-
-    def col(row: dict[str, str], *names: str) -> str:
-        for n in names:
-            if n in cols:
-                return (row.get(cols[n]) or "").strip()
-        return ""
-    rows = []
-    for r in reader:
-        if col(r, "CATEGORY") not in ("species", ""):
-            continue
-        rows.append({"code": col(r, "SPECIES_CODE"), "common": col(r, "COMMON_NAME", "PRIMARY_COM_NAME"),
-                     "scientific": col(r, "SCIENTIFIC_NAME", "SCI_NAME"), "order": col(r, "ORDER", "ORDER1"),
-                     "family": col(r, "FAMILY_SCI_NAME", "FAMILY")})
-    rows = [r for r in rows if r["code"] and r["common"] and r["scientific"]]
-    if not 9000 <= len(rows) <= 13000:
-        raise SystemExit(f"unexpected number of species: {len(rows)}")
+def species_rows(src: str) -> list[dict[str, str]]:
+    with open(os.path.join(src, "birds-species.csv"), newline="", encoding="utf-8") as f:
+        rows = [{k: r[k] for k in ("code", "common", "scientific", "order", "family")} for r in csv.DictReader(f)]
+    if not 9000 <= len(rows) <= 13000 or not all(r["code"] and r["common"] and r["scientific"] for r in rows):
+        raise SystemExit(f"the bird list looks wrong ({len(rows)} rows)")
     if len({r["code"] for r in rows}) != len(rows):
         raise SystemExit("duplicate species codes")
-    log(len(rows), "species, e.g.", rows[0], rows[len(rows) // 2])
+    log(len(rows), "birds, e.g.", rows[0], rows[len(rows) // 2])
     return rows
 
 
-def embed_texts(prompts: list[str], model, tokenizer, what: str = "text") -> np.ndarray:
-    import torch
-    out = []
-    with torch.no_grad():
-        for i in range(0, len(prompts), 256):
-            t = model.encode_text(tokenizer(prompts[i:i + 256]))
-            out.append(torch.nn.functional.normalize(t, dim=-1).float().numpy())
-            if i % 2560 == 0:
-                log(f"{what} embeddings {i}/{len(prompts)}")
-    return np.concatenate(out).astype(np.float32)
+class TextEncoder:
+    """BioCLIP 2's text encoder. Each piece of 1,024 names is kept on disk by its content, so a build that was
+    stopped does not embed it again."""
+
+    def __init__(self, model, tokenizer, cache: str, revision: str) -> None:
+        self.model, self.tokenizer, self.cache = model, tokenizer, cache
+        import open_clip
+        self.salt = f"{revision}|open_clip {open_clip.__version__}|1\n"
+        os.makedirs(cache, exist_ok=True)
+
+    def __call__(self, prompts: list[str], what: str) -> np.ndarray:
+        import torch
+        out = []
+        kept = 0
+        for i in range(0, len(prompts), 1024):
+            piece = prompts[i:i + 1024]
+            file = os.path.join(self.cache, hashlib.sha256((self.salt + "\n".join(piece)).encode()).hexdigest() + ".npy")
+            if os.path.exists(file):
+                out.append(np.load(file, allow_pickle=False))
+                kept += 1
+                continue
+            parts = []
+            with torch.no_grad():
+                for j in range(0, len(piece), 256):
+                    t = self.model.encode_text(self.tokenizer(piece[j:j + 256]))
+                    parts.append(torch.nn.functional.normalize(t, dim=-1).float().numpy())
+            e = np.concatenate(parts).astype(np.float32)
+            if e.shape[0] != len(piece) or not np.isfinite(e).all():
+                raise SystemExit(f"{what}: the text encoder gave a bad result")
+            with open(file + ".part", "wb") as f:
+                np.save(f, e, allow_pickle=False)
+            os.replace(file + ".part", file)
+            out.append(e)
+            log(f"{what} embeddings {min(i + 1024, len(prompts))}/{len(prompts)}")
+        if kept:
+            log(f"{what}: {kept} of {len(out)} pieces were already done")
+        return np.concatenate(out)
 
 
-def text_embeddings(rows: list[dict[str, str]], model, tokenizer) -> tuple[np.ndarray, list[str]]:
-    prompts = [PROMPT.format(**r).replace("  ", " ") for r in rows]
-    return embed_texts(prompts, model, tokenizer, "birds"), prompts
-
-
-def mean_embeddings(groups: list[list[str]], model, tokenizer) -> np.ndarray:
+def mean_embeddings(groups: list[list[str]], encode: TextEncoder) -> np.ndarray:
     """One embedding per list of prompts: the normalised mean of their embeddings."""
     rows = []
     for prompts in groups:
-        e = embed_texts(prompts, model, tokenizer, "router").mean(axis=0)
+        e = encode(prompts, "router").mean(axis=0)
         rows.append(e / np.linalg.norm(e))
     return np.stack(rows).astype(np.float32)
 
 
 # ------------------------------------------------------------------ places
-GBIF = "https://api.gbif.org/v1"
-GBIF_BACKBONE = "d7dddbf4-2cf0-4f39-9b2a-bb099caae36c"
-GEONAMES = "https://download.geonames.org/export/dump/"
+def read_text(src: str, name: str) -> str:
+    with open(os.path.join(src, name), encoding="utf-8") as f:
+        return f.read()
 
 
-_GBIF_CACHE: dict[str, dict] = {}
-_GBIF_CACHED = ("/enumeration/",)          # answers that do not change during a build
+def load_json(path: str) -> dict:
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
 
 
-def gbif_json(path: str) -> dict:
-    """GBIF's answer, retried patiently: GBIF has outages of several minutes (503s), and a
-    build that has already run for an hour should wait them out rather than fail."""
-    if path in _GBIF_CACHE:
-        return _GBIF_CACHE[path]
-    waits = [10, 20, 40, 60, 120, 180, 300, 300, 600, 600]          # about 37 minutes in all
-    for attempt, wait in enumerate([*waits, None]):
-        try:
-            answer = json.loads(fetch(GBIF + path, 120))
-            if path.startswith(_GBIF_CACHED):
-                _GBIF_CACHE[path] = answer
-            return answer
-        except Exception as ex:  # noqa: BLE001 - GBIF is busy now and then: retry, then give up loudly
-            if wait is None:
-                raise
-            log(f"GBIF retry {attempt + 1} in {wait} s", path[:80], ex)
-            time.sleep(wait)
-    raise AssertionError
-
-
-def gbif_bird_names() -> tuple[dict[str, int], dict[str, int]]:
-    """Backbone bird species: canonical name -> accepted key, and synonym name -> accepted key."""
-    accepted: dict[str, int] = {}
-    synonyms: dict[str, int] = {}
-    offset = 0
-    while True:
-        page = gbif_json(f"/species/search?datasetKey={GBIF_BACKBONE}&highertaxonKey=212&rank=SPECIES"
-                         f"&limit=1000&offset={offset}")
-        for r in page.get("results", []):
-            name = (r.get("canonicalName") or "").strip()
-            if not name:
-                continue
-            status = r.get("taxonomicStatus", "")
-            if status == "ACCEPTED":
-                accepted.setdefault(name, int(r.get("nubKey") or r["key"]))
-            elif r.get("acceptedKey"):
-                synonyms.setdefault(name, int(r["acceptedKey"]))
-        offset += 1000
-        if page.get("endOfRecords", True) or offset > 200000:
-            break
-    log(f"GBIF backbone birds: {len(accepted)} accepted names, {len(synonyms)} synonyms")
-    if len(accepted) < 9000:
-        raise SystemExit("too few GBIF bird names; the backbone query has changed")
-    return accepted, synonyms
-
-
-_COUNTRIES: list[str] = []
-
-
-def country_codes() -> list[str]:
-    """ISO 3166 country codes: GBIF's own list, or GeoNames' when that GBIF endpoint is down
-    (it was out for over half an hour on 2026-12-24 while the rest of GBIF answered)."""
-    if not _COUNTRIES:
-        try:
-            codes = [c["iso2"] for c in json.loads(fetch(GBIF + "/enumeration/country", 60)) if c.get("iso2")]
-        except Exception as ex:  # noqa: BLE001 - fall back to GeoNames below
-            log("GBIF country list unavailable, using GeoNames':", ex)
-            codes = [line.split("\t")[0] for line in fetch(GEONAMES + "countryInfo.txt").decode("utf-8").splitlines()
-                     if line and not line.startswith("#") and len(line.split("\t")[0]) == 2]
-        if len(codes) < 200:
-            raise SystemExit(f"only {len(codes)} country codes")
-        _COUNTRIES.extend(sorted(set(codes)))
-        log(f"{len(_COUNTRIES)} countries")
-    return _COUNTRIES
-
-
-def gbif_key(name: str, rank: str) -> int | None:
-    """The backbone key of a higher taxon, by exact name (the rank given first, then any rank:
-    the backbone ranks some reptile groups differently from the usual)."""
-    for q in (f"&rank={rank}", ""):
-        m = gbif_json(f"/species/match?name={urllib.parse.quote(name)}{q}&kingdom=Animalia&strict=true")
-        if m.get("matchType") == "EXACT" and "usageKey" in m:
-            log(f"GBIF {name}: key {m['usageKey']} ({m.get('rank')})")
-            return int(m.get("acceptedUsageKey") or m["usageKey"])
-    log(f"GBIF has no exact match for {name}; left out")
-    return None
-
-
-def english_name(r: dict) -> str:
-    for v in r.get("vernacularNames") or []:
-        if (v.get("language") or "").lower() in ("eng", "en") and (v.get("vernacularName") or "").strip():
-            return " ".join(v["vernacularName"].split())
-    return ""
-
-
-def gbif_group_species(group: str, keys: list[int]) -> list[dict[str, str]]:
-    """Accepted backbone species under any of `keys` (each once), with English names where GBIF has them."""
-    seen: set[int] = set()
-    rows: list[dict[str, str]] = []
-    extinct = 0
-    for k in keys:
-        offset = 0
-        while True:
-            page = gbif_json(f"/species/search?datasetKey={GBIF_BACKBONE}&highertaxonKey={k}&rank=SPECIES"
-                             f"&status=ACCEPTED&limit=1000&offset={offset}")
-            for r in page.get("results", []):
-                key = int(r.get("nubKey") or r["key"])
-                name = (r.get("canonicalName") or "").strip()
-                if not name or key in seen or r.get("taxonomicStatus") != "ACCEPTED":
-                    continue
-                if r.get("extinct") is True:
-                    extinct += 1
-                    continue
-                seen.add(key)
-                rows.append({"code": str(key), "common": english_name(r) or name, "scientific": name,
-                             "order": (r.get("order") or "").strip(), "family": (r.get("family") or "").strip(),
-                             "class": (r.get("class") or "").strip(), "phylum": (r.get("phylum") or "").strip(),
-                             "kingdom": (r.get("kingdom") or "Animalia").strip()})
-            offset += 1000
-            if page.get("endOfRecords", True) or offset >= 100000:
-                break
-    with_names = sum(r["common"] != r["scientific"] for r in rows)
-    log(f"{group}: {len(rows)} accepted species ({extinct} marked extinct left out), "
-        f"{with_names} with English names; e.g. {rows[:2]}")
-    return rows
-
-
-def country_lists(taxon_keys: list[int], gbif_to_idx: dict[int, list[int]]) -> dict[str, list[int]]:
-    """Per country, the species (indices) with at least two GBIF records there."""
-    taxa = "".join(f"&taxonKey={k}" for k in taxon_keys)
-    lists: dict[str, list[int]] = {}
-    for iso in country_codes():
-        idx: set[int] = set()
-        offset = 0
-        while True:                       # GBIF caps one facet page (about 1,000), so page through
-            res = gbif_json(f"/occurrence/search?country={iso}{taxa}&facet=speciesKey&facetLimit=1000"
-                            f"&facetOffset={offset}&limit=0&occurrenceStatus=PRESENT&hasGeospatialIssue=false")
-            counts = [c for f in res.get("facets", []) for c in f.get("counts", [])]
-            for cnt in counts:
-                if int(cnt["count"]) >= 2 and int(cnt["name"]) in gbif_to_idx:
-                    idx.update(gbif_to_idx[int(cnt["name"])])
-            if len(counts) < 1000 or offset >= 30000:
-                break
-            offset += 1000
+def country_indices(path: str, gbif_to_idx: dict[int, list[int]]) -> dict[str, list[int]]:
+    """The snapshot's species per country, as indices into the group's own list."""
+    out = {}
+    for iso, keys in load_json(path).items():
+        idx = sorted({i for k in keys for i in gbif_to_idx.get(k, ())})
         if idx:
-            lists[iso] = sorted(idx)
-        time.sleep(0.1)
-    return lists
+            out[iso] = idx
+    return out
 
 
 def prompt_for(r: dict[str, str]) -> str:
@@ -361,51 +220,47 @@ def prompt_for(r: dict[str, str]) -> str:
     return f"a photo of {taxa} with common name {r['common']}." if r["common"] != r["scientific"] else f"a photo of {taxa}."
 
 
-def build_group(group: str, out: str, model, tokenizer) -> dict:
-    g = GROUPS[group]
-    # The backbone has no class Reptilia (turtles, crocodiles, lizards and snakes sit under
-    # their own names), so a group needs at least one of its names, not all.
-    keys = sorted({k for n, rank in g["taxa"] if (k := gbif_key(n, rank)) is not None})
-    if not keys:
-        raise SystemExit(f"{group}: GBIF has none of {[n for n, _r in g['taxa']]}")
-    log(group, "GBIF keys", keys)
-    rows = gbif_group_species(group, keys)
-    lo, hi = g["species"]
-    if not lo <= len(rows) <= hi:
-        raise SystemExit(f"{group}: {len(rows)} species, outside the expected {lo}-{hi}")
-    gbif_to_idx = {int(r["code"]): [i] for i, r in enumerate(rows)}
-    lists = country_lists(keys, gbif_to_idx)
-    iso, clo, chi = g["country"]
+def prepare_group(group: str, src: str, out: str, index: dict) -> dict:
+    """Everything of a group but its text embeddings: quick, and checked before anything slow starts."""
+    with open(os.path.join(src, f"gbif-{group}-species.csv"), newline="", encoding="utf-8") as f:
+        rows = [{**r, "code": r["key"]} for r in csv.DictReader(f)]
+    lo, hi = SOURCE_GROUPS[group]["species"]
+    if not lo <= len(rows) <= hi or len({r["code"] for r in rows}) != len(rows):
+        raise SystemExit(f"{group}: {len(rows)} species, outside the expected {lo}-{hi} or repeated")
+    lists = country_indices(os.path.join(src, f"gbif-{group}-countries.json"),
+                            {int(r["code"]): [i] for i, r in enumerate(rows)})
+    iso, lo, hi = SOURCE_GROUPS[group]["country"]
     n = len(lists.get(iso, []))
-    log(f"{group} country lists: {len(lists)} countries; {iso} {n}, LK {len(lists.get('LK', []))}, "
-        f"GB {len(lists.get('GB', []))}, US {len(lists.get('US', []))}")
-    if not clo <= n <= chi:
-        raise SystemExit(f"{group}: {iso} lists {n} species, outside the expected {clo}-{chi}")
-    prompts = [prompt_for(r) for r in rows]
-    text = embed_texts(prompts, model, tokenizer, group)
+    log(f"{group}: {len(rows)} species; {len(lists)} countries; " +
+        ", ".join(f"{c} {len(lists.get(c, []))}" for c in ("IN", "LK", "GB", "US")))
+    if not lo <= n <= hi:
+        raise SystemExit(f"{group}: {iso} lists {n} species, outside the expected {lo}-{hi}")
     names = {k: f"{group}_{k}" for k in ("species.csv", "text.npy", "countries.json", "gbif_keys.csv")}
     with open(os.path.join(out, names["species.csv"]), "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=["code", "common", "scientific", "order", "family"], extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)
-    np.save(os.path.join(out, names["text.npy"]), text.astype(np.float16), allow_pickle=False)
     with open(os.path.join(out, names["countries.json"]), "w", encoding="utf-8") as f:
         json.dump(lists, f, separators=(",", ":"))
     with open(os.path.join(out, names["gbif_keys.csv"]), "w", encoding="utf-8") as f:
         f.write("gbif_key,index\n" + "".join(f"{r['code']},{i}\n" for i, r in enumerate(rows)))
     return {
         "species": names["species.csv"], "embeddings": names["text.npy"], "country_lists": names["countries.json"],
-        "gbif_keys": names["gbif_keys.csv"], "gbif_taxon_keys": keys,
-        "source": f"GBIF Backbone Taxonomy, accepted species of {', '.join(n for n, _r in g['taxa'])}",
+        "gbif_keys": names["gbif_keys.csv"], "gbif_taxon_keys": index["taxon_keys"][group],
+        "source": f"GBIF Backbone Taxonomy, accepted species of {', '.join(n for n, _r in SOURCE_GROUPS[group]['taxa'])}",
         "licence": "CC-BY-4.0 (GBIF Secretariat, GBIF Backbone Taxonomy, doi:10.15468/39omei)",
         "species_count": len(rows), "built": time.strftime("%Y-%m-%d"), "prompt": "a photo of {taxonomy} with common name {common}.",
-        "enabled_by_default": g["enabled"], "_rows": rows, "_text": text,
+        "enabled_by_default": group not in OFF_BY_DEFAULT, "_rows": rows,
     }
 
 
-def build_places(rows: list[dict[str, str]], out: str) -> dict:
+def build_places(rows: list[dict[str, str]], src: str, out: str) -> dict:
     # 1. eBird species -> GBIF keys
-    accepted, synonyms = gbif_bird_names()
+    accepted: dict[str, int] = {}
+    synonyms: dict[str, int] = {}
+    with open(os.path.join(src, "gbif-birds-names.csv"), newline="", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            (accepted if r["status"] == "accepted" else synonyms)[r["name"]] = int(r["key"])
     key_rows: list[tuple[int, int]] = []
     unmatched = []
     for i, r in enumerate(rows):
@@ -425,23 +280,7 @@ def build_places(rows: list[dict[str, str]], out: str) -> dict:
         f.write("gbif_key,index\n" + "".join(f"{k},{i}\n" for k, i in sorted(key_rows)))
 
     # 2. per-country lists
-    lists: dict[str, list[int]] = {}
-    for iso in country_codes():
-        idx: set[int] = set()
-        offset = 0
-        while True:                       # GBIF caps one facet page (about 1,000), so page through
-            res = gbif_json(f"/occurrence/search?country={iso}&classKey=212&facet=speciesKey&facetLimit=1000"
-                            f"&facetOffset={offset}&limit=0&occurrenceStatus=PRESENT&hasGeospatialIssue=false")
-            counts = [c for f in res.get("facets", []) for c in f.get("counts", [])]
-            for cnt in counts:
-                if int(cnt["count"]) >= 2 and int(cnt["name"]) in gbif_to_idx:
-                    idx.update(gbif_to_idx[int(cnt["name"])])
-            if len(counts) < 1000 or offset >= 10000:
-                break
-            offset += 1000
-        if idx:
-            lists[iso] = sorted(idx)
-        time.sleep(0.2)
+    lists = country_indices(os.path.join(src, "gbif-birds-countries.json"), gbif_to_idx)
     sizes = {k: len(v) for k, v in lists.items()}
     log(f"country lists: {len(lists)} countries; IN {sizes.get('IN')}, LK {sizes.get('LK')}, GB {sizes.get('GB')}, "
         f"US {sizes.get('US')}, CO {sizes.get('CO')}")
@@ -451,28 +290,18 @@ def build_places(rows: list[dict[str, str]], out: str) -> dict:
     with open(os.path.join(out, "country_species.json"), "w", encoding="utf-8") as f:
         json.dump(lists, f, separators=(",", ":"))
 
-    # 3. does GBIF answer "birds within 100 km" (used online, optional)?
-    try:
-        near = gbif_json("/occurrence/search?classKey=212&geoDistance=10.327,76.955,100km&facet=speciesKey"
-                         "&facetLimit=1000&limit=0&occurrenceStatus=PRESENT")
-        n_near = sum(1 for f in near.get("facets", []) for c in f.get("counts", []) if int(c["count"]) >= 2)
-    except Exception as ex:  # noqa: BLE001
-        log("nearby query failed:", ex)
-        n_near = 0
-    log(f"GBIF species within 100 km of Valparai: {n_near}")
-
-    # 4. gazetteer: towns of 1,000+ people (GeoNames, CC BY 4.0)
+    # 3. gazetteer: towns of 1,000+ people (GeoNames, CC BY 4.0)
     admin1: dict[str, str] = {}
-    for line in fetch(GEONAMES + "admin1CodesASCII.txt").decode("utf-8").splitlines():
+    for line in read_text(src, "geonames-admin1CodesASCII.txt").splitlines():
         parts = line.split("\t")
         if len(parts) >= 3:
             admin1[parts[0]] = parts[2]
     names: dict[str, str] = {}
-    for line in fetch(GEONAMES + "countryInfo.txt").decode("utf-8").splitlines():
+    for line in read_text(src, "geonames-countryInfo.txt").splitlines():
         parts = line.split("\t")
         if len(parts) > 4 and not line.startswith("#"):
             names[parts[0]] = parts[4]
-    with zipfile.ZipFile(io.BytesIO(fetch(GEONAMES + "cities1000.zip", 600))) as z:
+    with zipfile.ZipFile(os.path.join(src, "geonames-cities1000.zip")) as z:
         text = z.read("cities1000.txt").decode("utf-8")
     n = 0
     with open(os.path.join(out, "places.csv"), "w", newline="", encoding="utf-8") as f:
@@ -500,7 +329,7 @@ def build_places(rows: list[dict[str, str]], out: str) -> dict:
         raise SystemExit("gazetteer search failed for known towns")
     log(f"gazetteer: {n} places")
     return {"gazetteer": "places.csv", "country_lists": "country_species.json", "gbif_keys": "gbif_keys.csv",
-            "country_names": names, "nearby_test_species": n_near,
+            "country_names": names,
             "sources": "GBIF.org occurrence data (species per country, GBIF backbone names); GeoNames (CC BY 4.0)"}
 
 
@@ -511,13 +340,18 @@ def cosine(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return (a * b).sum(-1)
 
 
-def test_photos(work: str) -> dict:
-    """Fetch the test photos (tools/fetch_test_photos.py checks their licences) and return its report."""
-    import subprocess
+def test_photos(src: str, work: str) -> dict:
+    """Unpack the snapshot's test photos and return their report, with each photo's path."""
     dest = os.path.join(work, "testphotos")
-    subprocess.run([sys.executable, os.path.join(HERE, "fetch_test_photos.py"), "--out", dest], check=True)
-    with open(os.path.join(dest, "photos.json"), encoding="utf-8") as f:
-        return json.load(f)
+    shutil.rmtree(dest, ignore_errors=True)
+    with zipfile.ZipFile(os.path.join(src, "testphotos.zip")) as z:
+        if any(n.startswith("/") or ".." in n.split("/") for n in z.namelist()):
+            raise SystemExit("unsafe path in testphotos.zip")
+        z.extractall(dest)
+    report = load_json(os.path.join(dest, "photos.json"))
+    for p in [*report["parity"], *report["groups"].values()]:
+        p["path"] = os.path.join(dest, *p["path"].split("/"))
+    return report
 
 
 def load_rgb(path: str, max_edge: int = 2000) -> np.ndarray:
@@ -535,8 +369,10 @@ def softmax(x: np.ndarray) -> np.ndarray:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--sources", required=True, help="the snapshot folder (tools/get_sources.py)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--version", required=True)
+    ap.add_argument("--check-only", action="store_true", help="stop before the slow part")
     ap.add_argument("--work", default="build/modelpack-work")
     ap.add_argument("--groups", default=",".join(GROUPS), help="groups besides birds to build")
     args = ap.parse_args()
@@ -545,6 +381,9 @@ def main() -> None:
     wanted = [g for g in args.groups.split(",") if g]
     if any(g not in GROUPS for g in wanted):
         raise SystemExit(f"unknown group in {wanted}; known: {list(GROUPS)}")
+    src = args.sources
+    close_network()
+    index = check_sources(src)
 
     import open_clip
     import torch
@@ -557,10 +396,14 @@ def main() -> None:
     from imai.birdid.runtime import OnnxRunner
     from imai.birdid.taxonomy import Species, Taxonomy
 
-    report = test_photos(args.work)
+    # 0. the lists: all of them, before any model is loaded
+    report = test_photos(src, args.work)
+    rows = species_rows(src)
+    places = build_places(rows, src, args.out)
+    groups = {g: prepare_group(g, src, args.out, index) for g in wanted}
 
     # 1. detector
-    det_path, det_man = zoo_model(DETECTOR_ZIP, args.work)
+    det_path, det_man = zoo_model(os.path.join(src, "detector.zip"), args.work)
     det_sess = session(det_path)
     pre = det_man.get("preprocessing", {})
     size = int((pre.get("resize") or det_sess.get_inputs()[0].shape[-2:])[0])
@@ -581,10 +424,17 @@ def main() -> None:
     log("detector spec", spec)
 
     # 2. image encoder: the zoo's ONNX must agree with open_clip's own model, then is shrunk to int8
-    enc_path, enc_man = zoo_model(ENCODER_ZIP, args.work)
+    enc_path, enc_man = zoo_model(os.path.join(src, "encoder.zip"), args.work)
     enc_sess = session(enc_path)
-    model, _, preprocess = open_clip.create_model_and_transforms("hf-hub:imageomics/bioclip-2")
-    tokenizer = open_clip.get_tokenizer("hf-hub:imageomics/bioclip-2")
+    clip_dir = os.path.join(args.work, "bioclip2")
+    os.makedirs(clip_dir, exist_ok=True)
+    for n in index["files"]:
+        if n.startswith("bioclip2-"):
+            dest = os.path.join(clip_dir, n.removeprefix("bioclip2-"))
+            if not os.path.exists(dest):
+                os.symlink(os.path.abspath(os.path.join(src, n)), dest)
+    model, _, preprocess = open_clip.create_model_and_transforms(f"local-dir:{clip_dir}")
+    tokenizer = open_clip.get_tokenizer(f"local-dir:{clip_dir}")
     model.eval()
     vis = model.visual
     mean = tuple(float(v) for v in getattr(vis, "image_mean", None) or (0.48145466, 0.4578275, 0.40821073))
@@ -627,30 +477,56 @@ def main() -> None:
     else:
         encoder_precision = "int8"
 
-    # 3. birds: species and their text embeddings (as models-v2, so Imai 1.x reads them)
-    rows = species_rows(args.work)
-    places = build_places(rows, args.out)          # before the slow text step, so list problems show early
-    text, prompts = text_embeddings(rows, model, tokenizer)
-    with open(os.path.join(args.out, "species.csv"), "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=["code", "common", "scientific", "order", "family"])
-        w.writeheader()
-        w.writerows(rows)
-    np.save(os.path.join(args.out, "species_text.npy"), text.astype(np.float16), allow_pickle=False)
-    import shutil
-    shutil.copy(det_path, os.path.join(args.out, "detector.onnx"))
-
-    # 4. the other groups, and the router
-    groups = {g: build_group(g, args.out, model, tokenizer) for g in wanted}
-    router_text = mean_embeddings([p for _l, p in ROUTER], model, tokenizer)
-    order_text = embed_texts([f"a photo of Animalia Arthropoda Insecta {o} with common name {n.lower()}."
-                              for o, n in INSECT_ORDERS], model, tokenizer, "insect orders")
+    # 3. the router, on the test photos: a photo sent to the wrong group stops the build here, not hours later
+    encode = TextEncoder(model, tokenizer, os.path.join(args.work, "text"),
+                         read_text(src, "bioclip2-revision.txt").strip())
+    router_text = mean_embeddings([p for _l, p in ROUTER], encode)
+    order_text = encode([f"a photo of Animalia Arthropoda Insecta {o} with common name {n.lower()}."
+                         for o, n in INSECT_ORDERS], "insect orders")
     np.save(os.path.join(args.out, "router_text.npy"), router_text.astype(np.float16), allow_pickle=False)
     np.save(os.path.join(args.out, "insect_orders_text.npy"), order_text.astype(np.float16), allow_pickle=False)
-
-    # 5. end-to-end check through Imai's own engine code: birds as Imai 1.x, then the router and each group
-    taxonomy = Taxonomy(Species(**r) for r in rows)
-    clf = Classifier(OnnxRunner(int8_path, enc_in), text, isize, onnx_mean, onnx_std, logit_scale)
+    shutil.copy(det_path, os.path.join(args.out, "detector.onnx"))
     det_runner = OnnxRunner(os.path.join(args.out, "detector.onnx"), det_sess.get_inputs()[0].name)
+    enc_runner = OnnxRunner(int8_path, enc_in)
+    embedder = Classifier(enc_runner, router_text, isize, onnx_mean, onnx_std, logit_scale)
+    router_n = normalise_rows(router_text)
+    embedded = {}
+    routed = 0
+    for group, photo in report["groups"].items():
+        pixels = load_rgb(photo["path"], 3000)
+        dets = detect(det_runner, pixels, spec, 0.2)
+        h, w = pixels.shape[:2]
+        if dets:
+            region = square_around(choose_subject(dets, None).box, w, h, 0.2)
+        else:                                     # small insects: a crop around the middle
+            side = 0.3 * min(w, h)
+            region = square_around((w / 2 - side / 2, h / 2 - side / 2, w / 2 + side / 2, h / 2 + side / 2), w, h, 0.0)
+        embedded[group] = emb = embedder.embed([crop(pixels, region)])
+        rp = softmax(router_n @ emb * logit_scale)
+        top = [(ROUTER_LABELS[i], round(float(rp[i]), 3)) for i in np.argsort(-rp)[:3]]
+        want = {"birds": "bird", "mammals": "mammal", "reptiles": "reptile", "butterflies": "butterfly",
+                "amphibians": "amphibian", "insects": "other insect"}[group]
+        ok = top[0][0] == want or (group == "insects" and top[0][0] == "moth")
+        routed += ok
+        log(f"{'OK ' if ok else 'XX '} {group} ({photo['file']}, {photo['licence']}): {len(dets)} found, routed {top}")
+    if routed < len(report["groups"]):
+        raise SystemExit(f"the router sent only {routed}/{len(report['groups'])} test photos to the right group")
+    if args.check_only:
+        log("checks passed; stopping before the text embeddings (--check-only)")
+        return
+
+    # 4. the slow part: every name's text embedding, birds first (as models-v2, so Imai 1.x reads them)
+    prompts = [PROMPT.format(**r).replace("  ", " ") for r in rows]
+    text = encode(prompts, "birds")
+    shutil.copy(os.path.join(src, "birds-species.csv"), os.path.join(args.out, "species.csv"))
+    np.save(os.path.join(args.out, "species_text.npy"), text.astype(np.float16), allow_pickle=False)
+    for g, info in groups.items():
+        info["_text"] = encode([prompt_for(r) for r in info["_rows"]], g)
+        np.save(os.path.join(args.out, info["embeddings"]), info["_text"].astype(np.float16), allow_pickle=False)
+
+    # 5. end-to-end check through Imai's own engine code: birds as Imai 1.x, then each group's names
+    taxonomy = Taxonomy(Species(**r) for r in rows)
+    clf = Classifier(enc_runner, text, isize, onnx_mean, onnx_std, logit_scale)
     engine = Engine(taxonomy, clf, det_runner, EngineConfig(), spec)
     right = 0
     for pixels, name in photos:
@@ -663,47 +539,25 @@ def main() -> None:
             f" ({(time.perf_counter() - t) * 1000:.0f} ms)")
     if right < (len(photos) + 1) // 2:
         raise SystemExit(f"only {right}/{len(photos)} test photos identified correctly")
-
-    router_n = normalise_rows(router_text)
-    orders_n = normalise_rows(order_text)
-    routed = named = 0
+    named = 0
+    checked = 0
     for group, photo in report["groups"].items():
-        pixels = load_rgb(photo["path"], 3000)
-        dets = detect(det_runner, pixels, spec, 0.2)
-        h, w = pixels.shape[:2]
-        if dets:
-            region = square_around(choose_subject(dets, None).box, w, h, 0.2)
-        else:                                     # small insects: a crop around the middle
-            side = 0.3 * min(w, h)
-            region = square_around((w / 2 - side / 2, h / 2 - side / 2, w / 2 + side / 2, h / 2 + side / 2), w, h, 0.0)
-        emb = clf.embed([crop(pixels, region)])
-        rp = softmax(router_n @ emb * logit_scale)
-        top = [(ROUTER_LABELS[i], round(float(rp[i]), 3)) for i in np.argsort(-rp)[:3]]
-        want = {"birds": "bird", "mammals": "mammal", "reptiles": "reptile", "butterflies": "butterfly",
-                "amphibians": "amphibian", "insects": "other insect"}[group]
-        ok_route = top[0][0] == want or (group == "insects" and top[0][0] == "moth")
-        routed += ok_route
-        detail = ""
         if group == "insects":
-            op = softmax(orders_n @ emb * logit_scale)
-            best = INSECT_ORDERS[int(np.argmax(op))][0]
-            named += best == photo["label"]
-            detail = f"order {best} ({float(op.max()):.3f})"
+            table, labels_ = order_text, [o for o, _n in INSECT_ORDERS]
         elif group == "birds":
-            g3 = [taxonomy.species[i].scientific for i in np.argsort(-(clf.text @ emb))[:3]]
-            named += photo["label"] in g3
-            detail = f"top 3 {g3}"
+            table, labels_ = text, [r["scientific"] for r in rows]
         elif group in groups:
-            gt = normalise_rows(groups[group]["_text"])
-            gp = softmax(gt @ emb * logit_scale)
-            g3 = [(groups[group]["_rows"][i]["scientific"], round(float(gp[i]), 3)) for i in np.argsort(-gp)[:3]]
-            named += photo["label"] in [s for s, _p in g3]
-            detail = f"top 3 {g3}"
-        log(f"{'OK ' if ok_route else 'XX '} {group} ({photo['file']}, {photo['licence']}): routed {top}; {detail}")
-    if routed < len(report["groups"]):
-        raise SystemExit(f"the router sent only {routed}/{len(report['groups'])} test photos to the right group")
-    if named < (len(report["groups"]) + 1) // 2:
-        raise SystemExit(f"only {named}/{len(report['groups'])} group test photos named in the top 3")
+            table, labels_ = groups[group]["_text"], [r["scientific"] for r in groups[group]["_rows"]]
+        else:
+            continue
+        p = softmax(normalise_rows(table) @ embedded[group] * logit_scale)
+        best = [(labels_[i], round(float(p[i]), 3)) for i in np.argsort(-p)[:3]]
+        ok = photo["label"] in [n for n, _p in best]
+        named += ok
+        checked += 1
+        log(f"{'OK ' if ok else 'XX '} {group}: {photo['label']}, top 3 {best}")
+    if named < (checked + 1) // 2:
+        raise SystemExit(f"only {named}/{checked} group test photos named in the top 3")
 
     # 6. manifest last
     def entries(names: list[str]) -> dict:
@@ -733,7 +587,7 @@ def main() -> None:
                    "insect_order_embeddings": "insect_orders_text.npy", "files": entries(router_files)},
         "birds": {"species": "species.csv", "embeddings": "species_text.npy", "country_lists": "country_species.json",
                   "gbif_keys": "gbif_keys.csv", "gbif_taxon_keys": [212], "source": "eBird/Clements taxonomy (species)",
-                  "licence": "eBird taxonomy, Cornell Lab of Ornithology (free to use with citation)",
+                  "licence": "eBird/Clements taxonomy, Cornell Lab of Ornithology; see its terms of use at ebird.org",
                   "species_count": len(rows), "built": built, "prompt": PROMPT, "enabled_by_default": True,
                   "files": entries(bird_files)},
     }
@@ -751,6 +605,7 @@ def main() -> None:
                     "image_encoder": f"bioclip-2 (MIT), zenodo {ZENODO_RECORD}, quantised {encoder_precision}",
                     "text": "imageomics/bioclip-2 text encoder via open_clip", "species": "eBird taxonomy (species)"},
         "files": files,
+        "built_from": {"tag": index["tag"], "made": index["made"]},
         "packs": packs,
         "test_photos": {g: {"file": p["file"], "licence": p["licence"], "page": p["page"]}
                         for g, p in report["groups"].items()},

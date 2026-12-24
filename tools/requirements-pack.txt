@@ -1,0 +1,17 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
+# The model pack build, pinned to versions that worked together (2026-12-24). torch and torchvision come from
+# PyTorch's CPU index (see models.yml), the rest from PyPI.
+torch==2.16.0
+torchvision==0.29.2
+numpy==2.5.5
+pillow==13.0.0
+onnx==1.24.0
+onnxruntime==1.32.0
+open_clip_torch==4.3.0
+timm==1.0.32
+huggingface-hub==2.8.0
+safetensors==0.8.0
+tiktoken==0.14.0
+ftfy==6.3.1
+regex==2026.12.23

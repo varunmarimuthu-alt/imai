@@ -1,0 +1,406 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
+"""Snapshot every outside source the model pack is built from. Runs in CI (models.yml, task "snapshot").
+
+This is the only pack tool that talks to Zenodo, Hugging Face, GBIF, GeoNames or Wikimedia. It writes one
+flat folder of files plus sources.json (each file's SHA-256, size, origin and licence), which is published
+as a release of Imai's own. tools/build_model_pack.py then builds from that folder alone, with the network
+closed, so an outage elsewhere can delay a refresh of the sources but never break a pack build.
+
+It resumes: finished files are kept, and every GBIF answer is kept in --cache, so a run stopped by an outage
+carries on where it stopped. Species counts and country lists are checked here, before anything slow is built.
+
+The eBird taxonomy is not copied: its terms do not allow republishing it as it is. The bird list is the
+species.csv of Imai's existing models-v2 release, named here by address and checksum.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import gzip
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+UA = {"User-Agent": "Imai source snapshot (github.com/varunmarimuthu-alt/imai)"}
+
+ZENODO_RECORD = "24790698"          # SPARROW model zoo v0.34.0
+ZOO = {"detector.zip": "camera_trap__detector__MDV6-mit-yolov9-c.zip",
+       "encoder.zip": "general__encoder__bioclip-2.zip"}
+HF_MODEL = "imageomics/bioclip-2"
+HF_FILES = ("open_clip_config.json", "open_clip_model.safetensors", "tokenizer.json", "tokenizer_config.json",
+            "special_tokens_map.json", "vocab.json", "merges.txt")
+GBIF = "https://api.gbif.org/v1"
+GBIF_BACKBONE = "d7dddbf4-2cf0-4f39-9b2a-bb099caae36c"
+GEONAMES = "https://download.geonames.org/export/dump/"
+GEONAMES_FILES = ("cities1000.zip", "admin1CodesASCII.txt", "countryInfo.txt")
+BIRD_LIST = {"url": "https://github.com/varunmarimuthu-alt/imai/releases/download/models-v2/species.csv"}
+
+# Groups other than birds. "taxa": resolved to GBIF keys here (the backbone has no class Reptilia, so reptiles
+# are its turtles, crocodiles, lizards and snakes). "species" and "country" are the ranges that must hold.
+GROUPS = {
+    "mammals": {"taxa": [("Mammalia", "CLASS")], "species": (5000, 9000), "country": ("IN", 200, 700)},
+    "reptiles": {"taxa": [("Squamata", "ORDER"), ("Testudines", "ORDER"), ("Crocodylia", "ORDER"),
+                          ("Rhynchocephalia", "ORDER"), ("Sphenodontia", "ORDER")],
+                 "species": (9000, 14000), "country": ("IN", 250, 1000)},
+    "butterflies": {"taxa": [(f, "FAMILY") for f in ("Papilionidae", "Hesperiidae", "Pieridae", "Lycaenidae",
+                                                     "Riodinidae", "Nymphalidae", "Hedylidae")],
+                    "species": (14000, 25000), "country": ("IN", 500, 2000)},
+    "amphibians": {"taxa": [("Amphibia", "CLASS")], "species": (7000, 10000), "country": ("IN", 150, 600)},
+}
+SPECIES_FIELDS = ["key", "common", "scientific", "order", "family", "class", "phylum", "kingdom"]
+WAITS = [10, 20, 40, 60, 120, 180, 300, 300, 600, 600]          # about 37 minutes in all
+
+
+def log(*a: object) -> None:
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+def sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def retrying(what: str, call):
+    """`call()`, retried through an outage. A definite "no" (400, 401, 403, 404) is not retried."""
+    for attempt, wait in enumerate([*WAITS, None]):
+        try:
+            return call()
+        except Exception as ex:  # noqa: BLE001 - any network trouble: wait, then give up loudly
+            if wait is None or (isinstance(ex, urllib.error.HTTPError) and ex.code in (400, 401, 403, 404)):
+                raise
+            log(f"retry {attempt + 1} in {wait} s: {what[:100]}: {ex}")
+            time.sleep(wait)
+    raise AssertionError
+
+
+def fetch(url: str, timeout: int = 120) -> bytes:
+    def once() -> bytes:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:  # noqa: S310
+            return r.read()
+    return retrying(url, once)
+
+
+def download(url: str, dest: str, algo: str | None = None, want: str | None = None) -> None:
+    """Stream a file to `dest` through a temporary name, checked before it counts as there."""
+    def once() -> None:
+        h = hashlib.new(algo or "sha256")
+        tmp = dest + ".part"
+        with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=300) as r, \
+                open(tmp, "wb") as f:  # noqa: S310
+            size = r.headers.get("Content-Length")
+            n = 0
+            for b in iter(lambda: r.read(1 << 20), b""):
+                h.update(b)
+                f.write(b)
+                n += len(b)
+        if size and int(size) != n:
+            raise OSError(f"cut off at {n} of {size} bytes")
+        if want and h.hexdigest() != want:
+            raise OSError(f"{algo} mismatch: {h.hexdigest()} instead of {want}")
+        os.replace(tmp, dest)
+    log("downloading", url)
+    retrying(url, once)
+
+
+def write_text(path: str, text: str) -> None:
+    with open(path + ".part", "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+    os.replace(path + ".part", path)
+
+
+class Gbif:
+    """GBIF answers, each kept on disk by its address, so a rerun asks only for what is missing."""
+
+    def __init__(self, cache: str) -> None:
+        self.cache = cache
+        os.makedirs(cache, exist_ok=True)
+        self.asked = self.kept = 0
+
+    def get(self, path: str) -> dict:
+        file = os.path.join(self.cache, hashlib.sha256(path.encode()).hexdigest() + ".json.gz")
+        if os.path.exists(file):
+            self.kept += 1
+            with gzip.open(file, "rb") as f:
+                return json.loads(f.read())
+        raw = fetch(GBIF + path)
+        answer = json.loads(raw)
+        with gzip.open(file + ".part", "wb", compresslevel=6) as f:
+            f.write(raw)
+        os.replace(file + ".part", file)
+        self.asked += 1
+        time.sleep(0.1)
+        return answer
+
+    def key(self, name: str, rank: str) -> int | None:
+        for q in (f"&rank={rank}", ""):
+            m = self.get(f"/species/match?name={urllib.parse.quote(name)}{q}&kingdom=Animalia&strict=true")
+            if m.get("matchType") == "EXACT" and "usageKey" in m:
+                return int(m.get("acceptedUsageKey") or m["usageKey"])
+        return None
+
+    def species_pages(self, key: int, accepted_only: bool):
+        status = "&status=ACCEPTED" if accepted_only else ""
+        offset = 0
+        while True:
+            page = self.get(f"/species/search?datasetKey={GBIF_BACKBONE}&highertaxonKey={key}&rank=SPECIES"
+                            f"{status}&limit=1000&offset={offset}")
+            yield from page.get("results", [])
+            offset += 1000
+            if page.get("endOfRecords", True):
+                return
+            if offset >= 100000:
+                raise SystemExit(f"GBIF taxon {key} has more species than its search can page through")
+
+    def countries(self, keys: list[int], codes: list[str]) -> dict[str, list[int]]:
+        """Per country, the GBIF species keys with at least two records there."""
+        taxa = "".join(f"&taxonKey={k}" for k in keys)
+        out: dict[str, list[int]] = {}
+        for iso in codes:
+            found: set[int] = set()
+            offset = 0
+            while True:                       # GBIF caps one facet page (about 1,000), so page through
+                res = self.get(f"/occurrence/search?country={iso}{taxa}&facet=speciesKey&facetLimit=1000"
+                               f"&facetOffset={offset}&limit=0&occurrenceStatus=PRESENT&hasGeospatialIssue=false")
+                counts = [c for f in res.get("facets", []) for c in f.get("counts", [])]
+                found.update(int(c["name"]) for c in counts if int(c["count"]) >= 2)
+                if len(counts) < 1000 or offset >= 30000:
+                    break
+                offset += 1000
+            if found:
+                out[iso] = sorted(found)
+        return out
+
+
+def english_name(r: dict) -> str:
+    for v in r.get("vernacularNames") or []:
+        if (v.get("language") or "").lower() in ("eng", "en") and (v.get("vernacularName") or "").strip():
+            return " ".join(v["vernacularName"].split())
+    return ""
+
+
+def snapshot_zoo(out: str) -> None:
+    if all(os.path.exists(os.path.join(out, n)) for n in ZOO):
+        return
+    record = json.loads(fetch(f"https://zenodo.org/api/records/{ZENODO_RECORD}"))
+    for name, zoo_name in ZOO.items():
+        dest = os.path.join(out, name)
+        if os.path.exists(dest):
+            continue
+        entry = next((f for f in record["files"] if f["key"] == zoo_name), None)
+        if entry is None:
+            raise SystemExit(f"{zoo_name} not found in Zenodo record {ZENODO_RECORD}")
+        algo, want = entry["checksum"].split(":", 1)
+        download(f"https://zenodo.org/records/{ZENODO_RECORD}/files/{zoo_name}?download=1", dest, algo, want)
+
+
+def snapshot_text_model(out: str) -> None:
+    rev_file = os.path.join(out, "bioclip2-revision.txt")
+    names = {f: os.path.join(out, f"bioclip2-{f}") for f in HF_FILES}
+    if os.path.exists(rev_file) and all(os.path.exists(p) for p in names.values()):
+        return
+    meta = json.loads(fetch(f"https://huggingface.co/api/models/{HF_MODEL}?blobs=true"))
+    blobs = {s["rfilename"]: s for s in meta["siblings"]}
+    for f, dest in names.items():
+        if f not in blobs:
+            raise SystemExit(f"{HF_MODEL} no longer has {f}")
+        if not os.path.exists(dest):
+            want = (blobs[f].get("lfs") or {}).get("sha256")
+            download(f"https://huggingface.co/{HF_MODEL}/resolve/{meta['sha']}/{f}", dest,
+                     "sha256" if want else None, want)
+    write_text(rev_file, meta["sha"] + "\n")
+
+
+def snapshot_geonames(out: str) -> list[str]:
+    for f in GEONAMES_FILES:
+        dest = os.path.join(out, f"geonames-{f}")
+        if not os.path.exists(dest):
+            download(GEONAMES + f, dest)
+    with zipfile.ZipFile(os.path.join(out, "geonames-cities1000.zip")) as z:
+        if z.testzip() is not None:
+            raise SystemExit("cities1000.zip is damaged")
+    with open(os.path.join(out, "geonames-countryInfo.txt"), encoding="utf-8") as f:
+        codes = [line.split("\t")[0] for line in f if line.strip() and not line.startswith("#")]
+    codes = sorted({c for c in codes if len(c) == 2})
+    if len(codes) < 200:
+        raise SystemExit(f"only {len(codes)} country codes")
+    return codes
+
+
+def snapshot_birds(out: str, gbif: Gbif, codes: list[str]) -> None:
+    names = os.path.join(out, "gbif-birds-names.csv")
+    if not os.path.exists(names):
+        accepted: dict[str, int] = {}
+        synonyms: dict[str, int] = {}
+        for r in gbif.species_pages(212, accepted_only=False):
+            name = (r.get("canonicalName") or "").strip()
+            if not name:
+                continue
+            if r.get("taxonomicStatus") == "ACCEPTED":
+                accepted.setdefault(name, int(r.get("nubKey") or r["key"]))
+            elif r.get("acceptedKey"):
+                synonyms.setdefault(name, int(r["acceptedKey"]))
+        log(f"birds: {len(accepted)} accepted names, {len(synonyms)} synonyms")
+        if len(accepted) < 9000:
+            raise SystemExit("too few GBIF bird names; the backbone query has changed")
+        rows = [f"{n},{k},accepted" for n, k in sorted(accepted.items())]
+        rows += [f"{n},{k},synonym" for n, k in sorted(synonyms.items()) if n not in accepted]
+        write_text(names, "name,key,status\n" + "\n".join(rows) + "\n")
+    lists = os.path.join(out, "gbif-birds-countries.json")
+    if not os.path.exists(lists):
+        got = gbif.countries([212], codes)
+        size = {c: len(got.get(c, [])) for c in ("IN", "LK", "GB", "US", "CO")}
+        log(f"birds: {len(got)} countries; {size}")
+        # A cap near 1,000 would mean paging failed (India has about 1,350 species, Colombia about 1,950).
+        if len(got) < 200 or size["IN"] < 1100 or size["CO"] < 1500 or size["GB"] < 300:
+            raise SystemExit("bird country lists look wrong")
+        write_text(lists, json.dumps(got, separators=(",", ":")))
+
+
+def snapshot_group(group: str, out: str, gbif: Gbif, codes: list[str]) -> list[int]:
+    g = GROUPS[group]
+    keys = {n: gbif.key(n, rank) for n, rank in g["taxa"]}
+    log(group, "GBIF keys", keys)
+    found = sorted({k for k in keys.values() if k is not None})
+    if not found:
+        raise SystemExit(f"{group}: GBIF has none of {list(keys)}")
+    species = os.path.join(out, f"gbif-{group}-species.csv")
+    if not os.path.exists(species):
+        seen: set[int] = set()
+        rows: list[dict[str, object]] = []
+        extinct = 0
+        for k in found:
+            for r in gbif.species_pages(k, accepted_only=True):
+                key = int(r.get("nubKey") or r["key"])
+                name = (r.get("canonicalName") or "").strip()
+                if not name or key in seen or r.get("taxonomicStatus") != "ACCEPTED":
+                    continue
+                if r.get("extinct") is True:
+                    extinct += 1
+                    continue
+                seen.add(key)
+                rows.append({"key": key, "common": english_name(r) or name, "scientific": name,
+                             **{f: (r.get(f) or "").strip() for f in ("order", "family", "class", "phylum")},
+                             "kingdom": (r.get("kingdom") or "Animalia").strip()})
+        named = sum(r["common"] != r["scientific"] for r in rows)
+        log(f"{group}: {len(rows)} species, {named} with English names, {extinct} extinct left out")
+        lo, hi = g["species"]
+        if not lo <= len(rows) <= hi:
+            raise SystemExit(f"{group}: {len(rows)} species, outside the expected {lo}-{hi}")
+        with open(species + ".part", "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=SPECIES_FIELDS, lineterminator="\n")
+            w.writeheader()
+            w.writerows(rows)
+        os.replace(species + ".part", species)
+    lists = os.path.join(out, f"gbif-{group}-countries.json")
+    if not os.path.exists(lists):
+        with open(species, newline="", encoding="utf-8") as f:
+            known = {int(r["key"]) for r in csv.DictReader(f)}
+        got = {c: [k for k in ks if k in known] for c, ks in gbif.countries(found, codes).items()}
+        got = {c: ks for c, ks in got.items() if ks}
+        iso, lo, hi = g["country"]
+        log(f"{group}: {len(got)} countries; " + ", ".join(f"{c} {len(got.get(c, []))}" for c in ("IN", "LK", "GB", "US")))
+        if not lo <= len(got.get(iso, [])) <= hi:
+            raise SystemExit(f"{group}: {iso} lists {len(got.get(iso, []))} species, outside the expected {lo}-{hi}")
+        write_text(lists, json.dumps(got, separators=(",", ":")))
+    return found
+
+
+def snapshot_photos(out: str, work: str) -> None:
+    dest = os.path.join(out, "testphotos.zip")
+    if os.path.exists(dest):
+        return
+    folder = os.path.join(work, "testphotos")
+    subprocess.run([sys.executable, os.path.join(HERE, "fetch_test_photos.py"), "--out", folder], check=True)
+    with zipfile.ZipFile(dest + ".part", "w", zipfile.ZIP_STORED) as z:
+        for r, _d, fs in sorted(os.walk(folder)):
+            for f in sorted(fs):
+                p = os.path.join(r, f)
+                z.write(p, os.path.relpath(p, folder).replace(os.sep, "/"))
+    os.replace(dest + ".part", dest)
+
+
+def origin(name: str) -> tuple[str, str]:
+    """(where a file came from, its licence)."""
+    if name in ZOO:
+        who = "Microsoft AI for Good Lab" if name == "detector.zip" else "Imageomics Institute"
+        return f"Zenodo record {ZENODO_RECORD}, {ZOO[name]}", f"MIT ({who})"
+    if name.startswith("bioclip2-"):
+        return f"Hugging Face {HF_MODEL}", "MIT (Imageomics Institute)"
+    if name.startswith("geonames-"):
+        return GEONAMES + name.removeprefix("geonames-"), "CC-BY-4.0 (GeoNames)"
+    if name.endswith("-countries.json"):
+        return "GBIF occurrence search, species with two or more records per country", \
+            "Species per country, compiled from GBIF.org occurrence records; no records are included"
+    if name.startswith("gbif-"):
+        return f"GBIF Backbone Taxonomy ({GBIF_BACKBONE})", "CC-BY-4.0 (GBIF Secretariat, doi:10.15468/39omei)"
+    if name == "testphotos.zip":
+        return "Wikimedia Commons", "Per photo: author, licence and page are in photos.json inside"
+    raise SystemExit(f"no origin recorded for {name}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--cache", required=True, help="GBIF answers and scratch files, kept between runs")
+    ap.add_argument("--tag", required=True, help="the release this snapshot is published as")
+    args = ap.parse_args()
+    os.makedirs(args.out, exist_ok=True)
+    gbif = Gbif(os.path.join(args.cache, "gbif"))
+
+    failed: list[str] = []
+    result: dict[str, object] = {}
+
+    def step(name: str, call) -> None:
+        """One source at a time: a source that is down does not stop the others being saved."""
+        try:
+            result[name] = call()
+            log("done:", name)
+        except (Exception, SystemExit) as ex:  # noqa: BLE001 - reported together at the end
+            log(f"FAILED: {name}: {ex!r}")
+            failed.append(name)
+
+    step("geonames", lambda: snapshot_geonames(args.out))
+    step("models", lambda: snapshot_zoo(args.out))
+    step("text model", lambda: snapshot_text_model(args.out))
+    step("photos", lambda: snapshot_photos(args.out, args.cache))
+    codes = result.get("geonames")
+    if codes:
+        for group in GROUPS:
+            step(group, lambda group=group: snapshot_group(group, args.out, gbif, codes))
+        step("birds", lambda: snapshot_birds(args.out, gbif, codes))
+    log(f"GBIF: {gbif.asked} answers fetched, {gbif.kept} already kept")
+    if failed:
+        raise SystemExit(f"not finished: {', '.join(failed)}. What was fetched is kept; run again to carry on.")
+
+    birds = fetch(BIRD_LIST["url"])
+    names = sorted(n for n in os.listdir(args.out) if n != "sources.json" and not n.endswith(".part"))
+    index = {
+        "format": 1, "tag": args.tag, "made": time.strftime("%Y-%m-%d"),
+        "taxon_keys": {"birds": [212], **{g: result[g] for g in GROUPS}},
+        "bird_list": {**BIRD_LIST, "sha256": hashlib.sha256(birds).hexdigest(), "bytes": len(birds),
+                      "source": "eBird/Clements taxonomy, Cornell Lab of Ornithology, as in Imai's models-v2"},
+        "files": {n: {"sha256": sha256(os.path.join(args.out, n)), "bytes": os.path.getsize(os.path.join(args.out, n)),
+                      "source": origin(n)[0], "licence": origin(n)[1]} for n in names},
+    }
+    for n, e in index["files"].items():
+        if e["bytes"] >= 2 << 30:
+            raise SystemExit(f"{n} is too large for a GitHub release")
+    write_text(os.path.join(args.out, "sources.json"), json.dumps(index, indent=1) + "\n")
+    log(f"snapshot ready: {len(names)} files, {sum(e['bytes'] for e in index['files'].values()) / 1e6:.0f} MB; "
+        f"sources.json sha256 {sha256(os.path.join(args.out, 'sources.json'))}")
+
+
+if __name__ == "__main__":
+    main()

@@ -4,7 +4,7 @@
 
 Writes <out>/parity/<file> (the four bird photos Imai 1.x was checked on) and
 <out>/groups/<group>/<species or order>/<file> (one photo per group), plus <out>/photos.json with
-each photo's source, licence and author. Every group photo must be public domain or CC0 by the
+each photo's source, licence, author and path (relative to <out>). Every group photo must be public domain or CC0 by the
 Commons API's own licence field; the build fails otherwise.
 """
 from __future__ import annotations
@@ -60,6 +60,12 @@ def is_free(i: dict) -> bool:
     return any(lic == f or lic.startswith(f + " ") or lic.startswith(f + "-") for f in FREE) or "public domain" in lic
 
 
+def shareable(i: dict) -> bool:
+    """Free to pass on with attribution (the parity photos): public domain, CC0, CC BY or CC BY-SA."""
+    lic = i["licence"].lower()
+    return is_free(i) or (lic.startswith("cc by") and "nc" not in lic and "nd" not in lic)
+
+
 def search(text: str) -> list[str]:
     """File titles for `text`: files marked public domain first, then any (each is checked)."""
     titles: list[str] = []
@@ -91,7 +97,7 @@ def save(i: dict, dest: str) -> str:
         raise SystemExit(f"{i['file']} is not a JPEG")
     with open(path, "wb") as f:
         f.write(data)
-    return path
+    return name
 
 
 def main() -> None:
@@ -107,7 +113,9 @@ def main() -> None:
             print("parity photo missing on Commons:", p["file"], flush=True)
             continue
         i.update(p)
-        i["path"] = save(i, os.path.join(args.out, "parity"))
+        if not shareable(i):
+            raise SystemExit(f"{p['file']}: licence {i['licence']!r} does not allow passing the photo on")
+        i["path"] = "parity/" + save(i, os.path.join(args.out, "parity"))
         report["parity"].append(i)
         time.sleep(5)
     for group, g in spec["groups"].items():
@@ -132,7 +140,7 @@ def main() -> None:
             raise SystemExit(f"no public-domain test photo for {group}")
         chosen["label"] = label
         sub = "insects" if group == "insects" else group
-        chosen["path"] = save(chosen, os.path.join(args.out, "groups", sub, label))
+        chosen["path"] = f"groups/{sub}/{label}/" + save(chosen, os.path.join(args.out, "groups", sub, label))
         report["groups"][group] = chosen
         print(f"{group}: {chosen['file']} ({chosen['licence']})", flush=True)
         time.sleep(5)

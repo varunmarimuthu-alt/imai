@@ -2,53 +2,139 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: Build wildlife-ID model pack
 
-# Builds pack v3 (shared part, router, birds, mammals, reptiles, butterflies, amphibians), checks it
-# against the original models, then checks Imai 2's Rust engine on it on Linux and Windows: numeric
-# parity with Imai 1.x's Python engine on the four Wikimedia bird photos (within 1%), and
-# `imai-cli accuracy` on one public-domain photo per group. Publishing is a separate choice: the
-# pack goes out as a pre-release (never "latest") only when asked.
+# Two tasks, run by hand:
+#
+#   snapshot  Fetch every outside source once (Zenodo, Hugging Face, GBIF, GeoNames, Wikimedia), check it, and
+#             publish it as a release of Imai's own (models-sources-N). Needed only to refresh the sources.
+#             Stopped by an outage? Run it again: it carries on from what it already has.
+#   build     Build pack v3 from the snapshot pinned in tools/sources.lock.json, with the network closed, then
+#             check Imai 2's Rust engine on it on Linux and Windows: numeric parity with Imai 1.x's Python
+#             engine on the four Wikimedia bird photos (within 1%), and `imai-cli accuracy` on one photo per
+#             group. A stopped build carries on from the names already embedded. Publishing is a separate
+#             choice: the pack goes out as a pre-release (never "latest") only when asked.
 on:
-  push:
-    branches: ["release/1.6.0-places"]
-    paths: ["tools/build_model_pack.py", ".github/workflows/models.yml", "legacy/imai/birdid/**"]
+  pull_request:
+    paths: ["tools/**", ".github/workflows/models.yml"]
   workflow_dispatch:
     inputs:
+      task:
+        description: "What to run"
+        type: choice
+        options: [build, snapshot]
+        default: build
       tag:
-        description: "Release tag for the pack"
+        description: "Release tag: the pack's (build) or the snapshot's, e.g. models-sources-1 (snapshot)"
         default: "models-v3"
         required: true
       groups:
-        description: "Groups besides birds"
+        description: "Groups besides birds (build)"
         default: "mammals,reptiles,butterflies,amphibians"
         required: true
       publish:
-        description: "Publish the pack as a pre-release"
+        description: "Publish the pack as a pre-release (build)"
         type: boolean
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
 jobs:
-  build:
+  tools:
+    name: Pack tools (pretend internet)
     runs-on: ubuntu-22.04
-    timeout-minutes: 340
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision   # matching pair
-      - run: python -m pip install open_clip_torch onnxruntime onnx numpy pillow
-      - name: Build and check the pack
+      - run: python -m pip install numpy==2.5.5 pillow==13.0.0
+      - run: python tools/test_pack_tools.py
+
+  snapshot:
+    if: github.event_name == 'workflow_dispatch' && inputs.task == 'snapshot'
+    needs: tools
+    runs-on: ubuntu-22.04
+    timeout-minutes: 340
+    permissions:
+      contents: write
+    env:
+      SOURCES_TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: The tag must be a new models-sources-N
+        run: |
+          [[ "$SOURCES_TAG" =~ ^models-sources-[0-9]+$ ]] || { echo "::error::use a tag like models-sources-1"; exit 1; }
+          if gh release view "$SOURCES_TAG" > /dev/null 2>&1; then echo "::error::$SOURCES_TAG is already published"; exit 1; fi
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            sources
+            build/snapshot
+          key: pack-${{ inputs.tag }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pack-${{ inputs.tag }}-
+      - name: Fetch and check every source
+        timeout-minutes: 300
+        run: python tools/snapshot_sources.py --out sources --cache build/snapshot --tag "$SOURCES_TAG"
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            sources
+            build/snapshot
+          key: pack-${{ inputs.tag }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Publish the snapshot (all files or none)
+        run: |
+          cat > notes.md <<'NOTES'
+          The outside sources Imai's model packs are built from, kept here so a build never depends on another
+          service being up. Imai itself does not use these files. `sources.json` lists each file's origin,
+          licence and checksum: models (MIT), GBIF Backbone Taxonomy and GeoNames (CC BY 4.0), species per
+          country compiled from GBIF.org, and test photos from Wikimedia Commons (credits in `photos.json`
+          inside `testphotos.zip`).
+          NOTES
+          find sources -name '*.part' -delete
+          gh release create "$SOURCES_TAG" sources/* --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "Model pack sources ($SOURCES_TAG)" --notes-file notes.md
+          { echo 'Pin it in tools/sources.lock.json:'; echo '```'
+            echo "{\"tag\": \"$SOURCES_TAG\", \"sha256\": \"$(sha256sum sources/sources.json | cut -d' ' -f1)\"}"
+            echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  build:
+    if: github.event_name == 'workflow_dispatch' && inputs.task == 'build'
+    needs: tools
+    runs-on: ubuntu-22.04
+    timeout-minutes: 340
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: tools/requirements-pack.txt }
+      - run: python -m pip install -r tools/requirements-pack.txt --extra-index-url https://download.pytorch.org/whl/cpu
+      - name: Fetch the pinned sources from Imai's own release
+        run: python tools/get_sources.py --out sources
+      - uses: actions/cache/restore@v4
+        with:
+          path: build/work/text
+          key: pack-text-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pack-text-
+      - name: Build and check the pack (network closed)
+        timeout-minutes: 300
         # Inputs reach the shell through the environment, never pasted into the script.
         env:
-          PACK_TAG: ${{ inputs.tag || 'models-v3' }}
-          PACK_GROUPS: ${{ inputs.groups || 'mammals,reptiles,butterflies,amphibians' }}
-        run: python tools/build_model_pack.py --out modelpack --work build/work --version "$PACK_TAG" --groups "$PACK_GROUPS"
+          PACK_TAG: ${{ inputs.tag }}
+          PACK_GROUPS: ${{ inputs.groups }}
+        run: python tools/build_model_pack.py --sources sources --out modelpack --work build/work --version "$PACK_TAG" --groups "$PACK_GROUPS"
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: build/work/text
+          key: pack-text-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Show the pack
         run: |
           ls -la modelpack
@@ -63,11 +149,11 @@ jobs:
         with: { name: modelpack, path: "modelpack/", retention-days: 14, compression-level: 0 }
       - uses: actions/upload-artifact@v4
         with: { name: testphotos, path: "build/work/testphotos/", retention-days: 14 }
-      - if: github.event_name == 'push' || inputs.publish
+      - if: inputs.publish
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag || 'models-v3' }}
-          name: "Wildlife-ID model pack (${{ inputs.tag || 'models-v3' }})"
+          tag_name: ${{ inputs.tag }}
+          name: "Wildlife-ID model pack (${{ inputs.tag }})"
           prerelease: true
           make_latest: false
           files: |
@@ -108,7 +194,7 @@ jobs:
       - name: ONNX Runtime (DirectML build on Windows) and the Python engine's needs
         run: |
           if [ "$RUNNER_OS" = Windows ]; then pkg=onnxruntime-directml; lib=onnxruntime.dll; else pkg=onnxruntime; lib=libonnxruntime.so; fi
-          python -m pip install "$pkg" numpy pillow
+          python -m pip install "$pkg" numpy==2.5.5 pillow==13.0.0
           capi=$(python -c "import onnxruntime, os; print(os.path.join(os.path.dirname(onnxruntime.__file__), 'capi'))")
           ls "$capi"
           dylib=$(ls "$capi"/$lib* | head -n1)
@@ -126,16 +212,22 @@ jobs:
         run: target/release/imai-cli models --models modelpack --groups birds,mammals,reptiles,butterflies,amphibians
       - name: Identify each test photo
         run: target/release/imai-cli identify --models modelpack --groups birds,mammals,reptiles,butterflies,amphibians testphotos/groups/*/*/*
-      - name: Accuracy (with and without the place list; GBIF nearby records opt-in)
+      - name: Accuracy (with and without the place list)
         run: |
           target/release/imai-cli accuracy --models modelpack --groups birds,mammals,reptiles,butterflies,amphibians \
-            --place=Denver --online testphotos/groups | tee accuracy.txt
+            --place=Denver testphotos/groups | tee accuracy.txt
           { echo '```'; cat accuracy.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           target/release/imai-cli accuracy --models modelpack --groups birds,mammals,reptiles,butterflies,amphibians --json testphotos/groups > accuracy.json
+      - name: Accuracy with GBIF's nearby records (for information; GBIF being down does not fail the check)
+        continue-on-error: true
+        run: |
+          target/release/imai-cli accuracy --models modelpack --groups birds,mammals,reptiles,butterflies,amphibians \
+            --place=Denver --online testphotos/groups | tee accuracy-online.txt
       - uses: actions/upload-artifact@v4
         with:
           name: accuracy-${{ runner.os }}
           path: |
             accuracy.txt
             accuracy.json
+            accuracy-online.txt
             reference.json
