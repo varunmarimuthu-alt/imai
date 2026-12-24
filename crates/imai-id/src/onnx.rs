@@ -120,6 +120,11 @@ fn session(path: &Path, threads: usize, gpu: bool) -> Result<(Session, &'static 
         let Some((ep, n)) = gpu_provider() else {
             return Err(IdError::Model("no GPU provider on this system".into()));
         };
+        if cfg!(windows) {
+            // DirectML needs these off (ONNX Runtime's documented requirement for it).
+            b = b.with_memory_pattern(false).map_err(err)?;
+            b = b.with_parallel_execution(false).map_err(err)?;
+        }
         b = b.with_execution_providers([ep]).map_err(err)?;
         name = n;
     }

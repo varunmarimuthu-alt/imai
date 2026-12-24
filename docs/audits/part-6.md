@@ -118,3 +118,28 @@ owner's gate: `imai-cli accuracy` on 100 sorted NEFs (see `docs/IDENTIFICATION.m
 - DirectML on a real GPU, and CUDA (CI runners have no GPU).
 - GBIF online lists against the live service from the app (the CI accuracy run uses `--online`).
 - Model downloads end to end until a v3 release is published (`models --download`).
+
+## Follow-up: audit on the owner's request (2026-12-24)
+
+The code was read again against the prompt, CLAUDE.md and the checklist. Found and fixed:
+
+| Finding | Fix |
+| --- | --- |
+| Model downloads had a 10-minute limit on the whole transfer, so a 300 MB encoder over a slow line would fail. | Only connecting (30 s) and the first reply (1 min) are timed. |
+| The release tag (from the command line or a downloaded manifest) went into the download URL unchecked, so `../` could point it at another path on github.com. | Tags must be letters, digits, `.`, `_`, `-`; a manifest whose version is not one is refused, and the downloaded manifest must carry the tag asked for. |
+| Downloading one group from a newer release replaced the manifest, leaving groups already installed out of step (they would show as damaged). | `models --download` also fetches the installed groups (files already whole are kept). |
+| Manifest file names were not checked for names Windows cannot write (`CON`, `COM1`, `*`, a trailing dot). | Refused, with a test. |
+| DirectML needs memory patterns and parallel execution off; that was left to ONNX Runtime to correct. | Set explicitly for the GPU session on Windows. |
+| A damaged embedded JPEG failed the photo, where the viewer falls back to the next largest preview. | The same fallback. |
+| `--groups` naming a group that is not installed was silent. | A warning with the download command. |
+| The pack builder stopped if GBIF ranks a reptile group differently (for example Testudines). | Each name is matched at the given rank, then at any rank; only the first taxon of a group is required. |
+
+Checked and left as is: thresholds and routing against Imai 1.x; status rules; priors never
+removing a species; the input staying byte-identical (every fixture format); logs without paths
+or GPS; the only writes going to Imai's own folders through `own_files`; network only with
+`--online` or `models --download`.
+
+Known gaps, unchanged: Pillow's extra reduction step for very wide panoramas (a long side more
+than four times the 3000-pixel target after its draft) is not copied, so such panoramas may
+differ slightly from 1.x; `Pack::open` re-checks every checksum each time (fine for the CLI;
+Part 7 should check once per session).

@@ -93,8 +93,17 @@ fn models_dir(o: &Opts) -> anyhow::Result<PathBuf> {
 
 fn open_pack(o: &Opts, verify: bool) -> anyhow::Result<Pack> {
     let dir = models_dir(o)?;
-    Pack::open(&dir, verify, o.groups.as_deref())
-        .with_context(|| format!("model pack in {}", dir.display()))
+    let pack = Pack::open(&dir, verify, o.groups.as_deref())
+        .with_context(|| format!("model pack in {}", dir.display()))?;
+    for g in o.groups.iter().flatten() {
+        if pack.not_installed().contains(g) || pack.manifest.group(*g).is_none() {
+            eprintln!(
+                "warning: {g} was asked for but is not installed; imai-cli models --download {}",
+                g.key()
+            );
+        }
+    }
+    Ok(pack)
 }
 
 #[cfg(feature = "onnx")]
@@ -195,30 +204,32 @@ pub(crate) fn models(args: &[String], out: &mut impl Write) -> anyhow::Result<()
 
 #[cfg(feature = "online")]
 fn download(o: &Opts, dir: &Path, out: &mut impl Write) -> anyhow::Result<()> {
+    let installed = Pack::open(dir, false, None).ok();
     let version = o
         .version
         .clone()
-        .or_else(|| {
-            Pack::open(dir, false, None)
-                .ok()
-                .map(|p| p.manifest.version)
-        })
+        .or_else(|| installed.as_ref().map(|p| p.manifest.version.clone()))
         .unwrap_or_else(|| "models-v3".into());
+    // Groups already installed are fetched too (kept if whole), so every group matches the new
+    // manifest and none is left damaged by a version change.
+    let mut groups = o.download.clone();
+    if let Some(p) = &installed {
+        for g in p.groups.keys() {
+            if !p.not_installed().contains(g) && !groups.contains(g) {
+                groups.push(*g);
+            }
+        }
+    }
     let https = imai_id::download::Https::default();
     let mut last = 0;
-    let m = imai_id::download::install(
-        &https,
-        dir,
-        &version,
-        &o.download,
-        &mut |done, total, name| {
+    let m =
+        imai_id::download::install(&https, dir, &version, &groups, &mut |done, total, name| {
             let pct = (done * 100).checked_div(total).unwrap_or(100);
             if pct >= last + 5 || done == total {
                 last = pct;
                 eprintln!("{pct:>3}%  {name}");
             }
-        },
-    )?;
+        })?;
     writeln!(
         out,
         "Installed {} ({}) in {}",

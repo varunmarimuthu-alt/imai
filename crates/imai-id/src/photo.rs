@@ -78,6 +78,8 @@ pub fn load(path: &Path) -> Result<Photo, IdError> {
     let meta = raw.metadata().clone();
     let preview = raw.inspection().preview.clone();
     let bytes = raw.preview_bytes();
+    #[allow(clippy::cast_possible_truncation)] // 3000
+    let fit = (MAX_EDGE as u32, MAX_EDGE as u32);
     let img = match (preview, bytes) {
         (Some(p), Some(b)) if matches!(p.kind, ImageKind::Jpeg | ImageKind::JpegBadSoi) => {
             let mut fixed;
@@ -93,25 +95,13 @@ pub fn load(path: &Path) -> Result<Photo, IdError> {
             let big = usize::try_from(p.width.max(p.height)).unwrap_or(usize::MAX) > MAX_EDGE;
             #[allow(clippy::cast_possible_truncation)] // 3000
             let draft = big.then_some((MAX_EDGE as u32, MAX_EDGE as u32));
-            let stored = imai_raw::decode::decode_jpeg_draft(b, draft).map_err(raw_err)?;
-            let (w, h) = (stored.width as usize, stored.height as usize);
-            let rgb = Rgb::new(w, h, stored.pixels).ok_or_else(|| raw_err("bad decode"))?;
-            let rgb = match thumbnail_size(w, h, MAX_EDGE) {
-                Some((tw, th)) => resize(&rgb, tw, th, Filter::Bilinear),
-                None => rgb,
-            };
-            let as_raw = imai_raw::RgbImage {
-                width: u32::try_from(rgb.width).map_err(raw_err)?,
-                height: u32::try_from(rgb.height).map_err(raw_err)?,
-                pixels: rgb.pixels,
-            };
-            imai_raw::decode::orient(as_raw, meta.orientation)
+            match imai_raw::decode::decode_jpeg_draft(b, draft) {
+                Ok(stored) => fit_like_pillow(stored, meta.orientation)?,
+                // A damaged preview: imai-raw tries the next largest embedded image.
+                Err(_) => raw.decode_preview(Some(fit)).map_err(raw_err)?,
+            }
         }
-        _ => {
-            #[allow(clippy::cast_possible_truncation)] // 3000
-            let fit = (MAX_EDGE as u32, MAX_EDGE as u32);
-            raw.decode_preview(Some(fit)).map_err(raw_err)?
-        }
+        _ => raw.decode_preview(Some(fit)).map_err(raw_err)?,
     };
     let pixels = Rgb::new(img.width as usize, img.height as usize, img.pixels)
         .ok_or_else(|| raw_err("bad decode"))?;
@@ -120,6 +110,25 @@ pub fn load(path: &Path) -> Result<Photo, IdError> {
         focus: meta.focus.as_ref().map(|f| (f.x, f.y)),
         gps: meta.gps.map(|g| (g.latitude, g.longitude)),
     })
+}
+
+/// Pillow's bilinear thumbnail to [`MAX_EDGE`], then the orientation (Imai 1.x's order).
+fn fit_like_pillow(
+    stored: imai_raw::RgbImage,
+    orientation: imai_raw::model::Orientation,
+) -> Result<imai_raw::RgbImage, IdError> {
+    let (w, h) = (stored.width as usize, stored.height as usize);
+    let rgb = Rgb::new(w, h, stored.pixels).ok_or_else(|| raw_err("bad decode"))?;
+    let rgb = match thumbnail_size(w, h, MAX_EDGE) {
+        Some((tw, th)) => resize(&rgb, tw, th, Filter::Bilinear),
+        None => rgb,
+    };
+    let as_raw = imai_raw::RgbImage {
+        width: u32::try_from(rgb.width).map_err(raw_err)?,
+        height: u32::try_from(rgb.height).map_err(raw_err)?,
+        pixels: rgb.pixels,
+    };
+    Ok(imai_raw::decode::orient(as_raw, orientation))
 }
 
 #[cfg(test)]

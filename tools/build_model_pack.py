@@ -249,12 +249,16 @@ def gbif_bird_names() -> tuple[dict[str, int], dict[str, int]]:
     return accepted, synonyms
 
 
-def gbif_key(name: str, rank: str) -> int:
-    """The backbone key of a higher taxon, by exact name and rank."""
-    m = gbif_json(f"/species/match?name={urllib.parse.quote(name)}&rank={rank}&kingdom=Animalia&strict=true")
-    if m.get("matchType") != "EXACT" or "usageKey" not in m:
-        raise SystemExit(f"GBIF has no exact {rank} {name}: {m}")
-    return int(m.get("acceptedUsageKey") or m["usageKey"])
+def gbif_key(name: str, rank: str) -> int | None:
+    """The backbone key of a higher taxon, by exact name (the rank given first, then any rank:
+    the backbone ranks some reptile groups differently from the usual)."""
+    for q in (f"&rank={rank}", ""):
+        m = gbif_json(f"/species/match?name={urllib.parse.quote(name)}{q}&kingdom=Animalia&strict=true")
+        if m.get("matchType") == "EXACT" and "usageKey" in m:
+            log(f"GBIF {name}: key {m['usageKey']} ({m.get('rank')})")
+            return int(m.get("acceptedUsageKey") or m["usageKey"])
+    log(f"GBIF has no exact match for {name}; left out")
+    return None
 
 
 def english_name(r: dict) -> str:
@@ -330,7 +334,10 @@ def prompt_for(r: dict[str, str]) -> str:
 
 def build_group(group: str, out: str, model, tokenizer) -> dict:
     g = GROUPS[group]
-    keys = sorted({gbif_key(n, rank) for n, rank in g["taxa"]})
+    first = gbif_key(*g["taxa"][0])
+    if first is None:
+        raise SystemExit(f"{group}: GBIF has no {g['taxa'][0][0]}")
+    keys = sorted({first} | {k for n, rank in g["taxa"][1:] if (k := gbif_key(n, rank)) is not None})
     log(group, "GBIF keys", keys)
     rows = gbif_group_species(group, keys)
     lo, hi = g["species"]

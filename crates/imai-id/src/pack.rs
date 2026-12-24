@@ -205,11 +205,17 @@ pub struct Manifest {
 
 /// File names are plain names, so a manifest can never point outside its folder.
 fn safe_name(name: &str) -> Result<&str, IdError> {
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
     let ok = !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.contains(['/', '\\', ':', '\0'])
-        && !name.starts_with('.');
+        && name.len() <= 120
+        && !reserved
+        && !name.contains(['/', '\\', ':', '\0', '<', '>', '"', '|', '?', '*'])
+        && !name.starts_with('.')
+        && !name.ends_with(['.', ' ']);
     if ok {
         Ok(name)
     } else {
@@ -371,7 +377,12 @@ impl Manifest {
                 "unsupported model pack format (this Imai reads format 1)",
             ));
         }
-        let version = opt_s(&m, "version").unwrap_or_else(|| "?".into());
+        let version = opt_s(&m, "version").unwrap_or_else(|| "unknown".into());
+        if !is_release_tag(&version) {
+            return Err(bad(format!(
+                "manifest version {version:?} is not a release tag"
+            )));
+        }
         let built = opt_s(&m, "built").unwrap_or_default();
         match m.get("pack_format").and_then(Value::as_u64) {
             None | Some(1 | 2) => Self::parse_v1(&m, version, built),
@@ -549,6 +560,17 @@ impl Manifest {
     pub fn url(&self, name: &str) -> String {
         format!("{RELEASE_BASE}{}/{name}", self.version)
     }
+}
+
+/// A release tag as Imai publishes them ("models-v3"): letters, digits, `.`, `_`, `-`, so a tag
+/// can never turn a download URL into another path.
+pub fn is_release_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 64
+        && !tag.starts_with('.')
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 /// Why a part of the pack cannot be used.
@@ -814,11 +836,15 @@ pub(crate) mod tests {
 
     #[test]
     fn refuses_unsafe_names_and_unknown_formats() {
-        for name in ["../x", "a/b", "a\\b", ".hidden", "C:x"] {
+        for name in [
+            "../x", "a/b", "a\\b", ".hidden", "C:x", "CON", "nul.txt", "com1.npy", "x.", "a*b",
+        ] {
             let m = json!({"format": 1, "files": {name: entry(b"x")}});
             assert!(Manifest::parse(&m.to_string()).is_err(), "{name}");
         }
         assert!(Manifest::parse(r#"{"format": 2}"#).is_err());
+        assert!(Manifest::parse(r#"{"format": 1, "version": "../../x", "files": {}}"#).is_err());
+        assert!(is_release_tag("models-v3") && !is_release_tag("../x") && !is_release_tag("a/b"));
         assert!(Manifest::parse(r#"{"format": 1, "pack_format": 4}"#).is_err());
         assert!(Manifest::parse("not json").is_err());
     }

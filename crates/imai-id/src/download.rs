@@ -35,7 +35,10 @@ impl Default for Https {
         let agent = ureq::Agent::config_builder()
             .https_only(true)
             .tls_config(tls)
-            .timeout_global(Some(Duration::from_mins(10)))
+            // No overall limit: a large model over a slow line may take a long time. A host that
+            // does not connect or answer is given up on.
+            .timeout_connect(Some(Duration::from_secs(30)))
+            .timeout_recv_response(Some(Duration::from_mins(1)))
             .user_agent("Imai (github.com/varunmarimuthu-alt/imai)")
             .build()
             .new_agent();
@@ -142,10 +145,19 @@ pub fn install(
     groups: &[Group],
     progress: Progress<'_>,
 ) -> Result<Manifest, IdError> {
+    if !crate::pack::is_release_tag(version) {
+        return Err(IdError::Pack(format!("{version:?} is not a release tag")));
+    }
     let url = format!("{RELEASE_BASE}{version}/{MANIFEST}");
     let raw = https.get(&url)?;
     let text = String::from_utf8(raw).map_err(|_| IdError::Pack("manifest is not UTF-8".into()))?;
     let manifest = Manifest::parse(&text)?;
+    if manifest.version != version {
+        return Err(IdError::Pack(format!(
+            "the {version} release holds a {} manifest",
+            manifest.version
+        )));
+    }
     let mut files: Vec<(String, FileEntry)> = manifest.shared_files.clone().into_iter().collect();
     if let Some(r) = &manifest.router {
         files.extend(r.files.clone());
