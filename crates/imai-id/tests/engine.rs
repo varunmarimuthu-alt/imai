@@ -213,7 +213,7 @@ fn moths_and_other_insects_stop_at_their_order() {
         Subject::Insect { order, .. } => assert_eq!(order, "Odonata"),
         s => panic!("{s:?}"),
     }
-    assert!(r.guesses.is_empty());
+    assert_eq!(r.guesses.len(), 0);
     // A butterfly with no butterfly pack installed is an insect too, named to its order.
     let mut eng = engine([add(&e(4), &e(9), 1.0), e(0), e(0)], true, true);
     let r = eng.identify(&red(), None, &none()).unwrap();
@@ -304,5 +304,5 @@ fn a_format_1_pack_is_birds_only() {
     let r = eng.identify(&red(), None, &none()).unwrap();
     assert_eq!(r.subject, Subject::Species(Group::Birds));
     assert_eq!(r.status, Status::Identified);
-    assert!(r.route.is_empty());
+    assert_eq!(r.route.len(), 0);
 }

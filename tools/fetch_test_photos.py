@@ -100,7 +100,7 @@ def main() -> None:
         report["parity"].append(i)
         time.sleep(2)
     for group, g in spec["groups"].items():
-        label = g.get("order") or g.get("scientific")
+        label = g.get("order") or g.get("scientific") or g["search"]
         chosen = None
         for c in g["candidates"]:
             i = info(c["file"])

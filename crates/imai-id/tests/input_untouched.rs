@@ -127,7 +127,7 @@ fn identification_leaves_the_input_byte_identical() {
                     &BTreeMap::new(),
                 )
                 .unwrap();
-            assert!(!r.embedding.is_empty());
+            assert_ne!(r.embedding.len(), 0);
         }
     }
     assert_eq!(
