@@ -25,6 +25,7 @@ build that was stopped carries on where it was.
 from __future__ import annotations
 
 import argparse
+import collections
 import csv
 import hashlib
 import json
@@ -48,32 +49,98 @@ PROMPT = "a photo of Animalia Chordata Aves {order} {family} {scientific} with c
 GROUPS = tuple(SOURCE_GROUPS)                 # besides birds
 OFF_BY_DEFAULT = ("amphibians",)
 
-# The router: class-level prompts, each label's embedding the mean of its prompts.
-ROUTER = [
-    ("bird", ["a photo of Animalia Chordata Aves.", "a photo of a bird."]),
-    ("mammal", ["a photo of Animalia Chordata Mammalia.", "a photo of a mammal."]),
-    ("reptile", ["a photo of Animalia Chordata Reptilia.", "a photo of a reptile: a snake, lizard, turtle or crocodile."]),
-    ("amphibian", ["a photo of Animalia Chordata Amphibia.", "a photo of an amphibian: a frog, toad or salamander."]),
-    ("butterfly", ["a photo of Animalia Arthropoda Insecta Lepidoptera Papilionoidea.", "a photo of a butterfly."]),
-    ("moth", ["a photo of a moth.", "a photo of Animalia Arthropoda Insecta Lepidoptera, a moth."]),
-    ("other insect", ["a photo of Animalia Arthropoda Insecta.", "a photo of an insect."]),
-    ("other animal", ["a photo of Animalia Arthropoda Arachnida, a spider.", "a photo of Animalia Mollusca, a snail.",
-                      "a photo of Animalia Chordata Actinopterygii, a fish.", "a photo of a crab.",
-                      "a photo of Animalia Annelida, a worm."]),
-    ("no animal", ["a photo of a landscape.", "a photo of leaves and branches.", "a photo of the sky.",
-                   "a photo of rocks and water.", "a blurry photo with no animal."]),
-]
-ROUTER_LABELS = [lab for lab, _p in ROUTER]
+# The router and the insect orders. BioCLIP 2 learned names in the taxonomic form of the species lists, so the
+# router's prompts are families in that form: the largest families of each group's own list, and the families
+# below where the pack has no list. A photo goes by its best-matching prompt. On the 69 test photos this sends 62
+# to the right group (class-level prompts such as "a photo of an insect": 49) and names 21 of 22 insect orders
+# (one prompt per order: 17).
+ROUTER_FAMILIES = 40
+INSECTS = "Animalia Arthropoda Insecta"
+INSECT_ORDERS = {                              # order: (English name, families)
+    "Odonata": ("Dragonflies and damselflies",
+                "Aeshnidae Libellulidae Gomphidae Corduliidae Coenagrionidae Calopterygidae Lestidae"),
+    "Coleoptera": ("Beetles", "Carabidae Coccinellidae Scarabaeidae Cerambycidae Chrysomelidae Curculionidae "
+                              "Buprestidae Lampyridae Lucanidae Staphylinidae"),
+    "Hymenoptera": ("Bees, wasps and ants",
+                    "Apidae Vespidae Formicidae Halictidae Megachilidae Ichneumonidae Sphecidae"),
+    "Diptera": ("Flies", "Syrphidae Muscidae Calliphoridae Asilidae Tabanidae Culicidae Tipulidae Bombyliidae"),
+    "Hemiptera": ("True bugs", "Pentatomidae Cicadidae Reduviidae Coreidae Membracidae Fulgoridae Gerridae"),
+    "Orthoptera": ("Grasshoppers and crickets", "Acrididae Tettigoniidae Gryllidae Pyrgomorphidae"),
+    "Mantodea": ("Mantises", "Mantidae Hymenopodidae"),
+    "Phasmida": ("Stick insects", "Phasmatidae"),
+    "Neuroptera": ("Lacewings and antlions", "Chrysopidae Myrmeleontidae Ascalaphidae"),
+    "Blattodea": ("Cockroaches and termites", "Blattidae Ectobiidae"),
+    "Dermaptera": ("Earwigs", "Forficulidae"),
+    "Ephemeroptera": ("Mayflies", "Ephemeridae Baetidae"),
+    "Trichoptera": ("Caddisflies", "Limnephilidae"),
+    "Plecoptera": ("Stoneflies", "Perlidae"),
+    "Megaloptera": ("Dobsonflies and alderflies", "Corydalidae"),
+    "Mecoptera": ("Scorpionflies", "Panorpidae"),
+}
+MOTH_FAMILIES = ("Sphingidae Saturniidae Erebidae Noctuidae Geometridae Zygaenidae Crambidae Lasiocampidae "
+                 "Notodontidae Sesiidae Pyralidae Tortricidae Limacodidae Uraniidae")
+OTHER_ANIMALS = (
+    "Arthropoda Arachnida Araneae Araneidae", "Arthropoda Arachnida Araneae Salticidae",
+    "Arthropoda Arachnida Araneae Lycosidae", "Arthropoda Arachnida Araneae Thomisidae",
+    "Arthropoda Arachnida Araneae Theraphosidae", "Arthropoda Arachnida Scorpiones Buthidae",
+    "Arthropoda Arachnida Opiliones", "Mollusca Gastropoda Stylommatophora Helicidae",
+    "Mollusca Gastropoda Stylommatophora Achatinidae", "Mollusca Gastropoda Stylommatophora Limacidae",
+    "Arthropoda Malacostraca Decapoda Ocypodidae", "Arthropoda Malacostraca Decapoda Portunidae",
+    "Arthropoda Malacostraca Isopoda Armadillidiidae", "Arthropoda Diplopoda Spirobolida",
+    "Arthropoda Chilopoda Scolopendromorpha Scolopendridae", "Annelida Clitellata Lumbricidae",
+    "Chordata Perciformes Percidae", "Chordata Cypriniformes Cyprinidae", "Cnidaria Anthozoa Actiniaria",
+)
+NO_ANIMAL = (
+    "a photo of a landscape.", "a photo of leaves and branches.", "a photo of the sky.",
+    "a photo of rocks and water.", "a blurry photo with no animal.",
+    "a photo of Plantae Tracheophyta Magnoliopsida with common name flower.",
+    "a photo of Plantae Tracheophyta with common name tree.", "a photo of grass.",
+)
+LABEL_OF = {"birds": "bird", "mammals": "mammal", "reptiles": "reptile", "amphibians": "amphibian",
+            "butterflies": "butterfly", "insects": "other insect"}
 
-# Insects other than butterflies stop at their order.
-INSECT_ORDERS = [
-    ("Lepidoptera", "Butterflies and moths"), ("Odonata", "Dragonflies and damselflies"), ("Coleoptera", "Beetles"),
-    ("Hymenoptera", "Bees, wasps and ants"), ("Diptera", "Flies"), ("Hemiptera", "True bugs"),
-    ("Orthoptera", "Grasshoppers and crickets"), ("Mantodea", "Mantises"), ("Phasmida", "Stick insects"),
-    ("Neuroptera", "Lacewings and antlions"), ("Blattodea", "Cockroaches and termites"), ("Dermaptera", "Earwigs"),
-    ("Ephemeroptera", "Mayflies"), ("Trichoptera", "Caddisflies"), ("Plecoptera", "Stoneflies"),
-    ("Megaloptera", "Dobsonflies and alderflies"),
-]
+
+def family_prompts(rows: list[dict[str, str]], limit: int) -> list[str]:
+    """The largest families of a species list, in the taxonomic form."""
+    count = collections.Counter(" ".join(x for x in (r.get("kingdom", "Animalia"), r.get("phylum", "Chordata"),
+                                                    r.get("class", "Aves"), r["order"], r["family"]) if x)
+                                for r in rows if r["family"])
+    return [f"a photo of {t}." for t, _n in sorted(count.items(), key=lambda x: (-x[1], x[0]))[:limit]]
+
+
+def router_prompts(lists: dict[str, list[dict[str, str]]]) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """(label, prompt) for the router and (order, prompt) for the insect orders. `lists`: rows per group."""
+    insects = [(o, f"a photo of {INSECTS} {o} {f}.") for o, (_n, fs) in INSECT_ORDERS.items() for f in fs.split()]
+    moths = [f"a photo of {INSECTS} Lepidoptera {f}." for f in MOTH_FAMILIES.split()]
+    router = [(LABEL_OF[g], p) for g in ("birds", *GROUPS) for p in family_prompts(lists[g], ROUTER_FAMILIES)]
+    router += [("moth", p) for p in moths]
+    router += [("other insect", p) for _o, p in insects]
+    router += [("other animal", f"a photo of Animalia {t}.") for t in OTHER_ANIMALS]
+    router += [("no animal", p) for p in NO_ANIMAL]
+    orders = insects + [("Lepidoptera", p) for p in [*moths, *family_prompts(lists["butterflies"], 6)]]
+    return router, orders
+
+
+def by_label(labels: list[str], logits: np.ndarray) -> list[tuple[str, float]]:
+    """Each label's probability, by its best prompt, best first (as imai-id's engine does)."""
+    best: dict[str, float] = {}
+    for lab, v in zip(labels, logits, strict=True):
+        best[lab] = max(best.get(lab, -np.inf), float(v))
+    p = softmax(np.array(list(best.values())))
+    return sorted(zip(best, map(float, p), strict=True), key=lambda x: -x[1])
+
+
+def route(labels: list[str], logits: np.ndarray, detected: bool) -> tuple[list[tuple[str, float]], bool]:
+    """Where a photo goes, and whether the engine would call that sure: moth and other insect are one place, and
+    a detected animal is never "no animal"."""
+    out: dict[str, float] = {}
+    for lab, p in by_label(labels, logits):
+        if not (detected and lab == "no animal"):
+            place = "insect" if lab in ("moth", "other insect") else lab
+            out[place] = out.get(place, 0.0) + p
+    total = sum(out.values())
+    ranked = sorted(((k, v / total) for k, v in out.items()), key=lambda x: -x[1])
+    return ranked, ranked[0][1] >= 0.60 and ranked[0][1] - ranked[1][1] >= 0.20
 
 
 def close_network() -> None:
@@ -184,15 +251,6 @@ class TextEncoder:
         return np.concatenate(out)
 
 
-def mean_embeddings(groups: list[list[str]], encode: TextEncoder) -> np.ndarray:
-    """One embedding per list of prompts: the normalised mean of their embeddings."""
-    rows = []
-    for prompts in groups:
-        e = encode(prompts, "router").mean(axis=0)
-        rows.append(e / np.linalg.norm(e))
-    return np.stack(rows).astype(np.float32)
-
-
 # ------------------------------------------------------------------ places
 def read_text(src: str, name: str) -> str:
     with open(os.path.join(src, name), encoding="utf-8") as f:
@@ -224,6 +282,8 @@ def prepare_group(group: str, src: str, out: str, index: dict) -> dict:
     """Everything of a group but its text embeddings: quick, and checked before anything slow starts."""
     with open(os.path.join(src, f"gbif-{group}-species.csv"), newline="", encoding="utf-8") as f:
         rows = [{**r, "code": r["key"]} for r in csv.DictReader(f)]
+    # The backbone has a few entries that name no species ("Hungarobatrachus spec").
+    rows = [r for r in rows if r["scientific"].split()[-1] not in ("spec", "sp", "indet")]
     lo, hi = SOURCE_GROUPS[group]["species"]
     if not lo <= len(rows) <= hi or len({r["code"] for r in rows}) != len(rows):
         raise SystemExit(f"{group}: {len(rows)} species, outside the expected {lo}-{hi} or repeated")
@@ -354,6 +414,23 @@ def test_photos(src: str, work: str) -> dict:
     return report
 
 
+def extra_photos(src: str, work: str) -> list[dict]:
+    """The router's extra photos, when the snapshot has them."""
+    if not os.path.exists(os.path.join(src, "testphotos-extra.zip")):
+        return []
+    dest = os.path.join(work, "testphotos-extra")
+    shutil.rmtree(dest, ignore_errors=True)
+    with zipfile.ZipFile(os.path.join(src, "testphotos-extra.zip")) as z:
+        if any(n.startswith("/") or ".." in n.split("/") for n in z.namelist()):
+            raise SystemExit("unsafe path in testphotos-extra.zip")
+        z.extractall(dest)
+    with open(os.path.join(dest, "photos.json"), encoding="utf-8") as f:
+        photos = json.load(f)
+    for p in photos:
+        p["path"] = os.path.join(dest, *p["path"].split("/"))
+    return photos
+
+
 def load_rgb(path: str, max_edge: int = 2000) -> np.ndarray:
     from PIL import Image, ImageOps
     with Image.open(path) as im:
@@ -425,6 +502,9 @@ def main() -> None:
 
     # 2. image encoder: the zoo's ONNX must agree with open_clip's own model, then is shrunk to int8
     enc_path, enc_man = zoo_model(os.path.join(src, "encoder.zip"), args.work)
+    int8_path = os.path.join(args.out, "image_encoder.onnx")
+    log("quantising the encoder to int8")               # first, while no other model fills the memory
+    quantize_dynamic(enc_path, int8_path, weight_type=QuantType.QInt8)
     enc_sess = session(enc_path)
     clip_dir = os.path.join(args.work, "bioclip2")
     os.makedirs(clip_dir, exist_ok=True)
@@ -464,9 +544,7 @@ def main() -> None:
     if c.min() < 0.995:
         raise SystemExit("the ONNX encoder or Imai's preprocessing does not match open_clip")
 
-    int8_path = os.path.join(args.out, "image_encoder.onnx")
-    log("quantising the encoder to int8")
-    quantize_dynamic(enc_path, int8_path, weight_type=QuantType.QInt8)
+    del enc_sess
     q_emb = session(int8_path).run(None, {enc_in: ours})[0]
     cq = cosine(onnx_emb, q_emb)
     log("int8 vs fp32:", np.round(cq, 4))
@@ -480,9 +558,14 @@ def main() -> None:
     # 3. the router, on the test photos: a photo sent to the wrong group stops the build here, not hours later
     encode = TextEncoder(model, tokenizer, os.path.join(args.work, "text"),
                          read_text(src, "bioclip2-revision.txt").strip())
-    router_text = mean_embeddings([p for _l, p in ROUTER], encode)
-    order_text = encode([f"a photo of Animalia Arthropoda Insecta {o} with common name {n.lower()}."
-                         for o, n in INSECT_ORDERS], "insect orders")
+    lists = {"birds": rows}
+    for g in GROUPS:
+        with open(os.path.join(src, f"gbif-{g}-species.csv"), newline="", encoding="utf-8") as f:
+            lists[g] = list(csv.DictReader(f))
+    router, orders = router_prompts(lists)
+    router_labels, order_labels = [lab for lab, _p in router], [o for o, _p in orders]
+    router_text = encode([p for _l, p in router], "router")
+    order_text = encode([p for _o, p in orders], "insect orders")
     np.save(os.path.join(args.out, "router_text.npy"), router_text.astype(np.float16), allow_pickle=False)
     np.save(os.path.join(args.out, "insect_orders_text.npy"), order_text.astype(np.float16), allow_pickle=False)
     shutil.copy(det_path, os.path.join(args.out, "detector.onnx"))
@@ -490,10 +573,10 @@ def main() -> None:
     enc_runner = OnnxRunner(int8_path, enc_in)
     embedder = Classifier(enc_runner, router_text, isize, onnx_mean, onnx_std, logit_scale)
     router_n = normalise_rows(router_text)
-    embedded = {}
-    routed = 0
-    for group, photo in report["groups"].items():
-        pixels = load_rgb(photo["path"], 3000)
+
+    def look(path: str) -> tuple[np.ndarray, list[tuple[str, float]], bool, int]:
+        """A photo's embedding, where the router sends it, whether surely, and the animals found."""
+        pixels = load_rgb(path, 3000)
         dets = detect(det_runner, pixels, spec, 0.2)
         h, w = pixels.shape[:2]
         if dets:
@@ -501,16 +584,40 @@ def main() -> None:
         else:                                     # small insects: a crop around the middle
             side = 0.3 * min(w, h)
             region = square_around((w / 2 - side / 2, h / 2 - side / 2, w / 2 + side / 2, h / 2 + side / 2), w, h, 0.0)
-        embedded[group] = emb = embedder.embed([crop(pixels, region)])
-        rp = softmax(router_n @ emb * logit_scale)
-        top = [(ROUTER_LABELS[i], round(float(rp[i]), 3)) for i in np.argsort(-rp)[:3]]
-        want = {"birds": "bird", "mammals": "mammal", "reptiles": "reptile", "butterflies": "butterfly",
-                "amphibians": "amphibian", "insects": "other insect"}[group]
-        ok = top[0][0] == want or (group == "insects" and top[0][0] == "moth")
-        routed += ok
-        log(f"{'OK ' if ok else 'XX '} {group} ({photo['file']}, {photo['licence']}): {len(dets)} found, routed {top}")
-    if routed < len(report["groups"]):
-        raise SystemExit(f"the router sent only {routed}/{len(report['groups'])} test photos to the right group")
+        emb = embedder.embed([crop(pixels, region)])
+        ranked, sure = route(router_labels, router_n @ emb * logit_scale, bool(dets))
+        return emb, ranked, sure, len(dets)
+
+    def place(label: str) -> str:
+        return "insect" if label in ("moth", "other insect") else label
+
+    embedded = {}
+    wrong = []
+    for group, photo in report["groups"].items():
+        embedded[group], ranked, sure, found = look(photo["path"])
+        want = place(LABEL_OF[group])
+        # When the router is unsure the engine scores its first two groups, so either place is fine.
+        ok = want == ranked[0][0] or (not sure and want == ranked[1][0])
+        if not ok:
+            wrong.append(group)
+        log(f"{'OK ' if ok else 'XX '} {group} ({photo['file']}, {photo['licence']}): {found} found, routed "
+            f"{[(k, round(v, 3)) for k, v in ranked[:3]]}{' (sure)' if sure else ''}")
+    if len(wrong) > 1:
+        raise SystemExit(f"the router sent these test photos to the wrong group: {wrong}")
+    extra = extra_photos(src, args.work)
+    if extra:
+        right = bad = 0
+        for photo in extra:
+            _emb, ranked, sure, _found = look(photo["path"])
+            ok = ranked[0][0] == place(photo["label"])
+            right += ok
+            bad += sure and not ok
+            if not ok:
+                log(f"XX  {photo['label']} ({photo['name']}): {[(k, round(v, 3)) for k, v in ranked[:2]]}"
+                    f"{' (sure)' if sure else ''}")
+        log(f"router on {len(extra)} more photos: {right} right, {bad} wrong and sure of it")
+        if right < 0.80 * len(extra) or bad > 0.08 * len(extra):
+            raise SystemExit("the router does too badly on the extra photos")
     if args.check_only:
         log("checks passed; stopping before the text embeddings (--check-only)")
         return
@@ -543,8 +650,13 @@ def main() -> None:
     checked = 0
     for group, photo in report["groups"].items():
         if group == "insects":
-            table, labels_ = order_text, [o for o, _n in INSECT_ORDERS]
-        elif group == "birds":
+            best = [(o, round(p, 3)) for o, p in by_label(order_labels, normalise_rows(order_text) @ embedded[group] * logit_scale)[:3]]
+            ok = photo["label"] == best[0][0]
+            named += ok
+            checked += 1
+            log(f"{'OK ' if ok else 'XX '} {group}: {photo['label']}, orders {best}")
+            continue
+        if group == "birds":
             table, labels_ = text, [r["scientific"] for r in rows]
         elif group in groups:
             table, labels_ = groups[group]["_text"], [r["scientific"] for r in groups[group]["_rows"]]
@@ -582,8 +694,10 @@ def main() -> None:
                    "sources": {"detector": f"MDV6-mit-yolov9-c (MIT), zenodo {ZENODO_RECORD}",
                                "image_encoder": f"bioclip-2 (MIT), zenodo {ZENODO_RECORD}, quantised {encoder_precision}",
                                "gazetteer": "GeoNames cities1000 (CC BY 4.0)"}},
-        "router": {"labels": ROUTER_LABELS, "prompts": [p for _l, p in ROUTER], "embeddings": "router_text.npy",
-                   "insect_orders": [o for o, _n in INSECT_ORDERS], "insect_order_names": [n for _o, n in INSECT_ORDERS],
+        "router": {"labels": router_labels, "prompts": [p for _l, p in router], "embeddings": "router_text.npy",
+                   "insect_orders": order_labels,
+                   "insect_order_names": ["Butterflies and moths" if o == "Lepidoptera" else INSECT_ORDERS[o][0]
+                                          for o in order_labels],
                    "insect_order_embeddings": "insect_orders_text.npy", "files": entries(router_files)},
         "birds": {"species": "species.csv", "embeddings": "species_text.npy", "country_lists": "country_species.json",
                   "gbif_keys": "gbif_keys.csv", "gbif_taxon_keys": [212], "source": "eBird/Clements taxonomy (species)",

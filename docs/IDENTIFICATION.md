@@ -104,6 +104,13 @@ python tools/get_sources.py --out sources
 python tools/build_model_pack.py --sources sources --out modelpack --version models-v3 [--check-only]
 ```
 
+**The router** picks a photo's group by its best match among taxonomic family names. It is checked on 69 photos
+from Wikimedia Commons in every build, before the slow part.
+
+**ONNX Runtime's version matters a little:** the compressed encoder gives slightly different numbers in different
+versions (up to 4% in probability between 1.29 and 1.32). Compare results only between runs with the same version;
+the installer will ship one fixed version.
+
 **Licences.** `sources.json` in the snapshot lists each file's origin and licence. The eBird taxonomy is not in
 it: eBird's terms do not allow publishing its data in its original form, and they limit use to non-commercial
 purposes. Birds use the list already in `models-v2`, which is made from that taxonomy.

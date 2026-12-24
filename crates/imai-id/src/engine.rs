@@ -281,7 +281,7 @@ pub struct RouterModel {
     pub labels: Vec<String>,
     /// Their text embeddings, normalised.
     pub text: Matrix,
-    /// Insect orders (scientific).
+    /// Insect orders (scientific), one per prompt like the labels.
     pub orders: Vec<String>,
     /// Their English names.
     pub order_names: Vec<String>,
@@ -731,14 +731,21 @@ impl Engine {
                     let logits: Vec<f32> = (0..r.order_text.rows)
                         .map(|i| dot(r.order_text.row(i), emb) * ls)
                         .collect();
-                    let p = softmax(&logits);
+                    let orders = best_per_label(&r.orders, &logits);
+                    let p = softmax(&orders.iter().map(|o| o.1).collect::<Vec<_>>());
                     let t = top(&p, 2);
                     let (p1, p2) = (p[t[0]], t.get(1).map_or(0.0, |&i| p[i]));
                     let sure_order = p1 >= cfg.sure_probability && p1 - p2 >= cfg.sure_margin;
                     Scored {
                         subject: Subject::Insect {
-                            order: r.orders[t[0]].clone(),
-                            name: r.order_names[t[0]].clone(),
+                            order: orders[t[0]].0.to_owned(),
+                            name: r
+                                .orders
+                                .iter()
+                                .position(|o| o == orders[t[0]].0)
+                                .and_then(|i| r.order_names.get(i))
+                                .cloned()
+                                .unwrap_or_default(),
                             probability: p1,
                         },
                         guesses: Vec::new(),

@@ -111,12 +111,14 @@ fn router() -> RouterModel {
     RouterModel {
         labels: LABELS.iter().map(|s| (*s).into()).collect(),
         text: matrix(&(0..9).map(e).collect::<Vec<_>>()).normalised(),
-        orders: vec!["Lepidoptera".into(), "Odonata".into()],
+        orders: vec!["Lepidoptera".into(), "Odonata".into(), "Odonata".into()],
         order_names: vec![
             "Butterflies and moths".into(),
             "Dragonflies and damselflies".into(),
+            "Dragonflies and damselflies".into(),
         ],
-        order_text: matrix(&[e(9), e(10)]).normalised(),
+        // Odonata has two prompts: either one is enough.
+        order_text: matrix(&[e(9), e(10), e(15)]).normalised(),
     }
 }
 

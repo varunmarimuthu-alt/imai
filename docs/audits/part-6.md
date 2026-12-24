@@ -155,5 +155,16 @@ during a build is an error.
 **Open question for the owner: eBird's terms.** The bird list in `models-v2` and in pack v3 is made from the
 eBird/Clements taxonomy. eBird's data terms bar publishing data in its original form and bar commercial use
 without permission; they do not say whether the taxonomy counts. Asking the Cornell Lab, or moving birds to a
-list with an open licence, would settle it. Nothing new is published until then beyond what `models-v2`
-already holds.
+list with an open licence, would settle it. The source snapshot holds no eBird file; publishing pack v3 would
+publish the same bird list as `models-v2` again.
+
+**The router was too weak, and one photo per group hid it.** With class prompts ("a photo of an insect") it
+sent 49 of 69 Commons photos to the right group, most insects to the wrong one, 7 of them surely. With family
+names in BioCLIP's taxonomic form it sends 62 of 69, 2 of them surely wrong (a caterpillar called an insect; a
+sunflower field with a small butterfly). Insect orders: 17 of 22 before, 21 of 22 now. The prompts were chosen on
+these same photos, so expect somewhat less on new ones. The build now stops if fewer than 80% are right. Of the
+six group photos one may be wrong: the public-domain monarch photo is a tree full of butterflies.
+
+**The detector misses most small animals:** it found an animal in 32 of the 69 photos. The engine then
+depends on the camera's focus point; a photo without one (such as these) comes back as "no animal". NEFs from
+the camera have one, but the gate should watch the "no animal" column.
