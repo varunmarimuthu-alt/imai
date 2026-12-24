@@ -86,7 +86,17 @@
    "scientific": "Lithobates catesbeianus"
   },
   "insects": {
-   "candidates": [],
+   "candidates": [
+    {
+     "file": "Dragonfly_1,_Indiana_Dunes.jpg"
+    },
+    {
+     "file": "Odonata_20180623_172812.jpg"
+    },
+    {
+     "file": "Odonata_20180623_171614.jpg"
+    }
+   ],
    "search": "Anax junius",
    "order": "Odonata"
   }

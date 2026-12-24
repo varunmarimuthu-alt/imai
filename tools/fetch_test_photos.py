@@ -66,7 +66,12 @@ def search(text: str) -> list[str]:
     for query in (f'"{text}" haswbstatement:P6216=Q19652', f'"{text}" filetype:bitmap', text):
         q = {"action": "query", "list": "search", "srnamespace": "6", "srlimit": "30", "format": "json",
              "srsearch": query}
-        reply = json.loads(get(API + "?" + urllib.parse.urlencode(q)))
+        reply: dict = {}
+        for _try in range(4):                 # "Search is currently too busy": wait and ask again
+            reply = json.loads(get(API + "?" + urllib.parse.urlencode(q)))
+            if "query" in reply or "busy" not in json.dumps(reply):
+                break
+            time.sleep(60)
         if "query" not in reply:
             print("search failed:", query, json.dumps(reply)[:300], flush=True)
             continue
