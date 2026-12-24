@@ -76,10 +76,34 @@ photo's answer as well.
 97%. Other groups are reported this round; they get their own targets once there are test
 photos.
 
-## In CI
+## Building the model pack
 
-The models workflow (`.github/workflows/models.yml`, run by hand) builds pack v3, checks it
-against the original models, then on Linux and Windows checks the Rust engine against Imai
-1.x's Python engine on the four Wikimedia bird photos (within 1%) and runs `imai-cli accuracy`
-on one public-domain photo per group (`tools/test_photos.json`). The pack is published only
-when asked.
+Imai's users never need this: identification is offline once a pack is installed. The pack is built by
+hand with the models workflow (`.github/workflows/models.yml`), in two tasks.
+
+**1. Snapshot (rare).** `task: snapshot`, `tag: models-sources-N` (a new number). Fetches every outside
+source once (the two models and the text encoder, GBIF's species and species per country, GeoNames' towns,
+the test photos), checks counts and checksums, and publishes them as a release of Imai's own. If a service is
+down, run it again: it carries on from what it has. Then pin it in `tools/sources.lock.json` with the line the
+run prints. Do this only to refresh the species lists.
+
+**2. Build.** `task: build`. Downloads the pinned snapshot, closes the network, and builds. The lists, the
+encoder and the router are checked on the test photos within the first minutes; the slow part (embedding about
+65,000 names) is saved in pieces, so a stopped build carries on. The Rust engine is then checked on the pack on
+Linux and Windows: against Imai 1.x's Python engine on the four Wikimedia bird photos (within 1%), and
+`imai-cli accuracy` on one photo per group. Publishing the pack is a separate tick box.
+
+What a build still needs: GitHub itself, and PyPI, PyTorch's and crates.io's package servers, all at pinned
+versions.
+
+The same build on your own computer:
+
+```
+pip install -r tools/requirements-pack.txt
+python tools/get_sources.py --out sources
+python tools/build_model_pack.py --sources sources --out modelpack --version models-v3 [--check-only]
+```
+
+**Licences.** `sources.json` in the snapshot lists each file's origin and licence. The eBird taxonomy is not in
+it: eBird's terms do not allow publishing its data in its original form, and they limit use to non-commercial
+purposes. Birds use the list already in `models-v2`, which is made from that taxonomy.

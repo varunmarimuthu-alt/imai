@@ -143,3 +143,17 @@ Known gaps, unchanged: Pillow's extra reduction step for very wide panoramas (a 
 than four times the 3000-pixel target after its draft) is not copied, so such panoramas may
 differ slightly from 1.x; `Pack::open` re-checks every checksum each time (fine for the CLI;
 Part 7 should check once per session).
+
+## Follow-up: a build that does not depend on others (2026-12-24)
+
+Builds that day stopped on Wikimedia's rate limit, a GBIF name, and two GBIF outages. The build now reads only
+a pinned snapshot of its sources, published as a release of Imai's own, with the network closed (see
+`docs/IDENTIFICATION.md`, "Building the model pack"). `tools/test_pack_tools.py` covers an outage and
+restart, a wrong count, a changed file, a wrong checksum, resuming the embeddings, and that going online
+during a build is an error.
+
+**Open question for the owner: eBird's terms.** The bird list in `models-v2` and in pack v3 is made from the
+eBird/Clements taxonomy. eBird's data terms bar publishing data in its original form and bar commercial use
+without permission; they do not say whether the taxonomy counts. Asking the Cornell Lab, or moving birds to a
+list with an open licence, would settle it. Nothing new is published until then beyond what `models-v2`
+already holds.
