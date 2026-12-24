@@ -322,6 +322,8 @@ fn refuses_output_through_a_bind_mount_of_the_input() {
         .is_ok_and(|s| s.success());
     assert!(ok, "bind mount failed (not root?)");
     let _guard = Unmount(view.clone());
+    // A leftover-looking temporary name in the card: never Imai's to clean up.
+    fs::write(f.input.join(".imai-tmp-not-ours"), b"card data").unwrap();
 
     let before = snapshot(&f.input);
     for out in [view.clone(), view.join("Picks"), view.join("DCIM/new")] {
@@ -346,6 +348,8 @@ fn refuses_output_through_a_bind_mount_of_the_input() {
         let err = w.write_bytes(Path::new(dest), b"x").unwrap_err();
         assert!(matches!(err, CullError::Escapes(_)), "{dest}: {err}");
     }
+    // Cleaning stale temporary files does not walk into the mounted card.
+    w.clean_stale_temps(std::time::Duration::ZERO);
     assert_eq!(snapshot(&f.input), before);
 }
 

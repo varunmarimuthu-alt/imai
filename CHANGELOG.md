@@ -31,6 +31,10 @@ The identification engine and its test tool; the app shows its suggestions in Pa
   group/species, `insects/<order>`, `no animal`): first guess, top 3, sorted without asking and
   how often that was right, check, missed, no animal and speed, per group and overall, with
   and without the place list. `imai-cli identify` and `imai-cli models` are new too.
+- **Fixes from a whole-code audit.** Cleaning up leftover temporary files no longer looks
+  inside a folder mounted within the output folder (it could have removed a file from the
+  card if the card was mounted there). When an import has to number a copy because the name
+  is taken, the backup copy gets the same number.
 
 ## Unreleased — 2.0.0-alpha.5 photographer's aids
 

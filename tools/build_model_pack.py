@@ -52,8 +52,8 @@ PROMPT = "a photo of Animalia Chordata Aves {order} {family} {scientific} with c
 GROUPS = {
     "mammals": {"taxa": [("Mammalia", "CLASS")], "species": (5000, 9000), "country": ("IN", 200, 700),
                 "enabled": True},
-    "reptiles": {"taxa": [("Reptilia", "CLASS"), ("Testudines", "ORDER"), ("Crocodylia", "ORDER"),
-                          ("Squamata", "ORDER"), ("Rhynchocephalia", "ORDER")],
+    "reptiles": {"taxa": [("Squamata", "ORDER"), ("Testudines", "ORDER"), ("Crocodylia", "ORDER"),
+                          ("Rhynchocephalia", "ORDER"), ("Reptilia", "CLASS")],
                  "species": (9000, 14000), "country": ("IN", 250, 1000), "enabled": True},
     "butterflies": {"taxa": [(f, "FAMILY") for f in ("Papilionidae", "Hesperiidae", "Pieridae", "Lycaenidae",
                                                        "Riodinidae", "Nymphalidae", "Hedylidae")],
@@ -334,10 +334,11 @@ def prompt_for(r: dict[str, str]) -> str:
 
 def build_group(group: str, out: str, model, tokenizer) -> dict:
     g = GROUPS[group]
-    first = gbif_key(*g["taxa"][0])
-    if first is None:
-        raise SystemExit(f"{group}: GBIF has no {g['taxa'][0][0]}")
-    keys = sorted({first} | {k for n, rank in g["taxa"][1:] if (k := gbif_key(n, rank)) is not None})
+    # The backbone has no class Reptilia (turtles, crocodiles, lizards and snakes sit under
+    # their own names), so a group needs at least one of its names, not all.
+    keys = sorted({k for n, rank in g["taxa"] if (k := gbif_key(n, rank)) is not None})
+    if not keys:
+        raise SystemExit(f"{group}: GBIF has none of {[n for n, _r in g['taxa']]}")
     log(group, "GBIF keys", keys)
     rows = gbif_group_species(group, keys)
     lo, hi = g["species"]

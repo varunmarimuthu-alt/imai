@@ -44,10 +44,11 @@ jobs:
       - run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision   # matching pair
       - run: python -m pip install open_clip_torch onnxruntime onnx numpy pillow
       - name: Build and check the pack
-        run: >
-          python tools/build_model_pack.py --out modelpack --work build/work
-          --version "${{ inputs.tag || 'models-v3' }}"
-          --groups "${{ inputs.groups || 'mammals,reptiles,butterflies,amphibians' }}"
+        # Inputs reach the shell through the environment, never pasted into the script.
+        env:
+          PACK_TAG: ${{ inputs.tag || 'models-v3' }}
+          PACK_GROUPS: ${{ inputs.groups || 'mammals,reptiles,butterflies,amphibians' }}
+        run: python tools/build_model_pack.py --out modelpack --work build/work --version "$PACK_TAG" --groups "$PACK_GROUPS"
       - name: Show the pack
         run: |
           ls -la modelpack
@@ -84,6 +85,8 @@ jobs:
   check:
     name: Rust engine on the pack (${{ matrix.os }})
     needs: build
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:

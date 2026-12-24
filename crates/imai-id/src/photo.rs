@@ -35,6 +35,14 @@ fn raw_err(e: impl std::fmt::Display) -> IdError {
     IdError::Pack(format!("photo: {e}"))
 }
 
+/// An imai-raw error without the file's full path (logs never hold paths; see docs/LOGGING.md).
+fn open_err(e: &imai_raw::RawError) -> IdError {
+    match e {
+        imai_raw::RawError::Io { source, .. } => raw_err(format!("cannot read the file: {source}")),
+        other => raw_err(other),
+    }
+}
+
 /// Pillow's `thumbnail` size: fits (`max`, `max`), keeping the aspect ratio, rounded the way
 /// Pillow rounds. `None` if it already fits.
 pub fn thumbnail_size(width: usize, height: usize, max: usize) -> Option<(usize, usize)> {
@@ -74,7 +82,7 @@ pub fn thumbnail_size(width: usize, height: usize, max: usize) -> Option<(usize,
 /// # Errors
 /// If the file cannot be read or has no displayable preview.
 pub fn load(path: &Path) -> Result<Photo, IdError> {
-    let raw = RawFile::open(path).map_err(raw_err)?;
+    let raw = RawFile::open(path).map_err(|e| open_err(&e))?;
     let meta = raw.metadata().clone();
     let preview = raw.inspection().preview.clone();
     let bytes = raw.preview_bytes();
@@ -98,10 +106,10 @@ pub fn load(path: &Path) -> Result<Photo, IdError> {
             match imai_raw::decode::decode_jpeg_draft(b, draft) {
                 Ok(stored) => fit_like_pillow(stored, meta.orientation)?,
                 // A damaged preview: imai-raw tries the next largest embedded image.
-                Err(_) => raw.decode_preview(Some(fit)).map_err(raw_err)?,
+                Err(_) => raw.decode_preview(Some(fit)).map_err(|e| open_err(&e))?,
             }
         }
-        _ => raw.decode_preview(Some(fit)).map_err(raw_err)?,
+        _ => raw.decode_preview(Some(fit)).map_err(|e| open_err(&e))?,
     };
     let pixels = Rgb::new(img.width as usize, img.height as usize, img.pixels)
         .ok_or_else(|| raw_err("bad decode"))?;
