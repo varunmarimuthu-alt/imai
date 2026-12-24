@@ -211,15 +211,27 @@ GBIF_BACKBONE = "d7dddbf4-2cf0-4f39-9b2a-bb099caae36c"
 GEONAMES = "https://download.geonames.org/export/dump/"
 
 
+_GBIF_CACHE: dict[str, dict] = {}
+_GBIF_CACHED = ("/enumeration/",)          # answers that do not change during a build
+
+
 def gbif_json(path: str) -> dict:
-    for attempt in range(5):
+    """GBIF's answer, retried patiently: GBIF has outages of several minutes (503s), and a
+    build that has already run for an hour should wait them out rather than fail."""
+    if path in _GBIF_CACHE:
+        return _GBIF_CACHE[path]
+    waits = [10, 20, 40, 60, 120, 180, 300, 300, 600, 600]          # about 37 minutes in all
+    for attempt, wait in enumerate([*waits, None]):
         try:
-            return json.loads(fetch(GBIF + path, 120))
+            answer = json.loads(fetch(GBIF + path, 120))
+            if path.startswith(_GBIF_CACHED):
+                _GBIF_CACHE[path] = answer
+            return answer
         except Exception as ex:  # noqa: BLE001 - GBIF is busy now and then: retry, then give up loudly
-            if attempt == 4:
+            if wait is None:
                 raise
-            log("GBIF retry", path[:80], ex)
-            time.sleep(10 * (attempt + 1))
+            log(f"GBIF retry {attempt + 1} in {wait} s", path[:80], ex)
+            time.sleep(wait)
     raise AssertionError
 
 
