@@ -207,3 +207,21 @@ frames of a moment together, and the 60% and 90% limits, are judgement, not meas
 **For Part 8:** the Windows package includes Microsoft's `DirectML.dll` from the ONNX Runtime package, which has
 Microsoft's own licence, not an open one. Before a public release, decide between shipping it, relying on the
 copy Windows has, or ONNX Runtime without it. The package is a CI artifact for now, not a release.
+
+## Final pack and packages (models workflow run 51634396479, 2026-12-24)
+
+| Check | Linux | Windows |
+| --- | --- | --- |
+| Rust against the Python engine, largest difference in probability (limit 0.01) | 0.000051 | 0.000052 |
+| One photo per group, right first guess, with the place list | 6 of 6 | 6 of 6 |
+| … sorted without asking, and right | 3 of 3 | 3 of 3 |
+| Identifying one photo on the runner's processor | 1.5 s | 3.2 s |
+| Offline package | 749 MB (566 MB to download) | 765 MB (573 MB) |
+| Run from its folder alone | yes, with no network, nothing written outside it | yes, through `Check my photos.bat` |
+
+Pack: 10,985 birds, 6,891 mammals, 11,863 reptiles, 14,011 butterflies, 8,266 amphibians, 687 MB. The router
+sends 56 of 63 more photos to the right group, 3 surely to the wrong one.
+
+**The test with a real AI has not run:** the `ai` task was started for Claude and stopped, as it should, because the
+repository has no `ANTHROPIC_API_KEY` secret yet. The 45-photo figures above were measured on a pack built in the
+workspace before the names were improved and pruned, not on this final one.
