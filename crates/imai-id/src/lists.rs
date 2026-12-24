@@ -94,11 +94,13 @@ pub fn load_gbif_keys(text: &str) -> HashMap<u64, Vec<usize>> {
     out
 }
 
-/// The opt-in GBIF query: species facets for `taxon_key` within `radius_km` of a point rounded
-/// to 0.1°. Only the rounded point and the taxon are sent.
-pub fn nearby_url(taxon_key: u64, lat: f64, lon: f64, radius_km: u32) -> String {
+/// The opt-in GBIF query: species facets for the group's taxa within `radius_km` of a point
+/// rounded to 0.1°. Only the rounded point and the taxa are sent.
+pub fn nearby_url(taxon_keys: &[u64], lat: f64, lon: f64, radius_km: u32) -> String {
+    let taxa: Vec<String> = taxon_keys.iter().map(|k| format!("taxonKey={k}")).collect();
     format!(
-        "{GBIF_SEARCH}?taxonKey={taxon_key}&geoDistance={:.3}%2C{:.3}%2C{radius_km}km&facet=speciesKey&facetLimit=2000&limit=0&occurrenceStatus=PRESENT&hasGeospatialIssue=false",
+        "{GBIF_SEARCH}?{}&geoDistance={:.3}%2C{:.3}%2C{radius_km}km&facet=speciesKey&facetLimit=2000&limit=0&occurrenceStatus=PRESENT&hasGeospatialIssue=false",
+        taxa.join("&"),
         round1(lat),
         round1(lon)
     )
@@ -157,7 +159,7 @@ pub const NEARBY_MAX_AGE: Duration = Duration::from_secs(180 * 86_400);
 /// when GBIF fails, or when fewer than 20 species are recorded.
 pub fn nearby_list(
     group_key: &str,
-    taxon_key: u64,
+    taxon_keys: &[u64],
     lat: f64,
     lon: f64,
     gbif_keys: &HashMap<u64, Vec<usize>>,
@@ -185,11 +187,11 @@ pub fn nearby_list(
         Some(s) => s,
         None => {
             let body = fetch?
-                .get(&nearby_url(taxon_key, lat, lon, radius_km))
+                .get(&nearby_url(taxon_keys, lat, lon, radius_km))
                 .ok()?;
             let payload: serde_json::Value = serde_json::from_slice(&body).ok()?;
             let s = parse_facets(&payload, gbif_keys, 2);
-            let doc = serde_json::json!({"species": s, "taxon": taxon_key});
+            let doc = serde_json::json!({"species": s, "taxa": taxon_keys});
             if let Err(e) =
                 crate::own_files::write_atomic(cache_dir, &cell, doc.to_string().as_bytes())
             {
@@ -251,16 +253,36 @@ mod tests {
         let body = format!(r#"{{"facets":[{{"counts":[{}]}}]}}"#, counts.join(","));
         let calls = Cell::new(0);
         let f = Fake(&calls, body);
-        let a = nearby_list("birds", 212, 10.33, 76.95, &keys, d.path(), Some(&f), 100).unwrap();
+        let a = nearby_list(
+            "birds",
+            &[212],
+            10.33,
+            76.95,
+            &keys,
+            d.path(),
+            Some(&f),
+            100,
+        )
+        .unwrap();
         assert_eq!(a.species.len(), 29, "one record is not enough");
-        let b = nearby_list("birds", 212, 10.31, 76.95, &keys, d.path(), Some(&f), 100).unwrap();
+        let b = nearby_list(
+            "birds",
+            &[212],
+            10.31,
+            76.95,
+            &keys,
+            d.path(),
+            Some(&f),
+            100,
+        )
+        .unwrap();
         assert_eq!((a, calls.get()), (b, 1));
         assert!(
-            nearby_list("birds", 212, 50.0, 0.0, &keys, d.path(), None, 100).is_none(),
+            nearby_list("birds", &[212], 50.0, 0.0, &keys, d.path(), None, 100).is_none(),
             "offline"
         );
-        assert!(nearby_url(212, 10.33, 76.95, 100).contains("geoDistance=10.300%2C"));
-        assert!(nearby_url(212, 10.33, 76.95, 100).contains("taxonKey=212"));
+        assert!(nearby_url(&[212], 10.33, 76.95, 100).contains("geoDistance=10.300%2C"));
+        assert!(nearby_url(&[212], 10.33, 76.95, 100).contains("taxonKey=212"));
     }
 
     #[test]

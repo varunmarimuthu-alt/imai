@@ -19,7 +19,7 @@ pub const NEARBY_KM: u32 = 100;
 struct GroupLists {
     countries: HashMap<String, Vec<usize>>,
     gbif_keys: HashMap<u64, Vec<usize>>,
-    taxon: Option<u64>,
+    taxa: Vec<u64>,
     species: usize,
 }
 
@@ -76,7 +76,7 @@ impl Locality {
                 GroupLists {
                     countries,
                     gbif_keys,
-                    taxon: spec.gbif_taxon_key,
+                    taxa: spec.gbif_taxon_keys.clone(),
                     species,
                 },
             );
@@ -119,11 +119,11 @@ impl Locality {
             .get(&place.country.to_uppercase())
             .map(String::as_str);
         for (g, gl) in &self.groups {
-            let nearby: Option<SpeciesList> = match (online, gl.taxon) {
-                (Some((fetch, cache)), Some(taxon)) if !gl.gbif_keys.is_empty() => {
+            let nearby: Option<SpeciesList> = match online {
+                Some((fetch, cache)) if !gl.gbif_keys.is_empty() && !gl.taxa.is_empty() => {
                     lists::nearby_list(
                         g.key(),
-                        taxon,
+                        &gl.taxa,
                         place.lat,
                         place.lon,
                         &gl.gbif_keys,

@@ -162,8 +162,8 @@ pub struct GroupSpec {
     pub country_lists: Option<String>,
     /// GBIF species key → species index (CSV).
     pub gbif_keys: Option<String>,
-    /// The GBIF taxon key for nearby records (Aves 212, Mammalia 359, …).
-    pub gbif_taxon_key: Option<u64>,
+    /// The GBIF taxon keys for nearby records (Aves 212; the butterfly families; …).
+    pub gbif_taxon_keys: Vec<u64>,
     /// Where the species list comes from.
     pub source: String,
     /// Its licence.
@@ -415,7 +415,7 @@ impl Manifest {
             embeddings: embeddings.clone(),
             country_lists: country_lists.clone(),
             gbif_keys: gbif_keys.clone(),
-            gbif_taxon_key: Some(212),
+            gbif_taxon_keys: vec![212],
             source: "eBird/Clements taxonomy".into(),
             licence: String::new(),
             species_count: usize::try_from(
@@ -502,7 +502,11 @@ impl Manifest {
                 embeddings: safe_name(s(p, "embeddings", &sec)?)?.to_owned(),
                 country_lists: opt_s(p, "country_lists"),
                 gbif_keys: opt_s(p, "gbif_keys"),
-                gbif_taxon_key: p.get("gbif_taxon_key").and_then(Value::as_u64),
+                gbif_taxon_keys: p
+                    .get("gbif_taxon_keys")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_u64).collect())
+                    .unwrap_or_default(),
                 source: s(p, "source", &sec)?.to_owned(),
                 licence: s(p, "licence", &sec)?.to_owned(),
                 species_count: usize::try_from(n(p, "species_count", &sec)?).unwrap_or(0),

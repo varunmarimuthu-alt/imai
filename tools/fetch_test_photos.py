@@ -1,0 +1,125 @@
+# Imai (c) 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
+"""Fetch the identification test photos listed in tools/test_photos.json. Runs in CI.
+
+Writes <out>/parity/<file> (the four bird photos Imai 1.x was checked on) and
+<out>/groups/<group>/<species or order>/<file> (one photo per group), plus <out>/photos.json with
+each photo's source, licence and author. Every group photo must be public domain or CC0 by the
+Commons API's own licence field; the build fails otherwise.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import time
+import urllib.parse
+import urllib.request
+
+API = "https://commons.wikimedia.org/w/api.php"
+UA = {"User-Agent": "Imai test-photo fetcher (github.com/varunmarimuthu-alt/imai)"}
+FREE = ("public domain", "pd", "cc0")
+
+
+def get(url: str, timeout: int = 120) -> bytes:
+    for attempt in range(5):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:  # noqa: S310
+                return r.read()
+        except Exception as ex:  # noqa: BLE001 - Commons rate-limits bursts: wait and retry
+            if attempt == 4:
+                raise
+            print("retry", url[:90], ex, flush=True)
+            time.sleep(15 * (attempt + 1))
+    raise AssertionError
+
+
+def info(title: str) -> dict | None:
+    q = {"action": "query", "titles": f"File:{title}", "prop": "imageinfo", "iiprop": "url|extmetadata|size|mime",
+         "format": "json"}
+    pages = json.loads(get(API + "?" + urllib.parse.urlencode(q)))["query"]["pages"]
+    page = next(iter(pages.values()))
+    if "imageinfo" not in page:
+        return None
+    ii = page["imageinfo"][0]
+    meta = ii.get("extmetadata", {})
+    val = lambda k: (meta.get(k, {}).get("value") or "").strip()  # noqa: E731
+    return {"file": title, "url": ii["url"], "mime": ii.get("mime"), "width": ii.get("width"),
+            "licence": val("LicenseShortName"), "author": val("Artist")[:200],
+            "page": f"https://commons.wikimedia.org/wiki/File:{urllib.parse.quote(title)}"}
+
+
+def is_free(i: dict) -> bool:
+    lic = i["licence"].lower()
+    return any(lic == f or lic.startswith(f + " ") or lic.startswith(f + "-") for f in FREE) or "public domain" in lic
+
+
+def search(text: str) -> list[str]:
+    q = {"action": "query", "list": "search", "srnamespace": 6, "srlimit": 20, "format": "json",
+         "srsearch": f'"{text}" filetype:bitmap haswbstatement:P6216=Q19652'}
+    hits = json.loads(get(API + "?" + urllib.parse.urlencode(q)))["query"]["search"]
+    return [h["title"].removeprefix("File:") for h in hits]
+
+
+def save(i: dict, dest: str) -> str:
+    os.makedirs(dest, exist_ok=True)
+    name = "".join(c if c.isalnum() or c in "._-" else "_" for c in i["file"])
+    path = os.path.join(dest, name)
+    data = get(i["url"], 300)
+    if not data.startswith(b"\xff\xd8"):
+        raise SystemExit(f"{i['file']} is not a JPEG")
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--list", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_photos.json"))
+    args = ap.parse_args()
+    spec = json.load(open(args.list, encoding="utf-8"))
+    report = {"parity": [], "groups": {}}
+    for p in spec["parity"]:
+        i = info(p["file"])
+        if i is None:
+            print("parity photo missing on Commons:", p["file"], flush=True)
+            continue
+        i.update(p)
+        i["path"] = save(i, os.path.join(args.out, "parity"))
+        report["parity"].append(i)
+        time.sleep(2)
+    for group, g in spec["groups"].items():
+        label = g.get("order") or g.get("scientific")
+        chosen = None
+        for c in g["candidates"]:
+            i = info(c["file"])
+            if i and is_free(i) and i["mime"] == "image/jpeg":
+                chosen, label = i, c.get("scientific", label)
+                break
+            print(f"{group}: candidate {c['file']} not usable ({i and i['licence']})", flush=True)
+            time.sleep(1)
+        if chosen is None and g.get("search"):
+            for title in search(g["search"]):
+                i = info(title)
+                if i and is_free(i) and i["mime"] == "image/jpeg":
+                    chosen = i
+                    print(f"{group}: found by search, pin it in test_photos.json: {title}", flush=True)
+                    break
+                time.sleep(1)
+        if chosen is None:
+            raise SystemExit(f"no public-domain test photo for {group}")
+        chosen["label"] = label
+        sub = "insects" if group == "insects" else group
+        chosen["path"] = save(chosen, os.path.join(args.out, "groups", sub, label))
+        report["groups"][group] = chosen
+        print(f"{group}: {chosen['file']} ({chosen['licence']})", flush=True)
+        time.sleep(2)
+    if len(report["parity"]) < 4:
+        raise SystemExit("not all four parity photos could be fetched")
+    with open(os.path.join(args.out, "photos.json"), "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=1)
+
+
+if __name__ == "__main__":
+    main()

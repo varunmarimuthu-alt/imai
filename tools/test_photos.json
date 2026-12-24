@@ -1,0 +1,27 @@
+{
+ "_comment": "Test photos for identification, from Wikimedia Commons. 'parity' photos are the four bird photos Imai 1.x was checked on (freely licensed); every other photo must be public domain or CC0, which tools/fetch_test_photos.py checks against the Commons API before using it. Each group lists candidates in order; 'search' is used only when no candidate passes, and the file it finds is logged so it can be pinned here.",
+ "parity": [
+  {"file": "Eopsaltria_australis_-_Mogo_Campground.jpg", "group": "birds", "scientific": "Eopsaltria australis", "common": "Eastern Yellow Robin"},
+  {"file": "Bald_Eagle_Portrait.jpg", "group": "birds", "scientific": "Haliaeetus leucocephalus", "common": "Bald Eagle"},
+  {"file": "Alcedo_atthis_2_(Lukasz_Lukasik).jpg", "group": "birds", "scientific": "Alcedo atthis", "common": "Common Kingfisher"},
+  {"file": "Passer_domesticus_male_(15).jpg", "group": "birds", "scientific": "Passer domesticus", "common": "House Sparrow"}
+ ],
+ "groups": {
+  "birds": {"candidates": [
+    {"file": "Bald_Eagle_Portrait.jpg", "scientific": "Haliaeetus leucocephalus"}
+   ], "search": "Haliaeetus leucocephalus"},
+  "mammals": {"candidates": [
+    {"file": "American_bison_k5680-1.jpg", "scientific": "Bison bison"}
+   ], "search": "Bison bison"},
+  "reptiles": {"candidates": [
+    {"file": "Alligator_mississippiensis_113744549.jpg", "scientific": "Alligator mississippiensis"},
+    {"file": "Everglades_Natl_Park_Alligator.jpg", "scientific": "Alligator mississippiensis"}
+   ], "search": "Alligator mississippiensis"},
+  "butterflies": {"candidates": [
+    {"file": "Monarch_butterfly.jpg", "scientific": "Danaus plexippus"},
+    {"file": "Monarch_butterfly_migration.jpg", "scientific": "Danaus plexippus"}
+   ], "search": "Danaus plexippus"},
+  "amphibians": {"candidates": [], "search": "Lithobates catesbeianus", "scientific": "Lithobates catesbeianus"},
+  "insects": {"candidates": [], "search": "Anax junius", "order": "Odonata"}
+ }
+}

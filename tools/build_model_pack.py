@@ -1,15 +1,21 @@
 # Imai (c) 2026 Varun Marimuthu
 # SPDX-License-Identifier: GPL-3.0-or-later (see LICENSE.txt). No warranty.
-"""Build Imai's bird-ID model pack. Runs in CI (.github/workflows/models.yml), not on users' machines.
+"""Build Imai's wildlife-ID model pack (pack v3). Runs in CI (.github/workflows/models.yml), not on users' machines.
 
 Inputs (all downloaded, all permissively licensed):
   * MegaDetector V6 MIT YOLOv9-compact (MIT, Microsoft AI for Good Lab), ONNX, from the SPARROW model zoo on Zenodo
   * BioCLIP 2 image encoder (MIT, Imageomics Institute), ONNX, from the same zoo
-  * BioCLIP 2 text encoder via open_clip (hf-hub:imageomics/bioclip-2), used here only to embed species names
-  * the eBird taxonomy (species rows only), from the eBird API
+  * BioCLIP 2 text encoder via open_clip (hf-hub:imageomics/bioclip-2), used here only to embed names
+  * birds: the eBird taxonomy (species rows only), from the eBird API
+  * mammals, reptiles, butterflies (Papilionoidea), amphibians: accepted species of the GBIF Backbone Taxonomy
+    (CC BY 4.0), with English names from GBIF where they exist, else the scientific name
+  * country lists from GBIF occurrence data; towns from GeoNames (CC BY 4.0)
 
-Output folder: manifest.json, detector.onnx, image_encoder.onnx, species.csv, species_text.npy, LICENCES.txt.
-Every step checks its own result; the build fails rather than ship a pack that does not agree with the originals.
+Pack v3 keeps format 1's top-level sections (the bird pack, so Imai 1.x still reads it) and adds
+"pack_format": 3 and "packs": a shared part (detector, image encoder, gazetteer), a router (class prompts
+and insect orders) and one pack per group, each with its own species list, text embeddings (float16),
+country lists, source, licence, species count and build date. Every step checks its own result; the build
+fails rather than ship a pack that does not agree with the originals or whose counts look wrong.
 """
 from __future__ import annotations
 
@@ -23,6 +29,7 @@ import sys
 import time
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -37,15 +44,50 @@ ENCODER_ZIP = "general__encoder__bioclip-2.zip"
 EBIRD_TAXONOMY = "https://api.ebird.org/v2/ref/taxonomy/ebird?fmt=csv&cat=species"
 PROMPT = "a photo of Animalia Chordata Aves {order} {family} {scientific} with common name {common}."
 
-# Public-domain / freely licensed test photos (Wikimedia Commons), with the expected eBird species.
-TEST_PHOTOS = [
-    ("https://commons.wikimedia.org/wiki/Special:FilePath/Eopsaltria_australis_-_Mogo_Campground.jpg",
-     "Eastern Yellow Robin"),
-    ("https://commons.wikimedia.org/wiki/Special:FilePath/Bald_Eagle_Portrait.jpg", "Bald Eagle"),
-    ("https://commons.wikimedia.org/wiki/Special:FilePath/Alcedo_atthis_2_(Lukasz_Lukasik).jpg", "Common Kingfisher"),
-    ("https://commons.wikimedia.org/wiki/Special:FilePath/Passer_domesticus_male_(15).jpg", "House Sparrow"),
-]
+# Test photos: tools/test_photos.json, fetched (and their licences checked) by tools/fetch_test_photos.py.
 
+# Groups other than birds, from the GBIF backbone. "taxa": names resolved to GBIF keys at build time (several
+# for reptiles, whose classes the backbone splits, and the seven butterfly families of Papilionoidea).
+# "species": the expected range of accepted species; "country": a known country's list must fall in range.
+GROUPS = {
+    "mammals": {"taxa": [("Mammalia", "CLASS")], "species": (5000, 9000), "country": ("IN", 200, 700),
+                "enabled": True},
+    "reptiles": {"taxa": [("Reptilia", "CLASS"), ("Testudines", "ORDER"), ("Crocodylia", "ORDER"),
+                          ("Squamata", "ORDER"), ("Rhynchocephalia", "ORDER")],
+                 "species": (9000, 14000), "country": ("IN", 250, 1000), "enabled": True},
+    "butterflies": {"taxa": [(f, "FAMILY") for f in ("Papilionidae", "Hesperiidae", "Pieridae", "Lycaenidae",
+                                                       "Riodinidae", "Nymphalidae", "Hedylidae")],
+                    "species": (14000, 25000), "country": ("IN", 500, 2000), "enabled": True},
+    "amphibians": {"taxa": [("Amphibia", "CLASS")], "species": (7000, 10000), "country": ("IN", 150, 600),
+                   "enabled": False},
+}
+
+# The router: class-level prompts, each label's embedding the mean of its prompts.
+ROUTER = [
+    ("bird", ["a photo of Animalia Chordata Aves.", "a photo of a bird."]),
+    ("mammal", ["a photo of Animalia Chordata Mammalia.", "a photo of a mammal."]),
+    ("reptile", ["a photo of Animalia Chordata Reptilia.", "a photo of a reptile: a snake, lizard, turtle or crocodile."]),
+    ("amphibian", ["a photo of Animalia Chordata Amphibia.", "a photo of an amphibian: a frog, toad or salamander."]),
+    ("butterfly", ["a photo of Animalia Arthropoda Insecta Lepidoptera Papilionoidea.", "a photo of a butterfly."]),
+    ("moth", ["a photo of a moth.", "a photo of Animalia Arthropoda Insecta Lepidoptera, a moth."]),
+    ("other insect", ["a photo of Animalia Arthropoda Insecta.", "a photo of an insect."]),
+    ("other animal", ["a photo of Animalia Arthropoda Arachnida, a spider.", "a photo of Animalia Mollusca, a snail.",
+                      "a photo of Animalia Chordata Actinopterygii, a fish.", "a photo of a crab.",
+                      "a photo of Animalia Annelida, a worm."]),
+    ("no animal", ["a photo of a landscape.", "a photo of leaves and branches.", "a photo of the sky.",
+                   "a photo of rocks and water.", "a blurry photo with no animal."]),
+]
+ROUTER_LABELS = [lab for lab, _p in ROUTER]
+
+# Insects other than butterflies stop at their order.
+INSECT_ORDERS = [
+    ("Lepidoptera", "Butterflies and moths"), ("Odonata", "Dragonflies and damselflies"), ("Coleoptera", "Beetles"),
+    ("Hymenoptera", "Bees, wasps and ants"), ("Diptera", "Flies"), ("Hemiptera", "True bugs"),
+    ("Orthoptera", "Grasshoppers and crickets"), ("Mantodea", "Mantises"), ("Phasmida", "Stick insects"),
+    ("Neuroptera", "Lacewings and antlions"), ("Blattodea", "Cockroaches and termites"), ("Dermaptera", "Earwigs"),
+    ("Ephemeroptera", "Mayflies"), ("Trichoptera", "Caddisflies"), ("Plecoptera", "Stoneflies"),
+    ("Megaloptera", "Dobsonflies and alderflies"),
+]
 
 def log(*a: object) -> None:
     print(time.strftime("%H:%M:%S"), *a, flush=True)
@@ -137,17 +179,30 @@ def species_rows(work: str) -> list[dict[str, str]]:
     return rows
 
 
-def text_embeddings(rows: list[dict[str, str]], model, tokenizer) -> tuple[np.ndarray, list[str]]:
+def embed_texts(prompts: list[str], model, tokenizer, what: str = "text") -> np.ndarray:
     import torch
-    prompts = [PROMPT.format(**r).replace("  ", " ") for r in rows]
     out = []
     with torch.no_grad():
         for i in range(0, len(prompts), 256):
             t = model.encode_text(tokenizer(prompts[i:i + 256]))
             out.append(torch.nn.functional.normalize(t, dim=-1).float().numpy())
             if i % 2560 == 0:
-                log(f"text embeddings {i}/{len(prompts)}")
-    return np.concatenate(out).astype(np.float32), prompts
+                log(f"{what} embeddings {i}/{len(prompts)}")
+    return np.concatenate(out).astype(np.float32)
+
+
+def text_embeddings(rows: list[dict[str, str]], model, tokenizer) -> tuple[np.ndarray, list[str]]:
+    prompts = [PROMPT.format(**r).replace("  ", " ") for r in rows]
+    return embed_texts(prompts, model, tokenizer, "birds"), prompts
+
+
+def mean_embeddings(groups: list[list[str]], model, tokenizer) -> np.ndarray:
+    """One embedding per list of prompts: the normalised mean of their embeddings."""
+    rows = []
+    for prompts in groups:
+        e = embed_texts(prompts, model, tokenizer, "router").mean(axis=0)
+        rows.append(e / np.linalg.norm(e))
+    return np.stack(rows).astype(np.float32)
 
 
 # ------------------------------------------------------------------ places
@@ -192,6 +247,123 @@ def gbif_bird_names() -> tuple[dict[str, int], dict[str, int]]:
     if len(accepted) < 9000:
         raise SystemExit("too few GBIF bird names; the backbone query has changed")
     return accepted, synonyms
+
+
+def gbif_key(name: str, rank: str) -> int:
+    """The backbone key of a higher taxon, by exact name and rank."""
+    m = gbif_json(f"/species/match?name={urllib.parse.quote(name)}&rank={rank}&kingdom=Animalia&strict=true")
+    if m.get("matchType") != "EXACT" or "usageKey" not in m:
+        raise SystemExit(f"GBIF has no exact {rank} {name}: {m}")
+    return int(m.get("acceptedUsageKey") or m["usageKey"])
+
+
+def english_name(r: dict) -> str:
+    for v in r.get("vernacularNames") or []:
+        if (v.get("language") or "").lower() in ("eng", "en") and (v.get("vernacularName") or "").strip():
+            return " ".join(v["vernacularName"].split())
+    return ""
+
+
+def gbif_group_species(group: str, keys: list[int]) -> list[dict[str, str]]:
+    """Accepted backbone species under any of `keys` (each once), with English names where GBIF has them."""
+    seen: set[int] = set()
+    rows: list[dict[str, str]] = []
+    extinct = 0
+    for k in keys:
+        offset = 0
+        while True:
+            page = gbif_json(f"/species/search?datasetKey={GBIF_BACKBONE}&highertaxonKey={k}&rank=SPECIES"
+                             f"&status=ACCEPTED&limit=1000&offset={offset}")
+            for r in page.get("results", []):
+                key = int(r.get("nubKey") or r["key"])
+                name = (r.get("canonicalName") or "").strip()
+                if not name or key in seen or r.get("taxonomicStatus") != "ACCEPTED":
+                    continue
+                if r.get("extinct") is True:
+                    extinct += 1
+                    continue
+                seen.add(key)
+                rows.append({"code": str(key), "common": english_name(r) or name, "scientific": name,
+                             "order": (r.get("order") or "").strip(), "family": (r.get("family") or "").strip(),
+                             "class": (r.get("class") or "").strip(), "phylum": (r.get("phylum") or "").strip(),
+                             "kingdom": (r.get("kingdom") or "Animalia").strip()})
+            offset += 1000
+            if page.get("endOfRecords", True) or offset >= 100000:
+                break
+    with_names = sum(r["common"] != r["scientific"] for r in rows)
+    log(f"{group}: {len(rows)} accepted species ({extinct} marked extinct left out), "
+        f"{with_names} with English names; e.g. {rows[:2]}")
+    return rows
+
+
+def country_lists(taxon_keys: list[int], gbif_to_idx: dict[int, list[int]]) -> dict[str, list[int]]:
+    """Per country, the species (indices) with at least two GBIF records there."""
+    taxa = "".join(f"&taxonKey={k}" for k in taxon_keys)
+    lists: dict[str, list[int]] = {}
+    for c in gbif_json("/enumeration/country"):
+        iso = c.get("iso2")
+        if not iso:
+            continue
+        idx: set[int] = set()
+        offset = 0
+        while True:                       # GBIF caps one facet page (about 1,000), so page through
+            res = gbif_json(f"/occurrence/search?country={iso}{taxa}&facet=speciesKey&facetLimit=1000"
+                            f"&facetOffset={offset}&limit=0&occurrenceStatus=PRESENT&hasGeospatialIssue=false")
+            counts = [c for f in res.get("facets", []) for c in f.get("counts", [])]
+            for cnt in counts:
+                if int(cnt["count"]) >= 2 and int(cnt["name"]) in gbif_to_idx:
+                    idx.update(gbif_to_idx[int(cnt["name"])])
+            if len(counts) < 1000 or offset >= 30000:
+                break
+            offset += 1000
+        if idx:
+            lists[iso] = sorted(idx)
+        time.sleep(0.1)
+    return lists
+
+
+def prompt_for(r: dict[str, str]) -> str:
+    """BioCLIP's own form: the taxonomic names, then the common name when there is one."""
+    taxa = " ".join(x for x in (r["kingdom"], r["phylum"], r["class"], r["order"], r["family"], r["scientific"]) if x)
+    return f"a photo of {taxa} with common name {r['common']}." if r["common"] != r["scientific"] else f"a photo of {taxa}."
+
+
+def build_group(group: str, out: str, model, tokenizer) -> dict:
+    g = GROUPS[group]
+    keys = sorted({gbif_key(n, rank) for n, rank in g["taxa"]})
+    log(group, "GBIF keys", keys)
+    rows = gbif_group_species(group, keys)
+    lo, hi = g["species"]
+    if not lo <= len(rows) <= hi:
+        raise SystemExit(f"{group}: {len(rows)} species, outside the expected {lo}-{hi}")
+    gbif_to_idx = {int(r["code"]): [i] for i, r in enumerate(rows)}
+    lists = country_lists(keys, gbif_to_idx)
+    iso, clo, chi = g["country"]
+    n = len(lists.get(iso, []))
+    log(f"{group} country lists: {len(lists)} countries; {iso} {n}, LK {len(lists.get('LK', []))}, "
+        f"GB {len(lists.get('GB', []))}, US {len(lists.get('US', []))}")
+    if not clo <= n <= chi:
+        raise SystemExit(f"{group}: {iso} lists {n} species, outside the expected {clo}-{chi}")
+    prompts = [prompt_for(r) for r in rows]
+    text = embed_texts(prompts, model, tokenizer, group)
+    names = {k: f"{group}_{k}" for k in ("species.csv", "text.npy", "countries.json", "gbif_keys.csv")}
+    with open(os.path.join(out, names["species.csv"]), "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=["code", "common", "scientific", "order", "family"], extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+    np.save(os.path.join(out, names["text.npy"]), text.astype(np.float16), allow_pickle=False)
+    with open(os.path.join(out, names["countries.json"]), "w", encoding="utf-8") as f:
+        json.dump(lists, f, separators=(",", ":"))
+    with open(os.path.join(out, names["gbif_keys.csv"]), "w", encoding="utf-8") as f:
+        f.write("gbif_key,index\n" + "".join(f"{r['code']},{i}\n" for i, r in enumerate(rows)))
+    return {
+        "species": names["species.csv"], "embeddings": names["text.npy"], "country_lists": names["countries.json"],
+        "gbif_keys": names["gbif_keys.csv"], "gbif_taxon_keys": keys,
+        "source": f"GBIF Backbone Taxonomy, accepted species of {', '.join(n for n, _r in g['taxa'])}",
+        "licence": "CC-BY-4.0 (GBIF Secretariat, GBIF Backbone Taxonomy, doi:10.15468/39omei)",
+        "species_count": len(rows), "built": time.strftime("%Y-%m-%d"), "prompt": "a photo of {taxonomy} with common name {common}.",
+        "enabled_by_default": g["enabled"], "_rows": rows, "_text": text,
+    }
 
 
 def build_places(rows: list[dict[str, str]], out: str) -> dict:
@@ -306,28 +478,26 @@ def cosine(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return (a * b).sum(-1)
 
 
-def test_images() -> list[tuple[np.ndarray, str]]:
-    from PIL import Image
-    got = []
-    for url, name in TEST_PHOTOS:
-        try:
-            data = b""
-            for attempt in range(4):                        # Wikimedia rate-limits bursts (HTTP 429)
-                try:
-                    data = fetch(url, 120)
-                    break
-                except urllib.error.HTTPError as ex:
-                    if ex.code != 429 or attempt == 3:
-                        raise
-                    time.sleep(15 * (attempt + 1))
-            im = Image.open(io.BytesIO(data)).convert("RGB")
-            im.thumbnail((2000, 2000))
-            got.append((np.asarray(im), name))
-        except Exception as ex:  # noqa: BLE001 - a missing test photo is reported, not fatal
-            log("test photo unavailable:", url, ex)
-    if len(got) < 2:
-        raise SystemExit("fewer than two test photos could be downloaded")
-    return got
+def test_photos(work: str) -> dict:
+    """Fetch the test photos (tools/fetch_test_photos.py checks their licences) and return its report."""
+    import subprocess
+    dest = os.path.join(work, "testphotos")
+    subprocess.run([sys.executable, os.path.join(HERE, "fetch_test_photos.py"), "--out", dest], check=True)
+    with open(os.path.join(dest, "photos.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def load_rgb(path: str, max_edge: int = 2000) -> np.ndarray:
+    from PIL import Image, ImageOps
+    with Image.open(path) as im:
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        im.thumbnail((max_edge, max_edge))
+        return np.asarray(im)
+
+
+def softmax(x: np.ndarray) -> np.ndarray:
+    z = np.exp(x - x.max())
+    return z / z.sum()
 
 
 def main() -> None:
@@ -335,20 +505,26 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--version", required=True)
     ap.add_argument("--work", default="build/modelpack-work")
+    ap.add_argument("--groups", default=",".join(GROUPS), help="groups besides birds to build")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     os.makedirs(args.work, exist_ok=True)
+    wanted = [g for g in args.groups.split(",") if g]
+    if any(g not in GROUPS for g in wanted):
+        raise SystemExit(f"unknown group in {wanted}; known: {list(GROUPS)}")
 
     import open_clip
     import torch
     from onnxruntime.quantization import QuantType, quantize_dynamic
 
-    from imai.birdid.classifier import Classifier
-    from imai.birdid.detector import DetectorSpec
-    from imai.birdid.engine import Engine, EngineConfig
-    from imai.birdid.imageprep import clip_input
+    from imai.birdid.classifier import Classifier, normalise_rows
+    from imai.birdid.detector import DetectorSpec, detect
+    from imai.birdid.engine import Engine, EngineConfig, choose_subject
+    from imai.birdid.imageprep import clip_input, crop, square_around
     from imai.birdid.runtime import OnnxRunner
     from imai.birdid.taxonomy import Species, Taxonomy
+
+    report = test_photos(args.work)
 
     # 1. detector
     det_path, det_man = zoo_model(DETECTOR_ZIP, args.work)
@@ -392,7 +568,7 @@ def main() -> None:
         onnx_mean, onnx_std = mean, std
     log("Imai will feed the encoder with mean", onnx_mean, "std", onnx_std)
 
-    photos = test_images()
+    photos = [(load_rgb(p["path"]), p["common"]) for p in report["parity"]]
     from PIL import Image
     with torch.no_grad():
         ref = torch.stack([preprocess(Image.fromarray(p)) for p, _n in photos])
@@ -418,7 +594,7 @@ def main() -> None:
     else:
         encoder_precision = "int8"
 
-    # 3. species and their text embeddings
+    # 3. birds: species and their text embeddings (as models-v2, so Imai 1.x reads them)
     rows = species_rows(args.work)
     places = build_places(rows, args.out)          # before the slow text step, so list problems show early
     text, prompts = text_embeddings(rows, model, tokenizer)
@@ -430,11 +606,19 @@ def main() -> None:
     import shutil
     shutil.copy(det_path, os.path.join(args.out, "detector.onnx"))
 
-    # 4. end-to-end check through Imai's own engine code
+    # 4. the other groups, and the router
+    groups = {g: build_group(g, args.out, model, tokenizer) for g in wanted}
+    router_text = mean_embeddings([p for _l, p in ROUTER], model, tokenizer)
+    order_text = embed_texts([f"a photo of Animalia Arthropoda Insecta {o} with common name {n.lower()}."
+                              for o, n in INSECT_ORDERS], model, tokenizer, "insect orders")
+    np.save(os.path.join(args.out, "router_text.npy"), router_text.astype(np.float16), allow_pickle=False)
+    np.save(os.path.join(args.out, "insect_orders_text.npy"), order_text.astype(np.float16), allow_pickle=False)
+
+    # 5. end-to-end check through Imai's own engine code: birds as Imai 1.x, then the router and each group
     taxonomy = Taxonomy(Species(**r) for r in rows)
     clf = Classifier(OnnxRunner(int8_path, enc_in), text, isize, onnx_mean, onnx_std, logit_scale)
-    engine = Engine(taxonomy, clf, OnnxRunner(os.path.join(args.out, "detector.onnx"), det_sess.get_inputs()[0].name),
-                    EngineConfig(), spec)
+    det_runner = OnnxRunner(os.path.join(args.out, "detector.onnx"), det_sess.get_inputs()[0].name)
+    engine = Engine(taxonomy, clf, det_runner, EngineConfig(), spec)
     right = 0
     for pixels, name in photos:
         t = time.perf_counter()
@@ -447,33 +631,106 @@ def main() -> None:
     if right < (len(photos) + 1) // 2:
         raise SystemExit(f"only {right}/{len(photos)} test photos identified correctly")
 
+    router_n = normalise_rows(router_text)
+    orders_n = normalise_rows(order_text)
+    routed = named = 0
+    for group, photo in report["groups"].items():
+        pixels = load_rgb(photo["path"], 3000)
+        dets = detect(det_runner, pixels, spec, 0.2)
+        h, w = pixels.shape[:2]
+        if dets:
+            region = square_around(choose_subject(dets, None).box, w, h, 0.2)
+        else:                                     # small insects: a crop around the middle
+            side = 0.3 * min(w, h)
+            region = square_around((w / 2 - side / 2, h / 2 - side / 2, w / 2 + side / 2, h / 2 + side / 2), w, h, 0.0)
+        emb = clf.embed([crop(pixels, region)])
+        rp = softmax(router_n @ emb * logit_scale)
+        top = [(ROUTER_LABELS[i], round(float(rp[i]), 3)) for i in np.argsort(-rp)[:3]]
+        want = {"birds": "bird", "mammals": "mammal", "reptiles": "reptile", "butterflies": "butterfly",
+                "amphibians": "amphibian", "insects": "other insect"}[group]
+        ok_route = top[0][0] == want or (group == "insects" and top[0][0] == "moth")
+        routed += ok_route
+        detail = ""
+        if group == "insects":
+            op = softmax(orders_n @ emb * logit_scale)
+            best = INSECT_ORDERS[int(np.argmax(op))][0]
+            named += best == photo["label"]
+            detail = f"order {best} ({float(op.max()):.3f})"
+        elif group == "birds":
+            g3 = [taxonomy.species[i].scientific for i in np.argsort(-(clf.text @ emb))[:3]]
+            named += photo["label"] in g3
+            detail = f"top 3 {g3}"
+        elif group in groups:
+            gt = normalise_rows(groups[group]["_text"])
+            gp = softmax(gt @ emb * logit_scale)
+            g3 = [(groups[group]["_rows"][i]["scientific"], round(float(gp[i]), 3)) for i in np.argsort(-gp)[:3]]
+            named += photo["label"] in [s for s, _p in g3]
+            detail = f"top 3 {g3}"
+        log(f"{'OK ' if ok_route else 'XX '} {group} ({photo['file']}, {photo['licence']}): routed {top}; {detail}")
+    if routed < len(report["groups"]):
+        raise SystemExit(f"the router sent only {routed}/{len(report['groups'])} test photos to the right group")
+    if named < (len(report["groups"]) + 1) // 2:
+        raise SystemExit(f"only {named}/{len(report['groups'])} group test photos named in the top 3")
+
     # 6. manifest last
-    files = {}
-    for name in ("detector.onnx", "image_encoder.onnx", "species.csv", "species_text.npy", "places.csv",
-                 "country_species.json", "gbif_keys.csv"):
-        p = os.path.join(args.out, name)
-        files[name] = {"sha256": sha256(p), "bytes": os.path.getsize(p)}
+    def entries(names: list[str]) -> dict:
+        out = {}
+        for name in names:
+            p = os.path.join(args.out, name)
+            out[name] = {"sha256": sha256(p), "bytes": os.path.getsize(p)}
+        return out
+
+    bird_files = ["species.csv", "species_text.npy", "country_species.json", "gbif_keys.csv"]
+    shared_files = ["detector.onnx", "image_encoder.onnx", "places.csv"]
+    router_files = ["router_text.npy", "insect_orders_text.npy"]
+    files = entries(shared_files + bird_files)
+    classifier = {"file": "image_encoder.onnx", "input": enc_in, "size": isize, "mean": list(onnx_mean),
+                  "std": list(onnx_std), "logit_scale": logit_scale, "precision": encoder_precision}
+    detector = {"file": "detector.onnx", "input": det_sess.get_inputs()[0].name, "size": size, "layout": "e2e",
+                "channels": spec.channels, "pad": pad, "animal_class": animal}
+    built = time.strftime("%Y-%m-%d")
+    packs: dict = {
+        "shared": {"encoder": classifier, "detector": detector, "gazetteer": "places.csv",
+                   "country_names": places["country_names"], "files": entries(shared_files),
+                   "sources": {"detector": f"MDV6-mit-yolov9-c (MIT), zenodo {ZENODO_RECORD}",
+                               "image_encoder": f"bioclip-2 (MIT), zenodo {ZENODO_RECORD}, quantised {encoder_precision}",
+                               "gazetteer": "GeoNames cities1000 (CC BY 4.0)"}},
+        "router": {"labels": ROUTER_LABELS, "prompts": [p for _l, p in ROUTER], "embeddings": "router_text.npy",
+                   "insect_orders": [o for o, _n in INSECT_ORDERS], "insect_order_names": [n for _o, n in INSECT_ORDERS],
+                   "insect_order_embeddings": "insect_orders_text.npy", "files": entries(router_files)},
+        "birds": {"species": "species.csv", "embeddings": "species_text.npy", "country_lists": "country_species.json",
+                  "gbif_keys": "gbif_keys.csv", "gbif_taxon_keys": [212], "source": "eBird/Clements taxonomy (species)",
+                  "licence": "eBird taxonomy, Cornell Lab of Ornithology (free to use with citation)",
+                  "species_count": len(rows), "built": built, "prompt": PROMPT, "enabled_by_default": True,
+                  "files": entries(bird_files)},
+    }
+    for g, info in groups.items():
+        names = [info["species"], info["embeddings"], info["country_lists"], info["gbif_keys"]]
+        packs[g] = {k: v for k, v in info.items() if not k.startswith("_")} | {"files": entries(names)}
     manifest = {
-        "format": 1, "version": args.version, "built": time.strftime("%Y-%m-%d"),
-        "classifier": {"file": "image_encoder.onnx", "input": enc_in, "size": isize, "mean": list(onnx_mean),
-                       "std": list(onnx_std), "logit_scale": logit_scale, "precision": encoder_precision},
+        "format": 1, "pack_format": 3, "version": args.version, "built": built,
+        "classifier": classifier,
         "text": {"species": "species.csv", "embeddings": "species_text.npy", "prompt": PROMPT,
                  "species_count": len(rows)},
-        "detector": {"file": "detector.onnx", "input": det_sess.get_inputs()[0].name, "size": size, "layout": "e2e",
-                     "channels": spec.channels, "pad": pad, "animal_class": animal},
+        "detector": detector,
         "places": places,
         "sources": {"detector": f"MDV6-mit-yolov9-c (MIT), zenodo {ZENODO_RECORD}",
                     "image_encoder": f"bioclip-2 (MIT), zenodo {ZENODO_RECORD}, quantised {encoder_precision}",
                     "text": "imageomics/bioclip-2 text encoder via open_clip", "species": "eBird taxonomy (species)"},
         "files": files,
+        "packs": packs,
+        "test_photos": {g: {"file": p["file"], "licence": p["licence"], "page": p["page"]}
+                        for g, p in report["groups"].items()},
     }
     with open(os.path.join(args.out, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=1)
     from imai.birdid.pack import Pack
-    Pack.load(args.out, verify_hashes=True)
-    log("pack ready:", json.dumps({k: v["bytes"] for k, v in files.items()}))
+    Pack.load(args.out, verify_hashes=True)          # Imai 1.x still reads the birds
+    every = {n for sec in packs.values() for n in sec.get("files", {})}
+    log("pack ready:", {g: packs[g].get("species_count") for g in packs if "species_count" in packs[g]},
+        f"{sum(os.path.getsize(os.path.join(args.out, n)) for n in every) / 1e6:.0f} MB in {len(every)} files")
     with open(os.path.join(args.out, "prompts-sample.txt"), "w", encoding="utf-8") as f:
-        f.write("\n".join(prompts[:20]))
+        f.write("\n".join(prompts[:10] + [prompt_for(r) for g in groups.values() for r in g["_rows"][:5]]))
 
 
 if __name__ == "__main__":
