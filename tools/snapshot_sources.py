@@ -393,8 +393,12 @@ def main() -> None:
             step(group, lambda group=group: snapshot_group(group, args.out, gbif, codes))
         step("birds", lambda: snapshot_birds(args.out, gbif, codes))
     step("photos", lambda: snapshot_photos(args.out, args.cache, "testphotos.zip"))
+    # Extra photos only help tune the router; without them the snapshot is still complete.
     step("more photos", lambda: snapshot_photos(args.out, args.cache, "testphotos-extra.zip", "--extra"))
     log(f"GBIF: {gbif.asked} answers fetched, {gbif.kept} already kept")
+    if failed == ["more photos"]:
+        log("going on without the extra photos")
+        failed.clear()
     if failed:
         raise SystemExit(f"not finished: {', '.join(failed)}. What was fetched is kept; run again to carry on.")
 

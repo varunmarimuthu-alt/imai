@@ -66,43 +66,49 @@ def shareable(i: dict) -> bool:
     return is_free(i) or (lic.startswith("cc by") and "nc" not in lic and "nd" not in lic)
 
 
+def find(query: str, limit: int) -> list[str]:
+    """JPEG titles for a Commons search. "Search is currently too busy" comes as an ordinary answer with an
+    error in it, so it is waited out here rather than taken for "nothing found"."""
+    q = {"action": "query", "list": "search", "srnamespace": "6", "srlimit": str(limit), "format": "json",
+         "srsearch": query}
+    reply: dict = {}
+    for attempt in range(6):
+        reply = json.loads(get(API + "?" + urllib.parse.urlencode(q)))
+        if "query" in reply:
+            return [h["title"].removeprefix("File:") for h in reply["query"]["search"]
+                    if h["title"].lower().endswith((".jpg", ".jpeg"))]
+        print("search busy:", query, json.dumps(reply)[:200], flush=True)
+        time.sleep(30 * (attempt + 1))
+    print("search failed:", query, flush=True)
+    return []
+
+
 def search(text: str) -> list[str]:
     """File titles for `text`: files marked public domain first, then any (each is checked)."""
     titles: list[str] = []
     for query in (f'"{text}" haswbstatement:P6216=Q19652', f'"{text}" filetype:bitmap', text):
-        q = {"action": "query", "list": "search", "srnamespace": "6", "srlimit": "30", "format": "json",
-             "srsearch": query}
-        reply: dict = {}
-        for _try in range(4):                 # "Search is currently too busy": wait and ask again
-            reply = json.loads(get(API + "?" + urllib.parse.urlencode(q)))
-            if "query" in reply or "busy" not in json.dumps(reply):
-                break
-            time.sleep(60)
-        if "query" not in reply:
-            print("search failed:", query, json.dumps(reply)[:300], flush=True)
-            continue
-        titles += [h["title"].removeprefix("File:") for h in reply["query"]["search"]
-                   if h["title"].lower().endswith((".jpg", ".jpeg"))]
+        titles += find(query, 30)
         time.sleep(1)
-    seen: set[str] = set()
-    return [t for t in titles if not (t in seen or seen.add(t))]
+    return list(dict.fromkeys(titles))
 
 
 def fetch_extra(names: dict[str, list[str]], out: str) -> None:
-    """Up to two 'quality images' for each name, for testing the router. Best effort: a name without any is
-    skipped, but most must be there."""
-    report = []
+    """Up to two 'quality images' for each name, for testing the router. What is already in `out` is kept."""
+    os.makedirs(out, exist_ok=True)
+    listing = os.path.join(out, "photos.json")
+    report: list[dict] = []
+    if os.path.exists(listing):
+        with open(listing, encoding="utf-8") as f:
+            report = json.load(f)
+    done = {r["name"] for r in report}
     for label, texts in names.items():
         for text in texts:
-            q = {"action": "query", "list": "search", "srnamespace": "6", "srlimit": "10", "format": "json",
-                 "srsearch": f'"{text}" haswbstatement:P6731=Q63348069'}
-            if label == "no animal":
-                q["srsearch"] = f"{text} haswbstatement:P6731=Q63348069"
-            hits = json.loads(get(API + "?" + urllib.parse.urlencode(q))).get("query", {}).get("search", [])
+            if text in done:
+                continue
             taken = 0
-            for h in hits:
-                i = info(h["title"].removeprefix("File:"))
-                time.sleep(2)
+            for title in find(f'"{text}" haswbstatement:P6731=Q63348069', 6):
+                time.sleep(5)
+                i = info(title)
                 if taken == 2 or not i or i["mime"] != "image/jpeg" or not shareable(i):
                     continue
                 folder = label.replace(" ", "-")
@@ -110,13 +116,12 @@ def fetch_extra(names: dict[str, list[str]], out: str) -> None:
                 i["path"] = f"{folder}/" + save(i, os.path.join(out, folder))
                 report.append(i)
                 taken += 1
-                time.sleep(3)
+                with open(listing, "w", encoding="utf-8") as f:
+                    json.dump(report, f, indent=1)
             print(f"extra {label}: {text}: {taken}", flush=True)
-            time.sleep(5)
-    if len(report) < 25:
+            time.sleep(10)
+    if len(report) < 12:
         raise SystemExit(f"only {len(report)} extra photos found")
-    with open(os.path.join(out, "photos.json"), "w", encoding="utf-8") as f:
-        json.dump(report, f, indent=1)
 
 
 def save(i: dict, dest: str) -> str:
