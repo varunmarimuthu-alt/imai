@@ -1,0 +1,120 @@
+<!--
+SPDX-FileCopyrightText: 2026 Varun Marimuthu
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
+# Part 6 self-audit: imai-id, offline wildlife identification
+
+Branch `rs/part-6-id`, PR into `next`, closes #9. The engine and its test tool; the app's
+identification view is Part 7 and the installer's group choice Part 8. This part stops at the
+owner's gate: `imai-cli accuracy` on 100 sorted NEFs (see `docs/IDENTIFICATION.md`).
+
+## What was built, and how it is tested
+
+| Requirement | How | Tests |
+| --- | --- | --- |
+| Species for birds, mammals, reptiles, butterflies; other insects to one Insects group with the order; amphibians ready but off; no cap on species | `engine`: one image embedding; the router names the group, the group pack the species (top 3); "moth" and "other insect" (and butterflies without their pack) score the insect orders; `GroupState::Off` for amphibians unless chosen. Species lists are whatever the pack holds. | `tests/engine.rs`: `a_sure_bird_is_identified_with_its_top_three`, `moths_and_other_insects_stop_at_their_order`, `a_group_that_is_off_says_so` |
+| Pack v3: shared part (MegaDetector V6 MIT, BioCLIP 2 int8 checked against open_clip, gazetteer); one pack per group with species list, float16 text embeddings, GBIF country lists; birds from eBird, the rest from the GBIF backbone (accepted species, English names where they exist); router with class prompts; source, licence, count, build date per group; build fails on counts out of range; manifest backward-compatible | `tools/build_model_pack.py` (CI only): the format 1 sections stay (birds, so Imai 1.x reads the pack, checked with 1.x's own `Pack.load` at the end); `pack_format: 3` and `packs` added. Group species from `/species/search` (backbone, `status=ACCEPTED`, extinct left out), country lists from occurrence facets (≥ 2 records). Range checks: species per group and one country's list per group. | The build itself (models workflow). Rust: `pack::tests::reads_a_format_1_pack_as_birds_only`, `tests/pack.rs` (a v3 pack on disk) |
+| Read what is installed; verify SHA-256; report missing groups; offer a re-download | `Pack::open(folder, verify, chosen)`: shared part must be whole (else an error), each group `Ready` / `Off` / `Unusable(NotInstalled | Incomplete | Damaged)`; `problems()`, `download_plan()`. `imai-cli models` prints them and the `--download` command; `download::install` fetches, checks and renames (manifest last). | `reports_each_group_and_loads_the_ready_ones` (missing, damaged, incomplete, off, chosen), `the_shared_part_must_be_whole`, `own_files` (no temporary left on refusal) |
+| Runtime: ort; Windows DirectML then CPU; Linux CUDA then CPU; CPU if a GPU session fails | `onnx` (feature `onnx`): ort 2.0.0-rc.15 with `load-dynamic` (no build-time download); GPU provider registered with `error_on_failure`, so a failed GPU session is rebuilt on CPU; a GPU run that fails moves that model to CPU for good. | Local: CPU with ONNX Runtime 1.29 (Linux). CI models workflow: Linux CPU, Windows with the DirectML build (the runner has no GPU, so DirectML falls back or uses WARP; the log says which). |
+| Subject: MegaDetector boxes, the one under the focus point; when none, crops at two sizes around the focus point | `detector::choose_subject`; `EngineConfig::focus_crops` = 30 % and 12 % of the short side, both embedded in one batch, the better kept (an animal beats "no animal"); always "check". | `small_subjects_missed_by_the_detector_are_found_at_the_focus_point`, `the_subject_is_under_the_focus_point`, `nothing_found_and_no_focus_point_is_no_animal` |
+| Two steps on one embedding; unsure router → score both groups, keep the better | Router unsure when its first label is below 0.60 or within 0.20 of the second (the species thresholds). Both candidates scored; the better is the larger product of route and species probability (a group with no list to compare counts as 0.60). A detected animal is never "no animal". | `unsure_between_two_groups_scores_both_and_keeps_the_better`, `a_detected_animal_is_never_no_animal` |
+| Places: gazetteer search and nearest town; soft priors from each group's country lists (offline) or GBIF within 100 km (online, opt-in, cached); never rule out; unusual best guess → check | `places::Gazetteer` (as 1.x: exact, prefix, contains, "Kandy LK", coordinates); `locality::Locality` builds priors for every ready group; `lists::nearby_list` (0.1° cells, 180 days, ≥ 2 records, ≥ 20 species, else the country list). Prior = 0 or ln 0.05. | `an_unusual_best_guess_is_checked_never_ruled_out` (and re-scored without the place: identified), `search_and_nearest`, `nearby_is_fetched_once_then_cached`, `priors_are_soft` |
+| Standalone JPEGs (pre-capture) like RAWs | `photo::load` takes the largest embedded JPEG, or the JPEG file itself, through the same path | `tests/input_untouched.rs` loads every fixture format, the Nikon pre-release JPEG included |
+| Results: identified / check / no animal; one frame per moment shared; embeddings kept | `Status`; `moments::representatives` (best-ranked pick, else best-ranked frame); `embeddings::EmbeddingStore` (memory only, cosine search) | `best_ranked_pick_speaks_for_its_moment`, `finds_the_closest` |
+| `imai-cli accuracy <folder> [--place] [--online]`: per group and overall; first, top 3, sorted without asking and its precision, check, missed, no animal, speed; with and without the place list | `crates/imai-cli/src/id.rs`: labels from folder names (species, group/species, `insects/<order>`, `no animal`), one embedding per photo re-scored for the place (`Engine::rescore`), text table or `--json`. | Run locally on a small labelled folder (birds, no animal, an unknown folder); CI models workflow on Linux and Windows |
+| Parity with the Python engine for birds on the four Wikimedia photos within 1% | Image preparation matches Pillow exactly (resampling with its fixed-point weights; draft and thumbnail rounding), and zune-jpeg decodes byte-identically to libjpeg-turbo (checked on 4:4:4 and 4:2:0, full and half scale). | `tests/parity.rs` (ignored; CI models workflow). Locally on 12 of the owner's photos: largest difference 1.1e-5, same names, same boxes. Resize compared with Pillow on 8 sizes, both filters: identical. |
+| One public-domain test photo per group | `tools/test_photos.json`, fetched by `tools/fetch_test_photos.py`, which checks each licence through the Commons API (public domain or CC0) and fails otherwise | CI models workflow |
+
+## Checklist
+
+### 1. Automatic
+- [x] `cargo fmt --all --check`
+- [x] `cargo clippy` with `-D warnings` on the changed crates, all features and none, locally
+      (1.97); CI runs the workspace on the pinned 1.100. New pedantic allows carry reasons
+      (Pillow's integer arithmetic on image sizes, `implicit_hasher` for maps this module
+      makes, `unnecessary_wraps` for the GPU provider on other systems, CLI switches).
+- [ ] Tests on windows-latest and ubuntu-22.04 (CI on the PR)
+- [ ] Fuzz smoke and benchmarks (CI; nothing in them changed)
+- [x] `cargo deny check`: licences, bans, sources, advisories ok. `deny.toml` now names the
+      desktop targets, so `webpki-root-certs` (CDLA-Permissive-2.0, used by
+      `rustls-platform-verifier` only on wasm32) is not counted.
+- [x] `cargo audit`
+- [x] `reuse lint`
+- [x] Screenshots: not applicable (no UI change).
+- [ ] Release builds uploaded (CI)
+- [x] This file
+- [x] `THIRD-PARTY-NOTICES.txt` regenerated (cargo-about 0.9.3)
+
+### 2. Data safety
+- [x] Nothing writes to the input. Photos are opened by `imai-raw` (read-only). `tests/input_untouched.rs`
+      (imai-id) loads and identifies every fixture and checks the folder is byte-identical,
+      and that an unsafe cache name aimed at it is refused.
+- [x] imai-id's only writes are Imai's own model folder and GBIF cache, through
+      `imai_id::own_files` (Imai-built ASCII names, temporary file + `fsync` + rename, nothing
+      left on failure), listed in SECURITY.md.
+- [x] `crates/imai-cull/tests/input_untouched.rs`: no new output-folder write path, so no new
+      case there; the new case lives with the code (imai-id) as above.
+- [x] Copies unchanged.
+- [x] Paths: manifest file names are plain names (no folders, `..`, dots first, colons or NULs)
+      before any file is opened or written; downloads go only to listed names.
+
+### 3. Responsiveness
+- [x] imai-id runs no work on its own threads and is not called from the UI yet; Part 7 must
+      run it on a worker (ARCHITECTURE.md says so).
+- [x] Downloads report progress (the CLI prints it); cancelling is Part 8's (the installer).
+- [x] Errors: every failure is an `IdError` with a reason; the CLI reports unreadable photos,
+      unknown folders, missing or damaged groups and the command to fix them.
+
+### 4. Network and privacy
+- [x] Two opt-in uses, both in SECURITY.md before they ship: GBIF nearby records (`--online`
+      with `--place`; the group's taxa and a point rounded to 0.1° are sent) and model downloads
+      from Imai's GitHub releases (`models --download`). `Https` refuses any other URL, HTTPS
+      only, system certificates.
+- [x] No photo, embedding, file name or location leaves the computer otherwise.
+
+### 5. Code
+- [x] `imai-id` forbids unsafe. ort contains unsafe code inside its own crate.
+- [x] No unwrap/expect/panic outside tests.
+- [x] Logs: `tracing` only; file names, never paths or GPS (the GPU fallback and cache warnings).
+- [x] New dependencies: `ort` 2.0.0-rc.15 (MIT/Apache, `load-dynamic`, API 24, so ONNX Runtime
+      1.24 or later), `sha2` (RustCrypto), `ureq` 3 with rustls on ring and
+      `rustls-platform-verifier` (no bundled roots). All pass `cargo deny`.
+- [x] SPDX on every new file (`tools/test_photos.json` is covered by REUSE.toml's `tools/**`).
+- [x] Nothing copied from other apps. The 1.x Python was read for behaviour; the thresholds
+      (0.2, 0.60, 0.20, 0.05) are kept so answers match 1.x.
+- [x] No secrets.
+
+### 6. UI
+- [x] Not applicable.
+
+### 7. Process
+- [x] Branch, commits with trailers, PR into `next`.
+- [ ] PR: `Closes #9`, `part-6` label, milestone 6; the owner moves #9 on the board (the API
+      cannot reach the Project board from here).
+- [x] CHANGELOG under *Unreleased* (alpha.6).
+- [x] Risks and what was not tested: below.
+
+## Risks
+
+- **GBIF counts.** The species ranges (mammals 5,000–9,000, reptiles 9,000–14,000, butterflies
+  14,000–25,000, amphibians 7,000–10,000) and the India checks are estimates; the first CI build
+  may fail on them, by design, and they will be set from its log. The backbone holds fossil
+  species; those GBIF marks extinct are left out, but not every fossil is marked.
+- **English names.** GBIF's first English name is used; some are odd or regional. Species with
+  none show the scientific name.
+- **Router prompts.** The class prompts are untested on real photos beyond one per group; the
+  CI check requires each test photo to route correctly, but moths versus butterflies and
+  "other animal" are the weak spots.
+- **Two-group rule.** "Keep the better" compares route × species probability across groups of
+  very different sizes; a large group spreads probability thinner. To be checked on the gate.
+- **Insects.** Butterflies found only by the focus point are always "check", as in 1.x.
+- **ONNX Runtime versions.** API 24 needs ONNX Runtime 1.24 or later beside the program; an
+  older library fails with a clear message. Part 8 ships the library.
+
+## Not tested
+
+- Real NEFs: the gate (100 sorted NEFs) is the owner's, on Windows and Linux.
+- DirectML on a real GPU, and CUDA (CI runners have no GPU).
+- GBIF online lists against the live service from the app (the CI accuracy run uses `--online`).
+- Model downloads end to end until a v3 release is published (`models --download`).
