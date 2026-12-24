@@ -1,5 +1,5 @@
 {
- "_comment": "Test photos for identification, from Wikimedia Commons. 'parity' photos are the four bird photos Imai 1.x was checked on (freely licensed); every other photo must be public domain or CC0, which tools/fetch_test_photos.py checks against the Commons API before using it. Each group lists candidates in order; 'search' is used only when no candidate passes, and the file it finds is logged so it can be pinned here.",
+ "_comment": "Test photos for identification, from Wikimedia Commons. 'parity' photos are the four bird photos Imai 1.x was checked on (freely licensed); every other photo must be public domain or CC0, which tools/fetch_test_photos.py checks against the Commons API before using it. Each group lists candidates in order; 'search' is used only when no candidate passes, and the file it finds is logged so it can be pinned here. 'extra' photos test the router on more than one photo per group: Commons 'quality images' found by name, free to pass on with credit, up to two for each name.",
  "parity": [
   {
    "file": "Eopsaltria_australis_-_Mogo_Campground.jpg",
@@ -100,5 +100,59 @@
    "search": "Anax junius",
    "order": "Odonata"
   }
+ },
+ "extra": {
+  "bird": [
+   "Pycnonotus cafer",
+   "Ardea alba",
+   "Merops orientalis"
+  ],
+  "mammal": [
+   "Vulpes vulpes",
+   "Macaca radiata",
+   "Elephas maximus",
+   "Sciurus vulgaris"
+  ],
+  "reptile": [
+   "Natrix natrix",
+   "Lacerta agilis",
+   "Testudo hermanni",
+   "Calotes versicolor"
+  ],
+  "amphibian": [
+   "Rana temporaria",
+   "Hyla arborea",
+   "Salamandra salamandra"
+  ],
+  "butterfly": [
+   "Danaus chrysippus",
+   "Vanessa atalanta",
+   "Papilio machaon",
+   "Polyommatus icarus"
+  ],
+  "moth": [
+   "Macroglossum stellatarum",
+   "Saturnia pavonia",
+   "Zygaena filipendulae"
+  ],
+  "other insect": [
+   "Anax imperator",
+   "Libellula depressa",
+   "Coccinella septempunctata",
+   "Apis mellifera",
+   "Episyrphus balteatus",
+   "Mantis religiosa",
+   "Tettigonia viridissima",
+   "Graphosoma italicum"
+  ],
+  "other animal": [
+   "Araneus diadematus",
+   "Helix pomatia",
+   "Argiope bruennichi"
+  ],
+  "no animal": [
+   "Alpine meadow landscape",
+   "Forest path autumn"
+  ]
  }
 }

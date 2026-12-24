@@ -88,6 +88,37 @@ def search(text: str) -> list[str]:
     return [t for t in titles if not (t in seen or seen.add(t))]
 
 
+def fetch_extra(names: dict[str, list[str]], out: str) -> None:
+    """Up to two 'quality images' for each name, for testing the router. Best effort: a name without any is
+    skipped, but most must be there."""
+    report = []
+    for label, texts in names.items():
+        for text in texts:
+            q = {"action": "query", "list": "search", "srnamespace": "6", "srlimit": "10", "format": "json",
+                 "srsearch": f'"{text}" haswbstatement:P6731=Q63348069'}
+            if label == "no animal":
+                q["srsearch"] = f"{text} haswbstatement:P6731=Q63348069"
+            hits = json.loads(get(API + "?" + urllib.parse.urlencode(q))).get("query", {}).get("search", [])
+            taken = 0
+            for h in hits:
+                i = info(h["title"].removeprefix("File:"))
+                time.sleep(2)
+                if taken == 2 or not i or i["mime"] != "image/jpeg" or not shareable(i):
+                    continue
+                folder = label.replace(" ", "-")
+                i.update(label=label, name=text)
+                i["path"] = f"{folder}/" + save(i, os.path.join(out, folder))
+                report.append(i)
+                taken += 1
+                time.sleep(3)
+            print(f"extra {label}: {text}: {taken}", flush=True)
+            time.sleep(5)
+    if len(report) < 25:
+        raise SystemExit(f"only {len(report)} extra photos found")
+    with open(os.path.join(out, "photos.json"), "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=1)
+
+
 def save(i: dict, dest: str) -> str:
     os.makedirs(dest, exist_ok=True)
     name = "".join(c if c.isalnum() or c in "._-" else "_" for c in i["file"])
@@ -104,8 +135,13 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--list", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_photos.json"))
+    ap.add_argument("--extra", action="store_true", help="the router's extra photos instead")
     args = ap.parse_args()
-    spec = json.load(open(args.list, encoding="utf-8"))
+    with open(args.list, encoding="utf-8") as f:
+        spec = json.load(f)
+    if args.extra:
+        fetch_extra(spec["extra"], args.out)
+        return
     report = {"parity": [], "groups": {}}
     for p in spec["parity"]:
         i = info(p["file"])

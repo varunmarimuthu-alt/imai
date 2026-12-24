@@ -127,6 +127,7 @@ class Gbif:
         self.cache = cache
         os.makedirs(cache, exist_ok=True)
         self.asked = self.kept = 0
+        self.unknown: set[str] = set()
 
     def get(self, path: str) -> dict:
         file = os.path.join(self.cache, hashlib.sha256(path.encode()).hexdigest() + ".json.gz")
@@ -168,11 +169,22 @@ class Gbif:
         taxa = "".join(f"&taxonKey={k}" for k in keys)
         out: dict[str, list[int]] = {}
         for iso in codes:
+            if iso in self.unknown:
+                continue
             found: set[int] = set()
             offset = 0
             while True:                       # GBIF caps one facet page (about 1,000), so page through
-                res = self.get(f"/occurrence/search?country={iso}{taxa}&facet=speciesKey&facetLimit=1000"
-                               f"&facetOffset={offset}&limit=0&occurrenceStatus=PRESENT&hasGeospatialIssue=false")
+                try:
+                    res = self.get(f"/occurrence/search?country={iso}{taxa}&facet=speciesKey&facetLimit=1000"
+                                   f"&facetOffset={offset}&limit=0&occurrenceStatus=PRESENT&hasGeospatialIssue=false")
+                except urllib.error.HTTPError as ex:
+                    # GeoNames still lists abolished countries (AN, CS), which GBIF refuses with a 400. A few
+                    # are fine; many would mean the query itself is wrong. Anything else is an outage.
+                    if ex.code != 400 or len(self.unknown) >= 5:
+                        raise
+                    self.unknown.add(iso)
+                    log(f"GBIF does not know country {iso}: {ex}")
+                    break
                 counts = [c for f in res.get("facets", []) for c in f.get("counts", [])]
                 found.update(int(c["name"]) for c in counts if int(c["count"]) >= 2)
                 if len(counts) < 1000 or offset >= 30000:
@@ -317,12 +329,13 @@ def snapshot_group(group: str, out: str, gbif: Gbif, codes: list[str]) -> list[i
     return found
 
 
-def snapshot_photos(out: str, work: str) -> None:
-    dest = os.path.join(out, "testphotos.zip")
+def snapshot_photos(out: str, work: str, name: str, *args: str) -> None:
+    """One zip of test photos: testphotos.zip (one per group, and the parity photos) or testphotos-extra.zip."""
+    dest = os.path.join(out, name)
     if os.path.exists(dest):
         return
-    folder = os.path.join(work, "testphotos")
-    subprocess.run([sys.executable, os.path.join(HERE, "fetch_test_photos.py"), "--out", folder], check=True)
+    folder = os.path.join(work, name.removesuffix(".zip"))
+    subprocess.run([sys.executable, os.path.join(HERE, "fetch_test_photos.py"), "--out", folder, *args], check=True)
     with zipfile.ZipFile(dest + ".part", "w", zipfile.ZIP_STORED) as z:
         for r, _d, fs in sorted(os.walk(folder)):
             for f in sorted(fs):
@@ -345,7 +358,7 @@ def origin(name: str) -> tuple[str, str]:
             "Species per country, compiled from GBIF.org occurrence records; no records are included"
     if name.startswith("gbif-"):
         return f"GBIF Backbone Taxonomy ({GBIF_BACKBONE})", "CC-BY-4.0 (GBIF Secretariat, doi:10.15468/39omei)"
-    if name == "testphotos.zip":
+    if name.startswith("testphotos"):
         return "Wikimedia Commons", "Per photo: author, licence and page are in photos.json inside"
     raise SystemExit(f"no origin recorded for {name}")
 
@@ -374,12 +387,13 @@ def main() -> None:
     step("geonames", lambda: snapshot_geonames(args.out))
     step("models", lambda: snapshot_zoo(args.out))
     step("text model", lambda: snapshot_text_model(args.out))
-    step("photos", lambda: snapshot_photos(args.out, args.cache))
     codes = result.get("geonames")
     if codes:
         for group in GROUPS:
             step(group, lambda group=group: snapshot_group(group, args.out, gbif, codes))
         step("birds", lambda: snapshot_birds(args.out, gbif, codes))
+    step("photos", lambda: snapshot_photos(args.out, args.cache, "testphotos.zip"))
+    step("more photos", lambda: snapshot_photos(args.out, args.cache, "testphotos-extra.zip", "--extra"))
     log(f"GBIF: {gbif.asked} answers fetched, {gbif.kept} already kept")
     if failed:
         raise SystemExit(f"not finished: {', '.join(failed)}. What was fetched is kept; run again to carry on.")

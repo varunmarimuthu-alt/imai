@@ -24,7 +24,7 @@ import build_model_pack as build  # noqa: E402
 import get_sources  # noqa: E402
 import snapshot_sources as snap  # noqa: E402
 
-CODES = [a + b for a in "ABCDEFGHIJ" for b in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"] + ["IN", "LK", "GB", "US", "CO"]
+CODES = [a + b for a in "ABCDEFGHIJ" for b in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"] + ["IN", "LK", "GB", "US", "CO", "ZZ"]
 KEYS = {"Mammalia": 359, "Squamata": 1, "Testudines": 2, "Crocodylia": 3, "Amphibia": 131}
 
 
@@ -40,6 +40,8 @@ class Internet:
         self.calls.append(url)
         if self.down and self.down in url:
             raise urllib.error.HTTPError(url, 503, "Backend fetch failed", {}, None)
+        if "country=ZZ" in url:                 # GeoNames lists countries that are no more; GBIF refuses them
+            raise urllib.error.HTTPError(url, 400, "Bad Request", {}, None)
         body = self.answer(url)
         r = io.BytesIO(body)
         r.headers = {"Content-Length": str(len(body))}
@@ -84,8 +86,8 @@ class Internet:
         return {"facets": [{"counts": counts}]}
 
 
-def photos(out: str, _work: str) -> None:
-    with zipfile.ZipFile(os.path.join(out, "testphotos.zip"), "w") as z:
+def photos(out: str, _work: str, name: str, *_args: str) -> None:
+    with zipfile.ZipFile(os.path.join(out, name), "w") as z:
         z.writestr("parity/a.jpg", b"\xff\xd8")
         z.writestr("photos.json", json.dumps({"parity": [{"path": "parity/a.jpg"}], "groups": {}}))
 
@@ -127,6 +129,11 @@ class PackTools(unittest.TestCase):
         index = self.snapshot()
         self.assertFalse([c for c in self.net.calls if "/species/search" in c or "country=AA" in c],
                          "nothing already answered is asked again")
+        for g in (*snap.GROUPS, "birds"):
+            with open(os.path.join(self.out, f"gbif-{g}-countries.json"), encoding="utf-8") as f:
+                lists = json.load(f)
+            self.assertIn("GB", lists, "a country that was down is not left out for good")
+            self.assertNotIn("ZZ", lists)
         self.assertEqual(index["taxon_keys"]["reptiles"], [1, 2, 3], "missing names are left out")
         self.assertNotIn("birds-species.csv", index["files"], "the eBird list is only named, never copied")
 
