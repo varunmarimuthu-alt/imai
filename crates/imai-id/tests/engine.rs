@@ -46,6 +46,7 @@ fn taxonomy(names: &[&str]) -> Taxonomy {
                 scientific: format!("Genus {}", n.to_lowercase()),
                 order: String::new(),
                 family: String::new(),
+                aliases: Vec::new(),
             })
             .collect(),
     )

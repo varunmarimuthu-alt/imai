@@ -29,6 +29,8 @@ pub struct Photo {
     pub focus: Option<(f64, f64)>,
     /// Latitude, longitude.
     pub gps: Option<(f64, f64)>,
+    /// Month it was taken, 1 to 12.
+    pub month: Option<u32>,
 }
 
 fn raw_err(e: impl std::fmt::Display) -> IdError {
@@ -117,6 +119,7 @@ pub fn load(path: &Path) -> Result<Photo, IdError> {
         pixels,
         focus: meta.focus.as_ref().map(|f| (f.x, f.y)),
         gps: meta.gps.map(|g| (g.latitude, g.longitude)),
+        month: meta.captured.as_ref().map(|c| u32::from(c.month)),
     })
 }
 

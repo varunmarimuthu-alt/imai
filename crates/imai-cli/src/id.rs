@@ -14,6 +14,8 @@ use anyhow::{Context as _, bail};
 use imai_id::engine::{FoundBy, Identification, Status, Subject};
 use imai_id::locality::{Locality, PlacePriors};
 use imai_id::pack::{Group, Pack};
+use imai_id::second::SecondOpinion;
+use imai_id::workflow::{self, By, MakeJpeg, Moment, Options, Step};
 use imai_id::{Engine, lists::Fetch};
 use serde_json::json;
 
@@ -37,6 +39,8 @@ pub(crate) struct Opts {
     download: Vec<Group>,
     version: Option<String>,
     verify: bool,
+    cloud: bool,
+    cloud_model: Option<String>,
     rest: Vec<String>,
 }
 
@@ -67,6 +71,10 @@ pub(crate) fn parse(args: &[String]) -> anyhow::Result<Opts> {
             "--json" => o.json = true,
             "--online" => o.online = true,
             "--verify" => o.verify = true,
+            "--cloud" => o.cloud = true,
+            "--cloud-model" => {
+                o.cloud_model = Some(it.next().context("--cloud-model needs a name")?.clone());
+            }
             "--place" => o.place = Some(PlaceArg::Gps),
             "--groups" => o.groups = Some(groups(it.next().context("--groups needs a list")?)?),
             "--download" => o.download = groups(it.next().context("--download needs groups")?)?,
@@ -78,7 +86,7 @@ pub(crate) fn parse(args: &[String]) -> anyhow::Result<Opts> {
             _ => o.rest.push(a.clone()),
         }
     }
-    if o.online && !cfg!(feature = "online") {
+    if (o.online || o.cloud) && !cfg!(feature = "online") {
         bail!("this build has no network features (build with --features online)");
     }
     Ok(o)
@@ -87,7 +95,7 @@ pub(crate) fn parse(args: &[String]) -> anyhow::Result<Opts> {
 fn models_dir(o: &Opts) -> anyhow::Result<PathBuf> {
     o.models
         .clone()
-        .or_else(imai_id::pack::default_models_dir)
+        .or_else(imai_id::pack::installed_models_dir)
         .context("no model folder: pass --models <folder>")
 }
 
@@ -150,7 +158,12 @@ impl Fetch for NoNet {
 }
 
 fn gbif_cache(o: &Opts) -> anyhow::Result<PathBuf> {
-    let m = models_dir(o)?;
+    // Beside Imai's own model folder, wherever the pack in use sits (it may be the read-only one
+    // that came with the program).
+    let m = match &o.models {
+        Some(m) => m.clone(),
+        None => imai_id::pack::default_models_dir().context("no folder for the cache")?,
+    };
     Ok(m.parent()
         .map_or_else(|| m.join("gbif"), |p| p.join("gbif")))
 }
@@ -313,67 +326,145 @@ pub(crate) fn identify(args: &[String], out: &mut impl Write) -> anyhow::Result<
         );
     }
     let mut eng = engine(&o, &pack)?;
-    let loc = Locality::load(&pack)?;
+    // Without --place no place is used, not even the photo's GPS.
+    let loc = if o.place.is_some() {
+        Locality::load(&pack)?
+    } else {
+        Locality::default()
+    };
     let net = https(&o);
     let cache = gbif_cache(&o)?;
-    let mut all_ok = true;
-    let mut values = Vec::new();
-    for f in &o.rest {
-        let path = Path::new(f);
-        let v = match imai_id::photo::load(path) {
-            Ok(photo) => {
-                let pp = if o.place.is_some() {
-                    priors_for(
-                        &loc,
-                        &o,
-                        photo.gps,
-                        net.as_ref().map(|n| n as &dyn Fetch),
-                        &cache,
-                    )
-                } else {
-                    PlacePriors::default()
-                };
-                let id = eng.identify(&photo.pixels, photo.focus, &pp.priors)?;
-                let mut v = describe(&id);
-                v["path"] = json!(f);
-                v["place"] = json!(pp.place.map(|p| p.label()));
-                v["lists"] = json!(
-                    pp.lists
-                        .iter()
-                        .map(|(g, l)| (g.key(), l))
-                        .collect::<BTreeMap<_, _>>()
-                );
-                v
-            }
-            Err(e) => {
-                all_ok = false;
-                json!({"path": f, "error": e.to_string()})
-            }
-        };
-        if o.json {
-            values.push(v);
-        } else {
-            writeln!(
-                out,
-                "{f}: {} [{}]{}",
-                v["headline"].as_str().unwrap_or("?"),
-                v["status"].as_str().unwrap_or("error"),
-                v["note"]
-                    .as_str()
-                    .filter(|n| !n.is_empty())
-                    .map(|n| format!(" ({n})"))
-                    .unwrap_or_default()
-            )?;
-            if let Some(e) = v.get("error") {
-                writeln!(out, "  error: {}", e.as_str().unwrap_or(""))?;
-            }
+    let cloud = cloud(&o)?;
+    let moments: Vec<Vec<PathBuf>> = o.rest.iter().map(|f| vec![PathBuf::from(f)]).collect();
+    let options = Options {
+        typed_place: match &o.place {
+            Some(PlaceArg::Typed(t)) => Some(t),
+            _ => None,
+        },
+        nearby: net.as_ref().map(|n| (n as &dyn Fetch, cache.as_path())),
+        second: cloud
+            .as_ref()
+            .map(|c| (c as &dyn SecondOpinion, &picture as MakeJpeg<'_>)),
+        ..Options::default()
+    };
+    let mut shown = Ok(());
+    let report = workflow::run(&mut eng, &loc, &moments, &options, &mut |step| {
+        // Without the cloud every answer is final, so it is printed at once.
+        if let (false, None, Step::Offline { moment, .. }) = (o.json, &options.second, step) {
+            shown = print_moment(out, moment);
         }
-    }
+        shown.is_ok()
+    })?;
+    shown?;
     if o.json {
+        let values: Vec<_> = report.moments.iter().map(moment_json).collect();
         serde_json::to_writer_pretty(&mut *out, &values)?;
         writeln!(out)?;
+    } else if options.second.is_some() {
+        for m in &report.moments {
+            print_moment(out, m)?;
+        }
+        writeln!(
+            out,
+            "asked the cloud about {} of {}, settled {}",
+            report.asked,
+            report.moments.len(),
+            report.settled
+        )?;
     }
-    Ok(all_ok)
+    if let Some(p) = &report.second_problem {
+        eprintln!("warning: {p}");
+    }
+    Ok(report.moments.iter().all(|m| m.unreadable.is_empty()))
+}
+
+fn moment_json(m: &Moment) -> serde_json::Value {
+    let path = m.photos.first().map(|p| p.display().to_string());
+    if let Some((_, e)) = m.unreadable.first() {
+        return json!({"path": path, "error": e});
+    }
+    let mut v = describe(&m.id);
+    v["path"] = json!(path);
+    v["place"] = json!(m.place.as_ref().map(imai_id::places::Place::label));
+    v["by"] = json!(match m.by {
+        By::Offline => "offline",
+        By::Second => "cloud",
+    });
+    v["folder"] = json!(workflow::folder(&m.id));
+    v
+}
+
+fn print_moment(out: &mut impl Write, m: &Moment) -> std::io::Result<()> {
+    for (i, p) in m.photos.iter().enumerate() {
+        if let Some((_, e)) = m.unreadable.iter().find(|u| u.0 == i) {
+            writeln!(out, "{}: error: {e}", p.display())?;
+            continue;
+        }
+        let note = if m.id.note.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", m.id.note)
+        };
+        let by = if m.by == By::Second { ", cloud" } else { "" };
+        writeln!(
+            out,
+            "{}: {} [{}{by}]{note}",
+            p.display(),
+            m.id.headline(),
+            m.id.status.label()
+        )?;
+    }
+    Ok(())
+}
+
+/// The second opinion, when asked for. The key comes from the environment, never the command
+/// line, where other programs could read it.
+#[cfg(feature = "online")]
+fn cloud(o: &Opts) -> anyhow::Result<Option<imai_id::gemini::Gemini>> {
+    if !o.cloud {
+        return Ok(None);
+    }
+    let key = std::env::var("GEMINI_API_KEY")
+        .context("--cloud needs your own Gemini key in the GEMINI_API_KEY environment variable")?;
+    let model = o
+        .cloud_model
+        .as_deref()
+        .unwrap_or(imai_id::gemini::DEFAULT_MODEL);
+    eprintln!(
+        "Photos Imai is unsure of: a small crop, the region and the month go to Google's Gemini ({model})."
+    );
+    Ok(Some(imai_id::gemini::Gemini::new(&key, model)?))
+}
+
+#[cfg(feature = "online")]
+fn picture(p: &imai_id::photo::Photo, id: &Identification) -> Option<Vec<u8>> {
+    imai_id::gemini::subject_jpeg(&p.pixels, id.bbox)
+}
+
+#[cfg(not(feature = "online"))]
+#[allow(clippy::unnecessary_wraps)] // the same type as with the network
+fn cloud(_o: &Opts) -> anyhow::Result<Option<NoNet>> {
+    Ok(None)
+}
+
+#[cfg(not(feature = "online"))]
+fn picture(_: &imai_id::photo::Photo, _: &Identification) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(not(feature = "online"))]
+impl SecondOpinion for NoNet {
+    fn ask(
+        &self,
+        _: &imai_id::second::Question,
+    ) -> Result<imai_id::second::Answer, imai_id::second::NoAnswer> {
+        Err(imai_id::second::NoAnswer::Refused(
+            "no network in this build".into(),
+        ))
+    }
+    fn name(&self) -> &'static str {
+        "none"
+    }
 }
 
 /// What a test folder says the photo shows.
@@ -571,6 +662,21 @@ impl Tally {
     }
 }
 
+fn question(
+    jpeg: Vec<u8>,
+    id: &Identification,
+    pp: &PlacePriors,
+    photo: &imai_id::photo::Photo,
+    loc: &Locality,
+) -> imai_id::second::Question {
+    imai_id::second::Question {
+        jpeg,
+        place: pp.place.as_ref().map(|p| workflow::wide_place(loc, p)),
+        month: photo.month,
+        hints: workflow::hints(id),
+    }
+}
+
 const HEADER: &str =
     "group          photos    first     top3   sorted  precision    check   missed no animal";
 
@@ -607,11 +713,15 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
     let with_place = o.place.is_some();
     let mut without: BTreeMap<&str, Tally> = BTreeMap::new();
     let mut with: BTreeMap<&str, Tally> = BTreeMap::new();
+    let cloud = cloud(&o)?;
+    let mut clouded: BTreeMap<&str, Tally> = BTreeMap::new();
+    let (mut asked, mut cloud_problem) = (0usize, None);
     let (mut t_load, mut t_id) = (Vec::new(), Vec::new());
     let mut failed = Vec::new();
     let mut no_place = 0usize;
     let mut rows = Vec::new();
-    for (path, truth) in &photos {
+    for (n, (path, truth)) in photos.iter().enumerate() {
+        eprint!("\r{} of {} photos ", n + 1, photos.len());
         let t0 = Instant::now();
         let photo = match imai_id::photo::load(path) {
             Ok(p) => p,
@@ -630,6 +740,7 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
             .or_default()
             .add(truth, &id);
         without.entry("Overall").or_default().add(truth, &id);
+        let mut last = (id.clone(), PlacePriors::default());
         let placed = if with_place {
             let pp = priors_for(
                 &loc,
@@ -642,12 +753,37 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
                 no_place += 1;
             }
             let r = eng.rescore(&id, &pp.priors);
+            last = (r.clone(), pp);
+            let pp = &last.1;
             with.entry(truth.group_name()).or_default().add(truth, &r);
             with.entry("Overall").or_default().add(truth, &r);
-            Some((r, pp.place.map(|p| p.label())))
+            Some((r, pp.place.as_ref().map(imai_id::places::Place::label)))
         } else {
             None
         };
+        let second = cloud.as_ref().map(|c| {
+            let (r, pp) = &last;
+            // As the workflow does, only photos left to check are asked about.
+            let r = if r.status == Status::Check && cloud_problem.is_none() {
+                asked += 1;
+                match picture(&photo, r).map(|j| c.ask(&question(j, r, pp, &photo, &loc))) {
+                    Some(Ok(a)) => imai_id::second::weigh(&eng, r, &a, &pp.priors, c.name()),
+                    Some(Err(e)) if e.is_final() => {
+                        cloud_problem = Some(e.to_string());
+                        r.clone()
+                    }
+                    _ => r.clone(),
+                }
+            } else {
+                r.clone()
+            };
+            clouded
+                .entry(truth.group_name())
+                .or_default()
+                .add(truth, &r);
+            clouded.entry("Overall").or_default().add(truth, &r);
+            r
+        });
         if o.json {
             let rel = path
                 .strip_prefix(root)
@@ -659,9 +795,13 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
                 v["with_place"] = describe(&r);
                 v["place"] = json!(place);
             }
+            if let Some(r) = second {
+                v["with_cloud"] = describe(&r);
+            }
             rows.push(v);
         }
     }
+    eprintln!();
     let stats = |v: &mut Vec<f64>| -> (f64, f64) {
         if v.is_empty() {
             return (0.0, 0.0);
@@ -679,6 +819,9 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
             "device": eng.device(),
             "without_place": without,
             "with_place": if with_place { json!(with) } else { json!(null) },
+            "with_cloud": if cloud.is_some() { json!(clouded) } else { json!(null) },
+            "asked_cloud": asked,
+            "cloud_problem": cloud_problem,
             "speed_ms": {"read_mean": load_mean, "read_median": load_med, "identify_mean": id_mean, "identify_median": id_med},
             "unknown_folders": unknown,
             "unreadable": failed,
@@ -717,6 +860,18 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
                 }
             )?;
         }
+    }
+    if cloud.is_some() {
+        table(out, "With the cloud's second opinion as well", &clouded)?;
+        writeln!(
+            out,
+            "The cloud was asked about {asked} of {} photos.{}\n",
+            photos.len(),
+            cloud_problem
+                .as_ref()
+                .map(|p| format!(" It stopped answering: {p}."))
+                .unwrap_or_default()
+        )?;
     }
     writeln!(
         out,

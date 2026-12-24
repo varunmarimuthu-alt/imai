@@ -13,8 +13,9 @@
 //! The pieces, in the order a photo meets them: [`pack`] (what is installed, checked by
 //! SHA-256), [`image`] (crops and model inputs, matching Pillow), [`detector`] (`MegaDetector`),
 //! [`engine`] (subject, route, species, status), [`places`] and [`lists`] (where, and what is
-//! expected there), [`moments`] (one frame per moment, shared) and [`embeddings`] (kept for
-//! search).
+//! expected there), [`moments`] (frames of a moment decide together), [`second`] (what an opt-in
+//! second opinion is worth), [`workflow`] (a culled list in, names out) and [`embeddings`] (kept
+//! for search).
 
 #![forbid(unsafe_code)]
 
@@ -24,6 +25,8 @@ pub mod detector;
 pub mod download;
 pub mod embeddings;
 pub mod engine;
+#[cfg(feature = "online")]
+pub mod gemini;
 pub mod image;
 pub mod lists;
 pub mod locality;
@@ -36,7 +39,9 @@ pub mod own_files;
 pub mod pack;
 pub mod photo;
 pub mod places;
+pub mod second;
 pub mod taxonomy;
+pub mod workflow;
 
 pub use engine::{Engine, EngineConfig, Guess, Identification, Status};
 pub use pack::{Group, Pack};

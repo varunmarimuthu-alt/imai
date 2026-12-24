@@ -26,23 +26,30 @@ pub struct Https {
     agent: ureq::Agent,
 }
 
+/// HTTPS only, with the system's certificates; nothing that redirects is followed off HTTPS.
+/// `answer`: how long a host may take to start answering.
+pub(crate) fn agent(answer: Duration) -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    ureq::Agent::config_builder()
+        .https_only(true)
+        .tls_config(tls)
+        // No overall limit: a large model over a slow line may take a long time. A host that
+        // does not connect or answer is given up on.
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_recv_response(Some(answer))
+        .user_agent("Imai (github.com/varunmarimuthu-alt/imai)")
+        .build()
+        .new_agent()
+}
+
 impl Default for Https {
     fn default() -> Self {
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-            .build();
-        let agent = ureq::Agent::config_builder()
-            .https_only(true)
-            .tls_config(tls)
-            // No overall limit: a large model over a slow line may take a long time. A host that
-            // does not connect or answer is given up on.
-            .timeout_connect(Some(Duration::from_secs(30)))
-            .timeout_recv_response(Some(Duration::from_mins(1)))
-            .user_agent("Imai (github.com/varunmarimuthu-alt/imai)")
-            .build()
-            .new_agent();
-        Self { agent }
+        Self {
+            agent: agent(Duration::from_mins(1)),
+        }
     }
 }
 

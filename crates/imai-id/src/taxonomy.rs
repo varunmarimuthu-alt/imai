@@ -10,7 +10,7 @@ use crate::IdError;
 /// One species.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Species {
-    /// A stable code: the eBird code for birds, the GBIF key for other groups.
+    /// A stable code: the eBird code for birds (where there is one), the GBIF key for other groups.
     pub code: String,
     /// The English name, or the scientific name where GBIF has no English name.
     pub common: String,
@@ -20,6 +20,8 @@ pub struct Species {
     pub order: String,
     /// Family, e.g. "Pittidae".
     pub family: String,
+    /// Other English names in use ("Bank Myna" lists differ on spellings and names).
+    pub aliases: Vec<String>,
 }
 
 /// Lower case, accents and punctuation gone, single spaces:
@@ -119,6 +121,17 @@ impl Taxonomy {
                 }
             }
         }
+        // Other names after every main name, so none of them hides another species.
+        for (i, s) in species.iter().enumerate() {
+            for key in s
+                .aliases
+                .iter()
+                .map(|a| squash(a))
+                .filter(|k| !k.is_empty())
+            {
+                index.entry(key).or_insert(i);
+            }
+        }
         Ok(Self { species, index })
     }
 
@@ -133,7 +146,7 @@ impl Taxonomy {
         else {
             return Err(IdError::Pack(format!("{name}: missing columns")));
         };
-        let (order, family) = (col("order"), col("family"));
+        let (order, family, aliases) = (col("order"), col("family"), col("aliases"));
         let get = |r: &[String], i: Option<usize>| {
             i.and_then(|i| r.get(i))
                 .map_or(String::new(), |v| v.trim().to_owned())
@@ -146,6 +159,12 @@ impl Taxonomy {
                 scientific: get(r, Some(sci)),
                 order: get(r, order),
                 family: get(r, family),
+                aliases: get(r, aliases)
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|a| !a.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
             })
             .collect();
         Self::new(species)

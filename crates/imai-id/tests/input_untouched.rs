@@ -39,6 +39,21 @@ fn snapshot(dir: &Path) -> Snapshot {
         .collect()
 }
 
+/// A second opinion that never answers.
+struct Nobody;
+
+impl imai_id::second::SecondOpinion for Nobody {
+    fn ask(
+        &self,
+        _: &imai_id::second::Question,
+    ) -> Result<imai_id::second::Answer, imai_id::second::NoAnswer> {
+        Err(imai_id::second::NoAnswer::QuotaUsedUp)
+    }
+    fn name(&self) -> &'static str {
+        "Nobody"
+    }
+}
+
 fn engine() -> Engine {
     let encoder = FnModel(|t: &Tensor| {
         let n = t.shape[0];
@@ -53,6 +68,7 @@ fn engine() -> Engine {
         scientific: "Genus x".into(),
         order: String::new(),
         family: String::new(),
+        aliases: Vec::new(),
     }])
     .unwrap();
     let mut groups = BTreeMap::new();
@@ -135,6 +151,23 @@ fn identification_leaves_the_input_byte_identical() {
         files.len() - 2,
         "every photo loads; text and broken files are refused"
     );
+    // The whole workflow over the same files, good and bad, second opinion included.
+    let moments: Vec<Vec<std::path::PathBuf>> = files
+        .chunks(2)
+        .map(|c| c.iter().map(|f| input.path().join(&f.0)).collect())
+        .collect();
+    let report = imai_id::workflow::run(
+        &mut eng,
+        &imai_id::locality::Locality::default(),
+        &moments,
+        &imai_id::workflow::Options {
+            second: Some((&Nobody, &|_, _| Some(vec![0]))),
+            ..imai_id::workflow::Options::default()
+        },
+        &mut |_| true,
+    )
+    .unwrap();
+    assert_eq!(report.moments.len(), moments.len());
     // An unsafe cache name pointed at the input is refused, so nothing appears there.
     assert!(imai_id::own_files::write_atomic(input.path(), "../escape.json", b"{}").is_err());
     assert_eq!(snapshot(input.path()), before);

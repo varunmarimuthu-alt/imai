@@ -33,10 +33,14 @@ inspect only reads files. --histogram uses the raw data in builds with --feature
 full-decode and the embedded JPEG otherwise (or when the raw data cannot be decoded).
 
 Identification options:
-  --models <folder>    the model pack (default: Imai's model folder)
+  --models <folder>    the model pack (default: Imai's model folder, else
+                       the pack that came with the program)
   --groups <a,b>       groups to use (birds, mammals, reptiles, butterflies, amphibians)
   --place[=<town>]     use the place list: each photo's GPS, else the town typed
   --online             with --place: GBIF records within 100 km (opt-in; cached)
+  --cloud              ask Google's Gemini about the photos Imai is unsure of (opt-in; your own
+                       key in GEMINI_API_KEY): sends a small crop, the region and the month
+  --cloud-model <m>    another Gemini model (default: gemini-flash-latest)
   --cpu                do not try the GPU
   --json               print JSON
 

@@ -42,7 +42,8 @@ impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             detector_threshold: 0.2,
-            crop_padding: 0.2,
+            // Tested on 73 photos at 0 to 0.8: 0.4 routes best and names birds as well as any.
+            crop_padding: 0.4,
             top_k: 3,
             sure_probability: 0.60,
             sure_margin: 0.20,
@@ -50,6 +51,9 @@ impl Default for EngineConfig {
         }
     }
 }
+
+/// Embeddings of one animal seconds apart are closer than this; of two animals, seldom.
+const SAME_SUBJECT: f32 = 0.70;
 
 /// The outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -143,7 +147,7 @@ pub struct Identification {
 }
 
 impl Identification {
-    fn nothing(note: &str) -> Self {
+    pub(crate) fn nothing(note: &str) -> Self {
         Self {
             status: Status::NoAnimal,
             subject: Subject::Nothing,
@@ -429,6 +433,69 @@ impl Engine {
     /// A ready group.
     pub fn group(&self, g: Group) -> Option<&GroupModel> {
         self.groups.get(&g)
+    }
+
+    /// An insect order the router knows, by its scientific name: (scientific, English).
+    pub fn insect_order_name(&self, order: &str) -> Option<(String, String)> {
+        let r = self.router.as_ref()?;
+        let i = r
+            .orders
+            .iter()
+            .position(|o| o.eq_ignore_ascii_case(order.trim()))?;
+        Some((r.orders[i].clone(), r.order_names.get(i)?.clone()))
+    }
+
+    /// Several looks at one animal (picks of one moment), decided together: the mean of their
+    /// embeddings evens out what one pose or one frame's light hides. Frames whose subject looks
+    /// unlike the best frame's are left out, and if two frames each surely name a different
+    /// species, the moment is left to check. The box is the best frame's.
+    pub fn together(
+        &self,
+        looks: &[Identification],
+        priors: &BTreeMap<Group, Vec<f32>>,
+    ) -> Option<Identification> {
+        let first = looks
+            .iter()
+            .find(|l| l.found_by == FoundBy::Detector && !l.embedding.is_empty())
+            .or_else(|| looks.iter().find(|l| !l.embedding.is_empty()))
+            .or_else(|| looks.first())?;
+        let same: Vec<&Identification> = looks
+            .iter()
+            .filter(|l| {
+                l.found_by == first.found_by
+                    && l.embedding.len() == first.embedding.len()
+                    && dot(&l.embedding, &first.embedding) >= SAME_SUBJECT
+            })
+            .collect();
+        if same.len() < 2 {
+            return Some(first.clone());
+        }
+        let mut mean = vec![0.0f32; first.embedding.len()];
+        for l in &same {
+            for (m, v) in mean.iter_mut().zip(&l.embedding) {
+                *m += v;
+            }
+        }
+        normalise(&mut mean);
+        let mut r = self.rescore(
+            &Identification {
+                embedding: mean,
+                ..first.clone()
+            },
+            priors,
+        );
+        r.bbox = first.bbox;
+        let sure = |l: &&&Identification| l.status == Status::Identified;
+        let names: std::collections::BTreeSet<Option<usize>> = same
+            .iter()
+            .filter(sure)
+            .map(|l| l.best().map(|g| g.index))
+            .collect();
+        if names.len() > 1 && r.status == Status::Identified {
+            r.status = Status::Check;
+            r.note = "frames of this moment disagree".into();
+        }
+        Some(r)
     }
 
     /// Where the encoder runs.

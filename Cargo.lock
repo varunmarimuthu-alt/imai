@@ -1893,6 +1893,8 @@ dependencies = [
 name = "imai-id"
 version = "2.0.0-alpha.0"
 dependencies = [
+ "base64",
+ "image",
  "imai-raw",
  "ort",
  "serde",

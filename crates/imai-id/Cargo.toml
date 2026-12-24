@@ -15,8 +15,9 @@ publish.workspace = true
 default = []
 # Runs the models with ONNX Runtime (loaded at run time). Without it, only fake models (tests).
 onnx = ["dep:ort"]
-# The opt-in network features: GBIF records near a place, and re-downloading model packs.
-online = ["dep:ureq"]
+# The opt-in network features: GBIF records near a place, re-downloading model packs, and the
+# second opinion (a small JPEG of the subject, sent to Gemini).
+online = ["dep:ureq", "dep:base64", "dep:image", "image/jpeg"]
 
 [dependencies]
 imai-raw.workspace = true
@@ -25,6 +26,8 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+base64 = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
 ort = { workspace = true, optional = true }
 ureq = { workspace = true, optional = true }
 

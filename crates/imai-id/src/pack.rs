@@ -28,7 +28,7 @@ pub const RELEASE_BASE: &str = "https://github.com/varunmarimuthu-alt/imai/relea
 /// The groups that name species.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Group {
-    /// Birds (eBird taxonomy).
+    /// Birds.
     Birds,
     /// Mammals.
     Mammals,
@@ -634,6 +634,23 @@ pub fn default_models_dir() -> Option<PathBuf> {
         env("XDG_CACHE_HOME")
             .or_else(|| env("HOME").map(|h| h.join(".cache")))
             .map(|d| d.join("imai").join("models"))
+    }
+}
+
+/// The pack that came with the program: a `models` folder beside it, as in the offline package.
+/// Only ever read.
+pub fn bundled_models_dir() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.join("models");
+    dir.join(MANIFEST).is_file().then_some(dir)
+}
+
+/// The pack to use when none is named: a downloaded one in Imai's model folder (the user asked
+/// for it, so it comes first), else the one that came with the program.
+pub fn installed_models_dir() -> Option<PathBuf> {
+    let own = default_models_dir();
+    match &own {
+        Some(d) if d.join(MANIFEST).is_file() => own,
+        _ => bundled_models_dir().or(own),
     }
 }
 

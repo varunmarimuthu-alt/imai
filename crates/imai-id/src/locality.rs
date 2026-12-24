@@ -23,7 +23,8 @@ struct GroupLists {
     species: usize,
 }
 
-/// The place data of an installed pack.
+/// The place data of an installed pack. The default knows no places.
+#[derive(Default)]
 pub struct Locality {
     gazetteer: Option<Gazetteer>,
     country_names: BTreeMap<String, String>,
@@ -91,6 +92,13 @@ impl Locality {
     /// Whether places can be used at all.
     pub fn has_gazetteer(&self) -> bool {
         self.gazetteer.is_some()
+    }
+
+    /// A country's English name.
+    pub fn country_name(&self, iso: &str) -> Option<&str> {
+        self.country_names
+            .get(&iso.to_uppercase())
+            .map(String::as_str)
     }
 
     /// The town for GPS, or for typed text (the best match).
