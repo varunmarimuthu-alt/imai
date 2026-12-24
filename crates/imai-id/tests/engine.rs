@@ -264,11 +264,22 @@ fn a_detected_animal_is_never_no_animal() {
 }
 
 #[test]
-fn nothing_found_and_no_focus_point_is_no_animal() {
+fn without_a_focus_point_the_whole_frame_is_looked_at() {
     let mut eng = engine([add(&e(0), &e(11), 1.0), e(0), e(0)], false, true);
     let r = eng.identify(&red(), None, &none()).unwrap();
+    assert_eq!(r.found_by, FoundBy::Frame);
+    assert_eq!(r.best().unwrap().species.common, "Pitta");
+    assert_eq!(r.status, Status::Check, "never sorted without asking");
+    assert_eq!(r.note, "found only by looking at the whole frame");
+    assert_eq!(eng.rescore(&r, &none()).status, Status::Check);
+    // An empty frame is still empty.
+    let mut eng = engine([e(8), e(0), e(0)], false, true);
+    let r = eng.identify(&red(), None, &none()).unwrap();
     assert_eq!(r.status, Status::NoAnimal);
-    assert_eq!(r.found_by, FoundBy::None);
+    // A birds-only pack cannot tell an empty frame, so it does not guess.
+    let mut eng = engine([add(&e(0), &e(11), 1.0), e(0), e(0)], false, false);
+    let r = eng.identify(&red(), None, &none()).unwrap();
+    assert_eq!((r.status, r.found_by), (Status::NoAnimal, FoundBy::None));
 }
 
 #[test]

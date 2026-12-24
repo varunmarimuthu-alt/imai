@@ -39,10 +39,15 @@ The identification engine and its test tool; the app shows its suggestions in Pa
   no longer called unusual where they are common.
 - **Picks of a moment decide together.** A very sure sharpest frame settles its moment; otherwise
   up to three frames are weighed as one, and frames that surely disagree are left to you.
-- **An optional second opinion.** With your own Gemini key and only if you ask, the photos Imai is
-  unsure of can be put to Google's Gemini: a small crop, the region and the month. An answer
-  counts when it agrees with one of Imai's guesses or is very sure, and is usual for the place. If
-  the cloud fails, the offline answers stand.
+- **An optional second opinion, from the AI you choose.** Gemini, Claude, ChatGPT's models, Mistral,
+  Grok, OpenRouter and others with your own key, or an open model on your own computer (Ollama, LM
+  Studio, llama.cpp), where nothing leaves it. Only photos Imai is unsure of are asked about, with a
+  small crop, the region and the month. An answer counts when it agrees with one of Imai's guesses
+  or is very sure, and is usual for the place. If the AI fails, the offline answers stand.
+- **Picks are never brushed off.** When the detector finds nothing and there is no focus point, the
+  whole frame is looked at, and the photo is left for you to check instead of called empty.
+- **Proper English names** for mammals, reptiles, butterflies and amphibians: the name most lists agree
+  on, not the first one found; the others are understood too.
 - **Fixes from a whole-code audit.** Cleaning up leftover temporary files no longer looks
   inside a folder mounted within the output folder (it could have removed a file from the
   card if the card was mounted there). When an import has to number a copy because the name

@@ -107,6 +107,8 @@ pub enum FoundBy {
     Detector,
     /// A crop around the camera's focus point.
     FocusPoint,
+    /// The middle or the whole of the frame: the detector and the focus point gave nothing.
+    Frame,
     /// Not found.
     None,
 }
@@ -182,6 +184,19 @@ impl Identification {
             (Subject::OtherAnimal, _) => "Other animal".into(),
             _ => "No animal".into(),
         }
+    }
+}
+
+/// What the detector did not find is never sorted without asking.
+fn not_without_asking(r: &mut Identification) {
+    let why = match r.found_by {
+        FoundBy::FocusPoint => "found only by the focus point",
+        FoundBy::Frame => "found only by looking at the whole frame",
+        FoundBy::Detector | FoundBy::None => return,
+    };
+    if r.status == Status::Identified {
+        r.status = Status::Check;
+        r.note = why.into();
     }
 }
 
@@ -572,35 +587,38 @@ impl Engine {
             r.animals_in_frame = dets.len();
             return Ok(r);
         }
-        let Some((fx, fy)) = fpx else {
-            return Ok(Identification::nothing(if self.detector.is_some() {
-                "no animal found"
-            } else {
-                "no detector and no focus point"
-            }));
+        // Nothing detected: two crops around the focus point, or without one the middle and the
+        // whole frame; the better is kept. Only the router can say "no animal" of a crop, so a
+        // birds-only pack does not try.
+        let around = |(x, y): (f64, f64), side: f64| {
+            let half = side / 2.0;
+            let b = (x - half, y - half, x + half, y + half);
+            square_around(b, img.width, img.height, 0.0, 64.0)
         };
-        // Nothing detected: two crops around the focus point, the better one kept.
-        let boxes: Vec<Box4> = cfg
-            .focus_crops
-            .iter()
-            .map(|f| {
-                let side = f * w.min(h);
-                let b = (
-                    fx - side / 2.0,
-                    fy - side / 2.0,
-                    fx + side / 2.0,
-                    fy + side / 2.0,
-                );
-                square_around(b, img.width, img.height, 0.0, 64.0)
-            })
-            .collect();
+        let (found_by, boxes): (FoundBy, Vec<Box4>) = match fpx {
+            Some(at) => (
+                FoundBy::FocusPoint,
+                cfg.focus_crops
+                    .iter()
+                    .map(|f| around(at, f * w.min(h)))
+                    .collect(),
+            ),
+            None if self.router.is_some() => (
+                FoundBy::Frame,
+                vec![
+                    around((w / 2.0, h / 2.0), 0.5 * w.min(h)),
+                    square_around((0.0, 0.0, w, h), img.width, img.height, 0.0, 64.0),
+                ],
+            ),
+            None => return Ok(Identification::nothing("no animal found")),
+        };
         let crops: Vec<Rgb> = boxes.iter().map(|b| crop(img, *b)).collect();
         let embs = self.embed(&crops)?;
         let mut best: Option<(f32, Identification)> = None;
         for (emb, b) in embs.iter().zip(&boxes) {
             let (mut r, score) = self.score_ranked(emb, priors, false);
             r.bbox = Some(*b);
-            r.found_by = FoundBy::FocusPoint;
+            r.found_by = found_by;
             let rank = if r.status == Status::NoAnimal {
                 -1.0
             } else {
@@ -611,10 +629,7 @@ impl Engine {
             }
         }
         let mut r = best.map_or_else(|| Identification::nothing("no animal found"), |b| b.1);
-        if r.status == Status::Identified {
-            r.status = Status::Check;
-            r.note = "found only by the focus point".into();
-        }
+        not_without_asking(&mut r);
         Ok(r)
     }
 
@@ -632,10 +647,7 @@ impl Engine {
         r.bbox = id.bbox;
         r.found_by = id.found_by;
         r.animals_in_frame = id.animals_in_frame;
-        if r.found_by == FoundBy::FocusPoint && r.status == Status::Identified {
-            r.status = Status::Check;
-            r.note = "found only by the focus point".into();
-        }
+        not_without_asking(&mut r);
         r
     }
 

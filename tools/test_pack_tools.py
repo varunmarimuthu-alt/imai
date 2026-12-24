@@ -235,6 +235,20 @@ class PackTools(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 snap.avilist_rows(bad)
 
+    def test_english_names_are_the_ones_lists_agree_on(self) -> None:
+        def names(sci: str, *found: str) -> list[str]:
+            return snap.english_names({"canonicalName": sci, "vernacularNames": [
+                {"language": "eng", "vernacularName": n} for n in found] + [{"language": "fra", "vernacularName": "Non"}]})
+        self.assertEqual(names("Macaca radiata", "diluta", "Bonnet Macaque", "bonnet macaque")[0], "Bonnet Macaque")
+        many = names("Calotes versicolor", "Eastern garden lizard, Changeable lizard, Oriental garden lizard",
+                     "Oriental Garden Lizard", "Bloodsucker")
+        self.assertEqual(many[0], "Oriental Garden Lizard")
+        self.assertIn("Bloodsucker", many)
+        self.assertEqual(names("Lutra lutra", "Otter", "river otter", "River Otter"), ["River Otter", "Otter"])
+        self.assertEqual(names("Vulpes vulpes", "red fox (Europe)", "Vulpes vulpes", "X1"), ["Red Fox"])
+        self.assertEqual(names("Macaca radiata", "diluta"), [], "a subspecies is no name")
+        self.assertEqual(names("Python molurus"), [])
+
     def test_birds_moved_to_another_genus_keep_their_countries(self) -> None:
         rows = [{"scientific": s, "family": f} for s, f in (
             ("Accipiter nisus", "Accipitridae"), ("Tachyspiza badia", "Accipitridae"), ("Halcyon badia", "Alcedinidae"),

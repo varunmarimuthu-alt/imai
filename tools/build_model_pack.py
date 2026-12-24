@@ -336,6 +336,11 @@ def prepare_group(group: str, src: str, out: str, index: dict) -> dict:
     """Everything of a group but its text embeddings: quick, and checked before anything slow starts."""
     with open(os.path.join(src, f"gbif-{group}-species.csv"), newline="", encoding="utf-8") as f:
         rows = [{**r, "code": r["key"]} for r in csv.DictReader(f)]
+    with open(os.path.join(src, f"gbif-{group}-english.csv"), newline="", encoding="utf-8") as f:
+        english = {r["key"]: r for r in csv.DictReader(f)}
+    for r in rows:
+        e = english.get(r["key"])
+        r["common"], r["aliases"] = (e["common"], e["aliases"]) if e else (r["scientific"], "")
     # The backbone has a few entries that name no species ("Hungarobatrachus spec").
     rows = [r for r in rows if r["scientific"].split()[-1] not in ("spec", "sp", "indet")]
     lo, hi = SOURCE_GROUPS[group]["species"]
@@ -360,7 +365,7 @@ def prepare_group(group: str, src: str, out: str, index: dict) -> dict:
         raise SystemExit(f"{group}: {iso} lists {n} species, outside the expected {lo}-{hi}")
     names = {k: f"{group}_{k}" for k in ("species.csv", "text.npy", "countries.json", "gbif_keys.csv")}
     with open(os.path.join(out, names["species.csv"]), "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=["code", "common", "scientific", "order", "family"], extrasaction="ignore")
+        w = csv.DictWriter(f, fieldnames=BIRD_FIELDS, extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)
     with open(os.path.join(out, names["countries.json"]), "w", encoding="utf-8") as f:
@@ -486,6 +491,18 @@ def extra_photos(src: str, work: str) -> list[dict]:
     for p in photos:
         p["path"] = os.path.join(dest, *p["path"].split("/"))
     return photos
+
+
+def label_photos(report: dict, extra: list[dict], out: str) -> None:
+    """Every test photo whose species is known, in <group>/<species>/ folders, as `imai-cli accuracy` reads them."""
+    group_of = {v: k for k, v in LABEL_OF.items() if k != "insects"}
+    known = [(p["path"], "birds", p["scientific"]) for p in report["parity"]]
+    known += [(p["path"], g, p["label"]) for g, p in report["groups"].items() if g != "insects"]
+    known += [(p["path"], group_of[p["label"]], p["name"]) for p in extra if p["label"] in group_of]
+    for path, group, species in known:
+        folder = os.path.join(out, group, species)
+        os.makedirs(folder, exist_ok=True)
+        shutil.copy(path, folder)
 
 
 def load_rgb(path: str, max_edge: int = 2000) -> np.ndarray:
@@ -652,6 +669,7 @@ def main() -> None:
     if len(wrong) > 1:
         raise SystemExit(f"the router sent these test photos to the wrong group: {wrong}")
     extra = extra_photos(src, args.work)
+    label_photos(report, extra, os.path.join(args.work, "testphotos", "labelled"))
     if extra:
         right = bad = 0
         for photo in extra:

@@ -39,8 +39,10 @@ pub(crate) struct Opts {
     download: Vec<Group>,
     version: Option<String>,
     verify: bool,
-    cloud: bool,
-    cloud_model: Option<String>,
+    ai: bool,
+    ai_service: Option<String>,
+    ai_model: Option<String>,
+    ai_url: Option<String>,
     rest: Vec<String>,
 }
 
@@ -71,9 +73,18 @@ pub(crate) fn parse(args: &[String]) -> anyhow::Result<Opts> {
             "--json" => o.json = true,
             "--online" => o.online = true,
             "--verify" => o.verify = true,
-            "--cloud" => o.cloud = true,
-            "--cloud-model" => {
-                o.cloud_model = Some(it.next().context("--cloud-model needs a name")?.clone());
+            "--ai" => o.ai = true,
+            "--ai-model" => {
+                o.ai = true;
+                o.ai_model = Some(it.next().context("--ai-model needs a name")?.clone());
+            }
+            "--ai-url" => {
+                o.ai = true;
+                o.ai_url = Some(it.next().context("--ai-url needs an address")?.clone());
+            }
+            p if p.starts_with("--ai=") => {
+                o.ai = true;
+                o.ai_service = Some(p["--ai=".len()..].to_owned());
             }
             "--place" => o.place = Some(PlaceArg::Gps),
             "--groups" => o.groups = Some(groups(it.next().context("--groups needs a list")?)?),
@@ -86,7 +97,7 @@ pub(crate) fn parse(args: &[String]) -> anyhow::Result<Opts> {
             _ => o.rest.push(a.clone()),
         }
     }
-    if (o.online || o.cloud) && !cfg!(feature = "online") {
+    if (o.online || o.ai) && !cfg!(feature = "online") {
         bail!("this build has no network features (build with --features online)");
     }
     Ok(o)
@@ -284,7 +295,7 @@ fn describe(id: &Identification) -> serde_json::Value {
             "common": g.species.common, "scientific": g.species.scientific, "code": g.species.code,
             "probability": g.probability})).collect::<Vec<_>>(),
         "route": id.route.iter().map(|(l, p)| json!({"label": l, "probability": p})).collect::<Vec<_>>(),
-        "found_by": match id.found_by { FoundBy::Detector => "detector", FoundBy::FocusPoint => "focus point", FoundBy::None => "" },
+        "found_by": match id.found_by { FoundBy::Detector => "detector", FoundBy::FocusPoint => "focus point", FoundBy::Frame => "whole frame", FoundBy::None => "" },
         "box": id.bbox.map(|b| [b.0, b.1, b.2, b.3]),
         "animals_in_frame": id.animals_in_frame,
         "note": id.note,
@@ -334,7 +345,7 @@ pub(crate) fn identify(args: &[String], out: &mut impl Write) -> anyhow::Result<
     };
     let net = https(&o);
     let cache = gbif_cache(&o)?;
-    let cloud = cloud(&o)?;
+    let ai = second_opinion(&o)?;
     let moments: Vec<Vec<PathBuf>> = o.rest.iter().map(|f| vec![PathBuf::from(f)]).collect();
     let options = Options {
         typed_place: match &o.place {
@@ -342,14 +353,14 @@ pub(crate) fn identify(args: &[String], out: &mut impl Write) -> anyhow::Result<
             _ => None,
         },
         nearby: net.as_ref().map(|n| (n as &dyn Fetch, cache.as_path())),
-        second: cloud
+        second: ai
             .as_ref()
             .map(|c| (c as &dyn SecondOpinion, &picture as MakeJpeg<'_>)),
         ..Options::default()
     };
     let mut shown = Ok(());
     let report = workflow::run(&mut eng, &loc, &moments, &options, &mut |step| {
-        // Without the cloud every answer is final, so it is printed at once.
+        // Without a second opinion every answer is final, so it is printed at once.
         if let (false, None, Step::Offline { moment, .. }) = (o.json, &options.second, step) {
             shown = print_moment(out, moment);
         }
@@ -366,7 +377,7 @@ pub(crate) fn identify(args: &[String], out: &mut impl Write) -> anyhow::Result<
         }
         writeln!(
             out,
-            "asked the cloud about {} of {}, settled {}",
+            "asked the AI about {} of {}, settled {}",
             report.asked,
             report.moments.len(),
             report.settled
@@ -388,7 +399,7 @@ fn moment_json(m: &Moment) -> serde_json::Value {
     v["place"] = json!(m.place.as_ref().map(imai_id::places::Place::label));
     v["by"] = json!(match m.by {
         By::Offline => "offline",
-        By::Second => "cloud",
+        By::Second => "ai",
     });
     v["folder"] = json!(workflow::folder(&m.id));
     v
@@ -405,7 +416,7 @@ fn print_moment(out: &mut impl Write, m: &Moment) -> std::io::Result<()> {
         } else {
             format!(" ({})", m.id.note)
         };
-        let by = if m.by == By::Second { ", cloud" } else { "" };
+        let by = if m.by == By::Second { ", AI" } else { "" };
         writeln!(
             out,
             "{}: {} [{}{by}]{note}",
@@ -417,33 +428,131 @@ fn print_moment(out: &mut impl Write, m: &Moment) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The second opinion, when asked for. The key comes from the environment, never the command
-/// line, where other programs could read it.
+/// The AI asked for, if any. Keys come from the environment, never the command line, where other
+/// programs could read them.
 #[cfg(feature = "online")]
-fn cloud(o: &Opts) -> anyhow::Result<Option<imai_id::gemini::Gemini>> {
-    if !o.cloud {
+fn choose_ai(o: &Opts) -> anyhow::Result<imai_id::ai::Ai> {
+    use imai_id::ai::{ANY_KEY_VARIABLE, Ai, SERVICES, service};
+    let var = |name: &str| {
+        (!name.is_empty())
+            .then(|| std::env::var(name).ok())
+            .flatten()
+            .filter(|v| !v.trim().is_empty())
+    };
+    let any = var(ANY_KEY_VARIABLE);
+    let (url, model) = (o.ai_url.as_deref(), o.ai_model.as_deref());
+    let known = || {
+        let names: Vec<_> = SERVICES.iter().map(|s| s.key).collect();
+        names.join(", ")
+    };
+    let s = match (&o.ai_service, url) {
+        (Some(name), _) => {
+            service(name).with_context(|| format!("unknown AI {name:?} (known: {})", known()))?
+        }
+        (None, Some(url)) => return Ok(Ai::at(url, any.as_deref(), model)?),
+        // None named: the one whose key is there, if there is just one.
+        (None, None) => {
+            let with_key: Vec<_> = SERVICES
+                .iter()
+                .filter(|s| var(s.key_variable).is_some())
+                .collect();
+            match with_key[..] {
+                [one] => one,
+                [] => bail!("which AI? --ai=<name>, one of: {}", known()),
+                ref many => bail!(
+                    "keys for several AIs are set; choose one with --ai=<name>: {}",
+                    many.iter().map(|s| s.key).collect::<Vec<_>>().join(", ")
+                ),
+            }
+        }
+    };
+    let key = var(s.key_variable).or(any);
+    Ok(Ai::new(s, url, key.as_deref(), model)?)
+}
+
+#[cfg(feature = "online")]
+fn second_opinion(o: &Opts) -> anyhow::Result<Option<imai_id::ai::Ai>> {
+    if !o.ai {
         return Ok(None);
     }
-    let key = std::env::var("GEMINI_API_KEY")
-        .context("--cloud needs your own Gemini key in the GEMINI_API_KEY environment variable")?;
-    let model = o
-        .cloud_model
-        .as_deref()
-        .unwrap_or(imai_id::gemini::DEFAULT_MODEL);
-    eprintln!(
-        "Photos Imai is unsure of: a small crop, the region and the month go to Google's Gemini ({model})."
-    );
-    Ok(Some(imai_id::gemini::Gemini::new(&key, model)?))
+    let ai = choose_ai(o)?;
+    if ai.model().is_empty() {
+        bail!(
+            "{} has no usual model: choose one that sees pictures with --ai-model <name>; \
+             imai-cli ai {} lists them",
+            ai.name(),
+            o.ai_service.as_deref().unwrap_or("--ai-url <address>")
+        );
+    }
+    if ai.stays_here() {
+        eprintln!(
+            "Photos Imai is unsure of are put to {} on this computer ({}). Nothing leaves it.",
+            ai.name(),
+            ai.model()
+        );
+    } else {
+        eprintln!(
+            "Photos Imai is unsure of: a small crop, the region and the month go to {} ({}, {}).",
+            ai.name(),
+            ai.address(),
+            ai.model()
+        );
+    }
+    Ok(Some(ai))
+}
+
+/// `imai-cli ai`: the AIs to choose from; `imai-cli ai <name>`: the models one offers.
+///
+/// # Errors
+/// If the AI is unknown, needs a key, or does not answer.
+#[cfg(feature = "online")]
+pub(crate) fn ai(args: &[String], out: &mut impl Write) -> anyhow::Result<()> {
+    use imai_id::ai::{ANY_KEY_VARIABLE, SERVICES};
+    let mut o = parse(args)?;
+    if let [name] = o.rest.as_slice() {
+        o.ai_service = Some(name.clone());
+        o.ai = true;
+    }
+    if o.ai {
+        let ai = choose_ai(&o)?;
+        for m in ai.models()? {
+            writeln!(out, "{m}")?;
+        }
+        return Ok(());
+    }
+    for s in SERVICES {
+        let key = if s.key_variable.is_empty() {
+            "no key needed".to_owned()
+        } else if std::env::var_os(s.key_variable).is_some_and(|v| !v.is_empty()) {
+            format!("key found in {}", s.key_variable)
+        } else {
+            format!("key in {}", s.key_variable)
+        };
+        writeln!(out, "  {:<11} {:<50} {key}", s.key, s.about)?;
+    }
+    writeln!(
+        out,
+        "\nUse one with --ai=<name> (identify, accuracy); --ai-model <model> picks another model and\n\
+         imai-cli ai <name> lists them. Any other service that speaks OpenAI's chat/completions form\n\
+         works with --ai-url <address> --ai-model <model>. {ANY_KEY_VARIABLE} is used for whichever AI is\n\
+         chosen when its own variable is not set."
+    )?;
+    Ok(())
+}
+
+#[cfg(not(feature = "online"))]
+pub(crate) fn ai(_args: &[String], _out: &mut impl Write) -> anyhow::Result<()> {
+    bail!("this build has no network features (build with --features online)")
 }
 
 #[cfg(feature = "online")]
 fn picture(p: &imai_id::photo::Photo, id: &Identification) -> Option<Vec<u8>> {
-    imai_id::gemini::subject_jpeg(&p.pixels, id.bbox)
+    imai_id::ai::subject_jpeg(&p.pixels, id.bbox)
 }
 
 #[cfg(not(feature = "online"))]
 #[allow(clippy::unnecessary_wraps)] // the same type as with the network
-fn cloud(_o: &Opts) -> anyhow::Result<Option<NoNet>> {
+fn second_opinion(_o: &Opts) -> anyhow::Result<Option<NoNet>> {
     Ok(None)
 }
 
@@ -713,9 +822,9 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
     let with_place = o.place.is_some();
     let mut without: BTreeMap<&str, Tally> = BTreeMap::new();
     let mut with: BTreeMap<&str, Tally> = BTreeMap::new();
-    let cloud = cloud(&o)?;
-    let mut clouded: BTreeMap<&str, Tally> = BTreeMap::new();
-    let (mut asked, mut cloud_problem) = (0usize, None);
+    let ai = second_opinion(&o)?;
+    let mut helped: BTreeMap<&str, Tally> = BTreeMap::new();
+    let (mut asked, mut ai_problem) = (0usize, None);
     let (mut t_load, mut t_id) = (Vec::new(), Vec::new());
     let mut failed = Vec::new();
     let mut no_place = 0usize;
@@ -761,15 +870,15 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
         } else {
             None
         };
-        let second = cloud.as_ref().map(|c| {
+        let second = ai.as_ref().map(|c| {
             let (r, pp) = &last;
             // As the workflow does, only photos left to check are asked about.
-            let r = if r.status == Status::Check && cloud_problem.is_none() {
+            let r = if r.status == Status::Check && ai_problem.is_none() {
                 asked += 1;
                 match picture(&photo, r).map(|j| c.ask(&question(j, r, pp, &photo, &loc))) {
                     Some(Ok(a)) => imai_id::second::weigh(&eng, r, &a, &pp.priors, c.name()),
                     Some(Err(e)) if e.is_final() => {
-                        cloud_problem = Some(e.to_string());
+                        ai_problem = Some(e.to_string());
                         r.clone()
                     }
                     _ => r.clone(),
@@ -777,11 +886,8 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
             } else {
                 r.clone()
             };
-            clouded
-                .entry(truth.group_name())
-                .or_default()
-                .add(truth, &r);
-            clouded.entry("Overall").or_default().add(truth, &r);
+            helped.entry(truth.group_name()).or_default().add(truth, &r);
+            helped.entry("Overall").or_default().add(truth, &r);
             r
         });
         if o.json {
@@ -796,7 +902,7 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
                 v["place"] = json!(place);
             }
             if let Some(r) = second {
-                v["with_cloud"] = describe(&r);
+                v["with_ai"] = describe(&r);
             }
             rows.push(v);
         }
@@ -819,9 +925,9 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
             "device": eng.device(),
             "without_place": without,
             "with_place": if with_place { json!(with) } else { json!(null) },
-            "with_cloud": if cloud.is_some() { json!(clouded) } else { json!(null) },
-            "asked_cloud": asked,
-            "cloud_problem": cloud_problem,
+            "with_ai": if ai.is_some() { json!(helped) } else { json!(null) },
+            "asked_ai": asked,
+            "ai_problem": ai_problem,
             "speed_ms": {"read_mean": load_mean, "read_median": load_med, "identify_mean": id_mean, "identify_median": id_med},
             "unknown_folders": unknown,
             "unreadable": failed,
@@ -861,13 +967,13 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
             )?;
         }
     }
-    if cloud.is_some() {
-        table(out, "With the cloud's second opinion as well", &clouded)?;
+    if ai.is_some() {
+        table(out, "With the AI's second opinion as well", &helped)?;
         writeln!(
             out,
-            "The cloud was asked about {asked} of {} photos.{}\n",
+            "The AI was asked about {asked} of {} photos.{}\n",
             photos.len(),
-            cloud_problem
+            ai_problem
                 .as_ref()
                 .map(|p| format!(" It stopped answering: {p}."))
                 .unwrap_or_default()

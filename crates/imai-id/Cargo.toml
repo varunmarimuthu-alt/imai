@@ -16,7 +16,7 @@ default = []
 # Runs the models with ONNX Runtime (loaded at run time). Without it, only fake models (tests).
 onnx = ["dep:ort"]
 # The opt-in network features: GBIF records near a place, re-downloading model packs, and the
-# second opinion (a small JPEG of the subject, sent to Gemini).
+# second opinion (a small JPEG of the subject, sent to the AI the user chose).
 online = ["dep:ureq", "dep:base64", "dep:image", "image/jpeg"]
 
 [dependencies]

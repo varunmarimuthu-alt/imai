@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: Build wildlife-ID model pack
 
-# Two tasks, run by hand:
+# Three tasks, run by hand:
 #
 #   snapshot  Fetch every outside source once (Zenodo, Hugging Face, GBIF, GeoNames, Wikimedia), check it, and
 #             publish it as a release of Imai's own (models-sources-N). Needed only to refresh the sources.
@@ -15,6 +15,9 @@ name: Build wildlife-ID model pack
 #             choice: the pack goes out as a pre-release (never "latest") only when asked. Last, the offline
 #             packages are put together (program, ONNX Runtime and every model in one folder) and tried on each
 #             system with nothing else to lean on.
+#   ai        Ask a real AI about the test photos Imai is unsure of (Wikimedia photos only), with a key kept in the
+#             repository's secrets under its usual name (ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY,
+#             MISTRAL_API_KEY, OPENROUTER_API_KEY). Needs "ai" and "pack_run" (a build run's number, for its pack).
 on:
   pull_request:
     paths: ["tools/**", ".github/workflows/models.yml"]
@@ -23,7 +26,7 @@ on:
       task:
         description: "What to run"
         type: choice
-        options: [build, snapshot]
+        options: [build, snapshot, ai]
         default: build
       tag:
         description: "Release tag: the pack's (build) or the snapshot's, e.g. models-sources-1 (snapshot)"
@@ -34,7 +37,13 @@ on:
         default: "mammals,reptiles,butterflies,amphibians"
         required: true
       only:
-        description: "Only these sources, comma-separated: detector, birdlist (snapshot; empty: all)"
+        description: "Only these sources, comma-separated: detector, birdlist, names (snapshot; empty: all)"
+        default: ""
+      ai:
+        description: "Which AI, e.g. claude (ai)"
+        default: "claude"
+      pack_run:
+        description: "The build run whose pack to use, by its number (ai)"
         default: ""
       publish:
         description: "Publish the pack as a pre-release (build)"
@@ -305,3 +314,41 @@ jobs:
           path: Imai/
           retention-days: 30
           compression-level: 1
+
+  ai:
+    name: A real AI's second opinion
+    if: github.event_name == 'workflow_dispatch' && inputs.task == 'ai'
+    needs: tools
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: modelpack, path: modelpack, run-id: "${{ inputs.pack_run }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: testphotos, path: testphotos, run-id: "${{ inputs.pack_run }}", github-token: "${{ github.token }}" }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python -m pip install onnxruntime==1.24.4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with: { key: models-check }
+      - run: cargo build --release --locked -p imai-cli
+      - name: Every labelled test photo, with and without the AI
+        env:
+          AI: ${{ inputs.ai }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          export ORT_DYLIB_PATH=$(ls "$(python -c "import onnxruntime, os; print(os.path.dirname(onnxruntime.__file__))")"/capi/libonnxruntime.so*)
+          target/release/imai-cli accuracy --models modelpack --groups birds,mammals,reptiles,butterflies,amphibians \
+            "--ai=$AI" testphotos/labelled | tee ai.txt
+          { echo '```'; cat ai.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          grep -q "The AI was asked" ai.txt
+          ! grep -q "It stopped answering" ai.txt

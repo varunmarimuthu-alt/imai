@@ -26,6 +26,7 @@ Usage:
   imai-cli models [--download <groups>]       show the installed model packs; fetch groups
   imai-cli identify [options] <photo>...      suggest the species in each photo
   imai-cli accuracy [options] <folder>        score the packs on folders named by species
+  imai-cli ai [<name>]                       the AIs to choose from; the models one offers
   imai-cli --version                         print the version
   imai-cli --help                            print this help
 
@@ -38,9 +39,10 @@ Identification options:
   --groups <a,b>       groups to use (birds, mammals, reptiles, butterflies, amphibians)
   --place[=<town>]     use the place list: each photo's GPS, else the town typed
   --online             with --place: GBIF records within 100 km (opt-in; cached)
-  --cloud              ask Google's Gemini about the photos Imai is unsure of (opt-in; your own
-                       key in GEMINI_API_KEY): sends a small crop, the region and the month
-  --cloud-model <m>    another Gemini model (default: gemini-flash-latest)
+  --ai[=<name>]        ask an AI about the photos Imai is unsure of (opt-in): sends a small
+                       crop, the region and the month, unless the AI is on this computer
+  --ai-model <model>   another model than the AI's usual one
+  --ai-url <address>   any other AI that speaks OpenAI's chat/completions form
   --cpu                do not try the GPU
   --json               print JSON
 
@@ -143,6 +145,7 @@ fn main() -> anyhow::Result<()> {
                 std::process::exit(2);
             }
         }
+        Some("ai") => id::ai(&args[1..], &mut out)?,
         Some("accuracy") => id::accuracy(&args[1..], &mut out)?,
         Some(other) => bail!("unknown command {other:?}\n\n{USAGE}"),
     }

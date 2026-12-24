@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A second opinion for photos the offline engine is unsure of. Whoever gives it (Google's
-//! Gemini, behind the `online` feature, or a test) only answers; this module decides what the
+//! A second opinion for photos the offline engine is unsure of. Whoever gives it (an AI the
+//! user chose, behind the `online` feature, or a test) only answers; this module decides what the
 //! answer is worth. The name must be a species of an installed list, and it counts as
 //! *identified* only when it agrees with one of the offline guesses, or is given with great
 //! confidence, and is not unusual for the place. Everything else stays *check*, with the
@@ -85,7 +85,7 @@ pub trait SecondOpinion: Sync {
     /// [`NoAnswer`] when there is none.
     fn ask(&self, question: &Question) -> Result<Answer, NoAnswer>;
 
-    /// Who it is, for the user: "Gemini".
+    /// Who it is, for the user: "Google Gemini".
     fn name(&self) -> &str;
 }
 

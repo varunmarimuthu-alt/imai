@@ -30,9 +30,10 @@ To test identification on photos you have already sorted into folders by species
 The report appears in the window and is saved in this folder as "report.txt". For photos without GPS, the
 script asks where they were taken.
 
-Optional: Google's Gemini can be asked about the photos Imai is unsure of. It needs the internet and your
-own key, and it sends a small crop of the animal, the region and the month. Set GEMINI_API_KEY first and the
-script offers it.
+Optional: an AI of your choice can be asked about the photos Imai is unsure of. The script offers the list:
+Gemini, Claude, ChatGPT's models, Mistral, Grok, OpenRouter and others, with your own key, which is used for
+that run and not kept; or an open model on this computer (Ollama, LM Studio, llama.cpp), with no key and
+nothing leaving it. An AI elsewhere is sent a small crop of the animal, the region and the month.
 
 Free software under the GNU GPL v3 or later, without warranty (LICENSE.txt). Licences of the runtime, the
 models and the lists: the "licences" folder and models/manifest.json.
@@ -50,10 +51,19 @@ set "PLACE="
 set /p PLACE=Where were they taken, for photos without GPS (a town, or press Enter to skip): 
 set "ARGS=--place"
 if defined PLACE set "ARGS="--place=%PLACE%""
-if defined GEMINI_API_KEY (
-  choice /m "Also ask Gemini about unsure photos (sends small crops to Google)"
-  if not errorlevel 2 set "ARGS=%ARGS% --cloud"
-)
+echo.
+echo An AI can be asked about the photos Imai is unsure of:
+imai-cli.exe ai
+echo.
+set "AI="
+set /p AI=Its name from the list, or press Enter to stay offline: 
+if not defined AI goto run
+set "ARGS=%ARGS% "--ai=%AI%""
+set /p IMAI_AI_KEY=Your key for it (Enter if none is needed or it is already set): 
+set "MODEL="
+set /p MODEL=Another model than its usual one (Enter for the usual): 
+if defined MODEL set "ARGS=%ARGS% --ai-model "%MODEL%""
+:run
 echo Looking at the photos. This can take a few seconds for each one without a graphics card.
 imai-cli.exe accuracy %ARGS% "%~1" > report.txt
 type report.txt
@@ -68,10 +78,22 @@ case "$1" in /*) photos=$1 ;; *) photos=$OLDPWD/$1 ;; esac
 printf 'Where were they taken, for photos without GPS (a town, or press Enter to skip): '
 read -r place
 if [ -n "$place" ]; then set -- "--place=$place"; else set -- --place; fi
-if [ -n "$GEMINI_API_KEY" ]; then
-  printf 'Also ask Gemini about unsure photos (sends small crops to Google)? [y/N] '
-  read -r yes
-  case "$yes" in y* | Y*) set -- "$@" --cloud ;; esac
+echo
+echo "An AI can be asked about the photos Imai is unsure of:"
+"$here/imai-cli" ai
+printf '\\nIts name from the list, or press Enter to stay offline: '
+read -r ai
+if [ -n "$ai" ]; then
+  set -- "$@" "--ai=$ai"
+  printf 'Your key for it (Enter if none is needed or it is already set): '
+  stty -echo 2>/dev/null
+  read -r key
+  stty echo 2>/dev/null
+  echo
+  [ -z "$key" ] || export IMAI_AI_KEY="$key"
+  printf 'Another model than its usual one (Enter for the usual): '
+  read -r model
+  [ -z "$model" ] || set -- "$@" --ai-model "$model"
 fi
 "$here/imai-cli" accuracy "$@" "$photos" | tee "$here/report.txt"
 """

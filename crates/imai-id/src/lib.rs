@@ -19,14 +19,14 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "online")]
+pub mod ai;
 pub mod csv;
 pub mod detector;
 #[cfg(feature = "online")]
 pub mod download;
 pub mod embeddings;
 pub mod engine;
-#[cfg(feature = "online")]
-pub mod gemini;
 pub mod image;
 pub mod lists;
 pub mod locality;

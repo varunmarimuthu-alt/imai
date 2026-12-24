@@ -40,17 +40,30 @@ imai-cli identify --json --groups birds,amphibians DSC_1234.NEF
 
 `--cpu` keeps the models off the GPU (slower, but the same answers).
 
-## The cloud's second opinion
+## A second opinion from an AI you choose
 
-Off unless you ask for it. With your own Gemini key in the `GEMINI_API_KEY` environment variable, `--cloud` (for
-`identify` and `accuracy`) asks Google's Gemini about the photos Imai is unsure of, and only those. It is sent a
-crop of the animal at most 1,024 pixels long without any metadata, the region and country, the month and Imai's
-guesses; never the photo, its name, its coordinates or the town.
+Off unless you ask for it. `--ai=<name>` (for `identify` and `accuracy`) puts the photos Imai is unsure of, and only
+those, to an AI. `imai-cli ai` lists them and `imai-cli ai <name>` lists the models one offers.
+
+| Name | What | Key | Usual model |
+| --- | --- | --- | --- |
+| `gemini`, `claude`, `openai`, `mistral`, `grok` | the companies' own services | `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY` | set for all but `grok` |
+| `openrouter` | one key for hundreds of models, open ones included | `OPENROUTER_API_KEY` | an open model, Qwen3-VL |
+| `deepinfra`, `together`, `groq` | open models, hosted | `DEEPINFRA_API_KEY`, `TOGETHER_API_KEY`, `GROQ_API_KEY` | `deepinfra`: Qwen3-VL |
+| `ollama`, `lmstudio`, `llamacpp` | open models on this computer; nothing leaves it | none | `ollama`: `qwen3-vl:8b` (first `ollama pull qwen3-vl:8b`) |
+
+`--ai-model <model>` picks another model; it must be one that sees pictures. Any other service that speaks OpenAI's
+`chat/completions` form works with `--ai-url <address> --ai-model <model>`. Keys are read from the environment
+(`IMAI_AI_KEY` serves whichever AI is chosen) and never stored. With one key set, plain `--ai` uses its owner.
+
+An AI elsewhere is sent a crop of the animal at most 1,024 pixels long without any metadata, the region and country,
+the month and Imai's guesses; never the photo, its name, its coordinates or the town. What it may do with them is
+up to its own terms. Ollama passes models whose name ends in `cloud` on to its own servers; Imai says so before asking.
 
 An answer settles a photo only if the species is in the installed lists, is not unusual for the place, and either is
 one of Imai's own guesses (with at least 60% confidence) or is given with at least 90%. Otherwise the photo stays
-*check*, with the suggestion shown first. If the key is refused, the quota runs out or the network is down, Imai
-says so and the offline answers stand. `--cloud-model` picks another model (default `gemini-flash-latest`).
+*check*, with the suggestion shown first. If the key is refused, the quota runs out or the AI cannot be reached, Imai
+says so and the offline answers stand.
 
 ## The Part 6 gate: 100 sorted NEFs
 
@@ -99,7 +112,7 @@ hand with the models workflow (`.github/workflows/models.yml`), in two tasks.
 **1. Snapshot (rare).** `task: snapshot`, `tag: models-sources-N` (a new number). Fetches every outside source once
 (the models, AviList, GBIF's species and species per country, GeoNames' towns, the test photos), checks counts and
 checksums, and publishes them as a release of Imai's own. If a service is down, run it again: it carries on from what
-it has. `only: birdlist` or `only: detector` fetches just that part, to go with the earlier snapshot. Then add the line
+it has. `only: birdlist`, `detector` or `names` fetches just that part, to go with the earlier snapshot. Then add the line
 the run prints to `tools/sources.lock.json`.
 
 **2. Build.** `task: build`. Downloads the pinned snapshot, closes the network, and builds. The lists, the

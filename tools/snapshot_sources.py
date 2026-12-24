@@ -24,6 +24,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -51,7 +52,7 @@ AVILIST = {"url": "https://raw.githubusercontent.com/cran/avilistr/32871967572ce
 BIRDS = "avilist-birds.csv"
 BIRD_FIELDS = ["code", "common", "scientific", "order", "family", "aliases"]
 # Files of earlier snapshots that a newer one replaces.
-REPLACED = {"detector": ["detector.zip"], "birdlist": ["birds-species.csv"]}
+REPLACED: dict[str, list[str]] = {"detector": ["detector.zip"], "birdlist": ["birds-species.csv"], "names": []}
 
 # Groups other than birds. "taxa": resolved to GBIF keys here (the backbone has no class Reptilia, so reptiles
 # are its turtles, crocodiles, lizards and snakes). "species" and "country" are the ranges that must hold.
@@ -204,11 +205,64 @@ class Gbif:
         return out
 
 
-def english_name(r: dict) -> str:
+SMALL_WORDS = {"of", "the", "and", "de", "la", "del", "du", "von", "van", "in", "on"}
+
+
+def english_names(r: dict) -> list[str]:
+    """A species' English names in GBIF, best first. GBIF gathers them from many lists, so one entry may hold several
+    names, or a scientific word ("diluta" for the Bonnet Macaque). The name most lists agree on comes first; of
+    equals, one of several words, then the one GBIF lists first."""
+    latin = {w.lower() for w in (r.get("canonicalName") or "").split()}
+    votes: dict[str, int] = {}
+    spelt: dict[str, list[str]] = {}
     for v in r.get("vernacularNames") or []:
-        if (v.get("language") or "").lower() in ("eng", "en") and (v.get("vernacularName") or "").strip():
-            return " ".join(v["vernacularName"].split())
-    return ""
+        if (v.get("language") or "").lower() not in ("eng", "en"):
+            continue
+        for part in re.split(r"[,;/|]| or ", re.sub(r"\([^)]*\)|\[[^]]*\]", " ", v.get("vernacularName") or "")):
+            name = " ".join(part.strip(" .'\"").split())
+            words = name.lower().split()
+            if not 3 <= len(name) <= 60 or any(c.isdigit() for c in name) or set(words) <= latin:
+                continue
+            k = plain(name)
+            votes[k] = votes.get(k, 0) + 1
+            spelt.setdefault(k, []).append(name)
+
+    def tidy(names: list[str]) -> str:
+        """The commonest spelling, preferably one with capitals, as a title."""
+        good = [n for n in names if n[0].isupper() and not n.isupper()] or [n.lower() for n in names]
+        return " ".join(w if i and w in SMALL_WORDS else w[:1].upper() + w[1:]
+                        for i, w in enumerate(max(good, key=good.count).split()))
+    order = list(votes)
+    # A lone word in small letters that only one list has is more often a subspecies than a name.
+    order = [k for k in order if votes[k] > 1 or any(not n.islower() or " " in n for n in spelt[k])]
+    order.sort(key=lambda k: (-votes[k], " " not in spelt[k][0]))
+    return [tidy(spelt[k]) for k in order]
+
+
+def english_name(r: dict) -> str:
+    return next(iter(english_names(r)), "")
+
+
+def snapshot_names(out: str, gbif: Gbif) -> None:
+    """Every English name of the groups' species, apart from the species lists so they can be improved alone."""
+    for group, g in GROUPS.items():
+        dest = os.path.join(out, f"gbif-{group}-english.csv")
+        if os.path.exists(dest):
+            continue
+        rows: dict[int, list[str]] = {}
+        for k in sorted({k for n, rank in g["taxa"] if (k := gbif.key(n, rank)) is not None}):
+            for r in gbif.species_pages(k, accepted_only=True):
+                names = english_names(r)
+                if names:
+                    rows.setdefault(int(r.get("nubKey") or r["key"]), names)
+        log(f"{group}: {len(rows)} species with English names")
+        if len(rows) < 1000:
+            raise SystemExit(f"{group}: too few English names")
+        with open(dest + ".part", "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f, lineterminator="\n")
+            w.writerow(["key", "common", "aliases"])
+            w.writerows([k, n[0], ";".join(n[1:9])] for k, n in sorted(rows.items()))
+        os.replace(dest + ".part", dest)
 
 
 def snapshot_zoo(out: str) -> None:
@@ -469,7 +523,7 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--cache", required=True, help="GBIF answers and scratch files, kept between runs")
     ap.add_argument("--tag", required=True, help="the release this snapshot is published as")
-    ap.add_argument("--only", default="", help="only these (detector, birdlist), to go with an earlier snapshot")
+    ap.add_argument("--only", default="", help="only these (detector, birdlist, names), to go with an earlier snapshot")
     args = ap.parse_args()
     only = [x for x in args.only.split(",") if x]
     if any(x not in REPLACED for x in only):
@@ -494,6 +548,8 @@ def main() -> None:
         step("detector", lambda: snapshot_detector(args.out, args.cache))
     if "birdlist" in only or not only:
         step("birdlist", lambda: snapshot_birdlist(args.out, args.cache))
+    if "names" in only or not only:
+        step("names", lambda: snapshot_names(args.out, gbif))
     if not only:
         step("geonames", lambda: snapshot_geonames(args.out))
         step("models", lambda: snapshot_zoo(args.out))

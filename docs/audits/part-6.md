@@ -181,7 +181,7 @@ does the same; nothing was copied from it.
 | Names nobody has recorded are left out | GBIF's backbone accepts thousands of misspelt, doubtful and extinct names ("Alligator missisipensis" took 7% from the American Alligator). Those with no English name and no record in any country go: about 1,200 mammals, 900 reptiles, 7,400 butterflies, 400 amphibians. A few real but very rare species go with them. | `test_the_builder_reads_the_snapshot_and_notices_a_changed_file` |
 | Two groups in doubt compete species by species (`Engine::settle`) | Good photos ended as "check" although the species was clear. On the 45 test photos with a species label (no place list) 27 are now sorted instead of 22, the five more all right; the 4 wrong ones are the same as before. | `a_clear_species_settles_a_doubt_between_two_groups`, `a_doubt_no_species_settles_is_left_to_check` |
 | `workflow::run`: picks in, names out | One call for the app; frames of a moment decide together, since picks are few and in focus | `tests/workflow.rs`, `tests/input_untouched.rs` (the workflow leaves the input byte-identical) |
-| Second opinion (`second`, `gemini`) | As Vaanam's Smart Hybrid: only unsure photos, the crop, hints. Stricter than Vaanam (which sorts at 50%): 60% when it agrees with an offline guess, 90% alone, never when unusual for the place, because sorted-without-asking must be right 97% of the time. | `an_answer_is_worth_what_the_lists_and_the_place_say`, `a_cloud_that_fails_changes_nothing_and_is_not_asked_for_ever`, `gemini::tests` |
+| Second opinion (`second`, `ai`) | As Vaanam's Smart Hybrid: only unsure photos, the crop, hints. Stricter than Vaanam (which sorts at 50%): 60% when it agrees with an offline guess, 90% alone, never when unusual for the place, because sorted-without-asking must be right 97% of the time. | `an_answer_is_worth_what_the_lists_and_the_place_say`, `a_cloud_that_fails_changes_nothing_and_is_not_asked_for_ever`, `ai::tests` (every request form over a real connection to a pretend service) |
 | Offline package (`tools/make_offline_package.py`, job `package`) | One folder, nothing to download | Run in CI from the folder alone: on Linux in a network namespace with no way out, and it writes nothing outside the folder; on Windows through the batch file |
 
 **Found by running the package in an empty home folder:** ONNX Runtime 1.32 for Linux writes a device ID and a
@@ -189,8 +189,19 @@ usage record for Microsoft as soon as it starts, even when the program turns tel
 no network unless asked. Fixed: telemetry off in `onnx.rs`, version 1.24.4 (which writes nothing) on both systems,
 the variable set in the package's scripts, and the check kept in CI.
 
-**Not tested:** Gemini itself (no key here): requests and replies are tested against its documented form, not the live
-service. Whether it raises the figures is for the gate (`--cloud` adds its own table). The 0.70 similarity that ties
+**Any AI, on the owner's request ("options for all ai agents … including open source").** Twelve services by name and
+any other by address, in three request forms. Fixed on the way: the first version, for Gemini alone, would have
+retried a refused key as if the network were down, because the HTTP library turns refusals into errors; the tests now
+use a real local server. With a made-up key, Anthropic's real service refuses (401) and Imai stops after the four
+requests already on their way; Google's refuses too (403).
+
+**Two faults the same trial showed, fixed:** GBIF's first English name was used, whatever it was ("diluta" for the
+Bonnet Macaque; six names in one for the Oriental Garden Lizard), and photos with no detection and no focus point came
+back as "no animal" although a pick always shows something. On the 45 labelled photos the right species is now in the
+top three for 87% instead of 78%, and none comes back empty.
+
+**Not tested:** a real answer from any AI (no key here); the `ai` task of the models workflow does it once a key is in
+the repository's secrets. OpenAI, Mistral and OpenRouter cannot be reached from the workspace at all. Whether it raises the figures is for the gate (`--ai` adds its own table). The 0.70 similarity that ties
 frames of a moment together, and the 60% and 90% limits, are judgement, not measurement.
 
 **For Part 8:** the Windows package includes Microsoft's `DirectML.dll` from the ONNX Runtime package, which has
