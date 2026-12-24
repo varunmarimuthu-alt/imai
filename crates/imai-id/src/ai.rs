@@ -907,7 +907,8 @@ mod tests {
             e.is_final() && e.to_string().contains("is it running"),
             "{e}"
         );
-        assert!(t.elapsed() < Duration::from_secs(3));
+        // Windows takes seconds to refuse; asking again and again would take most of a minute.
+        assert!(t.elapsed() < Duration::from_secs(20));
     }
 
     #[test]
