@@ -21,6 +21,8 @@ UA = {"User-Agent": "Imai test-photo fetcher (github.com/varunmarimuthu-alt/imai
 FREE = ("public domain", "pd", "cc0")
 THUMB = 1920          # one of Wikimedia's standard thumbnail widths (https://w.wiki/GHai)
 
+EXTRA_MINUTES = 20    # the router's extra photos are worth no more waiting than this
+
 
 def get(url: str, timeout: int = 120) -> bytes:
     for attempt in range(7):
@@ -66,7 +68,7 @@ def shareable(i: dict) -> bool:
     return is_free(i) or (lic.startswith("cc by") and "nc" not in lic and "nd" not in lic)
 
 
-def find(query: str, limit: int) -> list[str]:
+def find(query: str, limit: int, give_up: float = float("inf")) -> list[str]:
     """JPEG titles for a Commons search. "Search is currently too busy" comes as an ordinary answer with an
     error in it, so it is waited out here rather than taken for "nothing found"."""
     q = {"action": "query", "list": "search", "srnamespace": "6", "srlimit": str(limit), "format": "json",
@@ -78,6 +80,8 @@ def find(query: str, limit: int) -> list[str]:
             return [h["title"].removeprefix("File:") for h in reply["query"]["search"]
                     if h["title"].lower().endswith((".jpg", ".jpeg"))]
         print("search busy:", query, json.dumps(reply)[:200], flush=True)
+        if time.monotonic() > give_up:
+            break
         time.sleep(30 * (attempt + 1))
     print("search failed:", query, flush=True)
     return []
@@ -101,12 +105,13 @@ def fetch_extra(names: dict[str, list[str]], out: str) -> None:
         with open(listing, encoding="utf-8") as f:
             report = json.load(f)
     done = {r["name"] for r in report}
+    give_up = time.monotonic() + EXTRA_MINUTES * 60
     for label, texts in names.items():
         for text in texts:
-            if text in done:
+            if text in done or time.monotonic() > give_up:
                 continue
             taken = 0
-            for title in find(f'"{text}" haswbstatement:P6731=Q63348069', 6):
+            for title in find(f'"{text}" haswbstatement:P6731=Q63348069', 6, give_up):
                 time.sleep(5)
                 i = info(title)
                 if taken == 2 or not i or i["mime"] != "image/jpeg" or not shareable(i):
