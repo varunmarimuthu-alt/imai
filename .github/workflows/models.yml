@@ -216,7 +216,7 @@ jobs:
         run: python tools/id_parity_reference.py modelpack testphotos/parity/* | tee reference.json
       - name: Parity with the Python engine (within 1%)
         run: >
-          IMAI_ID_PACK=modelpack IMAI_ID_REFERENCE=reference.json
+          IMAI_ID_PACK="$(pwd -P)/modelpack" IMAI_ID_REFERENCE="$(pwd -P)/reference.json"
           cargo test --release --locked -p imai-id --features onnx --test parity -- --ignored --nocapture
       - name: Build imai-cli
         run: cargo build --release --locked -p imai-cli --features onnx,online

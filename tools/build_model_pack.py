@@ -262,42 +262,47 @@ def link_birds(rows: list[dict[str, str]], names: list[tuple[str, int, bool]]) -
 
 
 class TextEncoder:
-    """BioCLIP 2's text encoder. Each piece of 1,024 names is kept on disk by its content, so a build that was
-    stopped does not embed it again."""
+    """BioCLIP 2's text encoder. Every name embedded is kept on disk, 1,024 to a file, so a build that was stopped,
+    or one whose lists changed a little, embeds only what is new."""
 
     def __init__(self, model, tokenizer, cache: str, revision: str) -> None:
         self.model, self.tokenizer, self.cache = model, tokenizer, cache
         import open_clip
         self.salt = f"{revision}|open_clip {open_clip.__version__}|1\n"
+        self.done: dict[bytes, np.ndarray] = {}
         os.makedirs(cache, exist_ok=True)
+        for file in sorted(os.listdir(cache)):
+            if file.endswith(".npz"):
+                with np.load(os.path.join(cache, file), allow_pickle=False) as z:
+                    self.done.update(zip((k.tobytes() for k in z["keys"]), z["embeddings"], strict=True))
+        log(f"{len(self.done)} names already embedded")
+
+    def key(self, prompt: str) -> bytes:
+        return hashlib.sha256((self.salt + prompt).encode()).digest()
 
     def __call__(self, prompts: list[str], what: str) -> np.ndarray:
         import torch
-        out = []
-        kept = 0
-        for i in range(0, len(prompts), 1024):
-            piece = prompts[i:i + 1024]
-            file = os.path.join(self.cache, hashlib.sha256((self.salt + "\n".join(piece)).encode()).hexdigest() + ".npy")
-            if os.path.exists(file):
-                out.append(np.load(file, allow_pickle=False))
-                kept += 1
-                continue
+        keys = [self.key(p) for p in prompts]
+        new = [(k, p) for k, p in dict(zip(keys, prompts, strict=True)).items() if k not in self.done]
+        for i in range(0, len(new), 1024):
+            piece = new[i:i + 1024]
             parts = []
             with torch.no_grad():
                 for j in range(0, len(piece), 256):
-                    t = self.model.encode_text(self.tokenizer(piece[j:j + 256]))
+                    t = self.model.encode_text(self.tokenizer([p for _k, p in piece[j:j + 256]]))
                     parts.append(torch.nn.functional.normalize(t, dim=-1).float().numpy())
             e = np.concatenate(parts).astype(np.float32)
             if e.shape[0] != len(piece) or not np.isfinite(e).all():
                 raise SystemExit(f"{what}: the text encoder gave a bad result")
+            ids = np.frombuffer(b"".join(k for k, _p in piece), np.uint8).reshape(-1, 32)
+            file = os.path.join(self.cache, hashlib.sha256(ids.tobytes()).hexdigest() + ".npz")
             with open(file + ".part", "wb") as f:
-                np.save(f, e, allow_pickle=False)
+                np.savez(f, keys=ids, embeddings=e)
             os.replace(file + ".part", file)
-            out.append(e)
-            log(f"{what} embeddings {min(i + 1024, len(prompts))}/{len(prompts)}")
-        if kept:
-            log(f"{what}: {kept} of {len(out)} pieces were already done")
-        return np.concatenate(out)
+            self.done.update(zip((k for k, _p in piece), e, strict=True))
+            log(f"{what} embeddings {min(i + 1024, len(new))}/{len(new)}")
+        log(f"{what}: {len(prompts)} names, {len(prompts) - len(new)} already done")
+        return np.stack([self.done[k] for k in keys])
 
 
 # ------------------------------------------------------------------ places
@@ -336,6 +341,15 @@ def prepare_group(group: str, src: str, out: str, index: dict) -> dict:
     lo, hi = SOURCE_GROUPS[group]["species"]
     if not lo <= len(rows) <= hi or len({r["code"] for r in rows}) != len(rows):
         raise SystemExit(f"{group}: {len(rows)} species, outside the expected {lo}-{hi} or repeated")
+    # It also calls thousands of misspelt, doubtful and extinct names accepted ("Alligator missisipensis"), and each
+    # takes probability from the real species. A name nobody has recorded in any country, and that has no English
+    # name either, is left out.
+    recorded = {k for keys in load_json(os.path.join(src, f"gbif-{group}-countries.json")).values() for k in keys}
+    known = [r for r in rows if r["common"] != r["scientific"] or int(r["key"]) in recorded]
+    log(f"{group}: {len(rows) - len(known)} names with no record anywhere and no English name left out")
+    if len(known) < 0.5 * len(rows):
+        raise SystemExit(f"{group}: too many names would be left out; the country lists look wrong")
+    rows = known
     lists = country_indices(os.path.join(src, f"gbif-{group}-countries.json"),
                             {int(r["code"]): [i] for i, r in enumerate(rows)})
     iso, lo, hi = SOURCE_GROUPS[group]["country"]

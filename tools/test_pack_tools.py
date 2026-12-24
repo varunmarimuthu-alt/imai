@@ -279,7 +279,7 @@ class PackTools(unittest.TestCase):
     def test_text_embeddings_resume(self) -> None:
         import types
         enc = build.TextEncoder.__new__(build.TextEncoder)
-        enc.cache, enc.salt = self.tmp.name, "s"
+        enc.cache, enc.salt, enc.done = self.tmp.name, "s", {}
         asked: list[int] = []
 
         class T:                                # stands in for a torch tensor
@@ -308,8 +308,12 @@ class PackTools(unittest.TestCase):
                 enc(names, "birds")
             stop = False
             asked.clear()
-            self.assertEqual(enc(names, "birds").shape, (2500, 4))
-        self.assertEqual(sum(asked), 2500 - 1024, "the finished piece is not embedded again")
+            with mock.patch.dict(sys.modules, {"open_clip": types.SimpleNamespace(__version__="1")}):
+                again = build.TextEncoder(enc.model, list, self.tmp.name, "r")
+            self.assertEqual(len(again.done), 1024, "kept on disk")
+            again.salt = "s"
+            self.assertEqual(again(names[::-1], "birds").shape, (2500, 4))
+            self.assertEqual(sum(asked), 2500 - 1024, "a finished name is not embedded again, whatever the order")
 
     def test_the_build_cannot_go_online(self) -> None:
         # In a process of its own: closing the network is for good.
