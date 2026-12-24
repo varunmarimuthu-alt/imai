@@ -21,7 +21,7 @@ UA = {"User-Agent": "Imai test-photo fetcher (github.com/varunmarimuthu-alt/imai
 FREE = ("public domain", "pd", "cc0")
 THUMB = 1920          # one of Wikimedia's standard thumbnail widths (https://w.wiki/GHai)
 
-EXTRA_MINUTES = 20    # the router's extra photos are worth no more waiting than this
+EXTRA_MINUTES = 60    # the router's extra photos are worth no more waiting than this
 
 
 def get(url: str, timeout: int = 120) -> bytes:
