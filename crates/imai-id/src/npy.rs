@@ -117,12 +117,16 @@ pub fn read(bytes: &[u8], name: &str) -> Result<Matrix, IdError> {
         return Err(bad("data length does not match the shape"));
     }
     let data = if descr == 2 {
-        body.chunks_exact(2)
-            .map(|b| f16_to_f32(u16::from_le_bytes([b[0], b[1]])))
+        body.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| f16_to_f32(u16::from_le_bytes(*b)))
             .collect()
     } else {
-        body.chunks_exact(4)
-            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        body.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
             .collect()
     };
     Ok(Matrix { rows, cols, data })

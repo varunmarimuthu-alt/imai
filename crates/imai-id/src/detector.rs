@@ -69,7 +69,9 @@ fn candidates(
         };
         let mut rows: Vec<([f32; 4], f32)> = t
             .data
-            .chunks_exact(6)
+            .as_chunks::<6>()
+            .0
+            .iter()
             .filter(|r| {
                 r.iter().all(|v| v.is_finite())
                     && r[4] >= threshold

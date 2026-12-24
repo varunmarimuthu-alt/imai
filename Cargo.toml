@@ -56,7 +56,6 @@ sha2 = "0.10.9"
 # HTTPS for the opt-in features only (GBIF nearby records, model downloads): rustls on ring,
 # the system's certificate store. No bundled root list.
 ureq = { version = "3.1.2", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
-zune-jpeg = { version = "0.5.17", default-features = false, features = ["std"] }
 image = { version = "0.25.8", default-features = false, features = ["png"] }
 
 [workspace.lints.rust]

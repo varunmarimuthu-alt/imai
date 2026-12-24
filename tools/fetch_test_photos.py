@@ -55,10 +55,20 @@ def is_free(i: dict) -> bool:
 
 
 def search(text: str) -> list[str]:
-    q = {"action": "query", "list": "search", "srnamespace": 6, "srlimit": 20, "format": "json",
-         "srsearch": f'"{text}" filetype:bitmap haswbstatement:P6216=Q19652'}
-    hits = json.loads(get(API + "?" + urllib.parse.urlencode(q)))["query"]["search"]
-    return [h["title"].removeprefix("File:") for h in hits]
+    """File titles for `text`: files marked public domain first, then any (each is checked)."""
+    titles: list[str] = []
+    for query in (f'"{text}" haswbstatement:P6216=Q19652', f'"{text}" filetype:bitmap', text):
+        q = {"action": "query", "list": "search", "srnamespace": "6", "srlimit": "30", "format": "json",
+             "srsearch": query}
+        reply = json.loads(get(API + "?" + urllib.parse.urlencode(q)))
+        if "query" not in reply:
+            print("search failed:", query, json.dumps(reply)[:300], flush=True)
+            continue
+        titles += [h["title"].removeprefix("File:") for h in reply["query"]["search"]
+                   if h["title"].lower().endswith((".jpg", ".jpeg"))]
+        time.sleep(1)
+    seen: set[str] = set()
+    return [t for t in titles if not (t in seen or seen.add(t))]
 
 
 def save(i: dict, dest: str) -> str:
