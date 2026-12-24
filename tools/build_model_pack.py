@@ -261,6 +261,26 @@ def gbif_bird_names() -> tuple[dict[str, int], dict[str, int]]:
     return accepted, synonyms
 
 
+_COUNTRIES: list[str] = []
+
+
+def country_codes() -> list[str]:
+    """ISO 3166 country codes: GBIF's own list, or GeoNames' when that GBIF endpoint is down
+    (it was out for over half an hour on 2026-12-24 while the rest of GBIF answered)."""
+    if not _COUNTRIES:
+        try:
+            codes = [c["iso2"] for c in json.loads(fetch(GBIF + "/enumeration/country", 60)) if c.get("iso2")]
+        except Exception as ex:  # noqa: BLE001 - fall back to GeoNames below
+            log("GBIF country list unavailable, using GeoNames':", ex)
+            codes = [line.split("\t")[0] for line in fetch(GEONAMES + "countryInfo.txt").decode("utf-8").splitlines()
+                     if line and not line.startswith("#") and len(line.split("\t")[0]) == 2]
+        if len(codes) < 200:
+            raise SystemExit(f"only {len(codes)} country codes")
+        _COUNTRIES.extend(sorted(set(codes)))
+        log(f"{len(_COUNTRIES)} countries")
+    return _COUNTRIES
+
+
 def gbif_key(name: str, rank: str) -> int | None:
     """The backbone key of a higher taxon, by exact name (the rank given first, then any rank:
     the backbone ranks some reptile groups differently from the usual)."""
@@ -316,10 +336,7 @@ def country_lists(taxon_keys: list[int], gbif_to_idx: dict[int, list[int]]) -> d
     """Per country, the species (indices) with at least two GBIF records there."""
     taxa = "".join(f"&taxonKey={k}" for k in taxon_keys)
     lists: dict[str, list[int]] = {}
-    for c in gbif_json("/enumeration/country"):
-        iso = c.get("iso2")
-        if not iso:
-            continue
+    for iso in country_codes():
         idx: set[int] = set()
         offset = 0
         while True:                       # GBIF caps one facet page (about 1,000), so page through
@@ -408,12 +425,8 @@ def build_places(rows: list[dict[str, str]], out: str) -> dict:
         f.write("gbif_key,index\n" + "".join(f"{k},{i}\n" for k, i in sorted(key_rows)))
 
     # 2. per-country lists
-    countries = gbif_json("/enumeration/country")
     lists: dict[str, list[int]] = {}
-    for c in countries:
-        iso = c.get("iso2")
-        if not iso:
-            continue
+    for iso in country_codes():
         idx: set[int] = set()
         offset = 0
         while True:                       # GBIF caps one facet page (about 1,000), so page through
