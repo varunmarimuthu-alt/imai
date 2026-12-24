@@ -19,24 +19,29 @@ import urllib.request
 API = "https://commons.wikimedia.org/w/api.php"
 UA = {"User-Agent": "Imai test-photo fetcher (github.com/varunmarimuthu-alt/imai)"}
 FREE = ("public domain", "pd", "cc0")
+THUMB = 1920          # one of Wikimedia's standard thumbnail widths (https://w.wiki/GHai)
 
 
 def get(url: str, timeout: int = 120) -> bytes:
-    for attempt in range(5):
+    for attempt in range(7):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:  # noqa: S310
                 return r.read()
         except Exception as ex:  # noqa: BLE001 - Commons rate-limits bursts: wait and retry
-            if attempt == 4:
+            if attempt == 6:
                 raise
-            print("retry", url[:90], ex, flush=True)
-            time.sleep(15 * (attempt + 1))
+            wait = 30 * (attempt + 1)
+            retry_after = getattr(getattr(ex, "headers", None), "get", lambda _k: None)("Retry-After")
+            if retry_after and str(retry_after).isdigit():
+                wait = max(wait, int(retry_after))
+            print("retry in", wait, "s:", url[:90], ex, flush=True)
+            time.sleep(wait)
     raise AssertionError
 
 
 def info(title: str) -> dict | None:
     q = {"action": "query", "titles": f"File:{title}", "prop": "imageinfo", "iiprop": "url|extmetadata|size|mime",
-         "format": "json"}
+         "iiurlwidth": str(THUMB), "format": "json"}
     pages = json.loads(get(API + "?" + urllib.parse.urlencode(q)))["query"]["pages"]
     page = next(iter(pages.values()))
     if "imageinfo" not in page:
@@ -44,7 +49,8 @@ def info(title: str) -> dict | None:
     ii = page["imageinfo"][0]
     meta = ii.get("extmetadata", {})
     val = lambda k: (meta.get(k, {}).get("value") or "").strip()  # noqa: E731
-    return {"file": title, "url": ii["url"], "mime": ii.get("mime"), "width": ii.get("width"),
+    # A standard thumbnail size, as Wikimedia asks of automated downloads (the original if smaller).
+    return {"file": title, "url": ii.get("thumburl") or ii["url"], "mime": ii.get("mime"), "width": ii.get("width"),
             "licence": val("LicenseShortName"), "author": val("Artist")[:200],
             "page": f"https://commons.wikimedia.org/wiki/File:{urllib.parse.quote(title)}"}
 
@@ -98,7 +104,7 @@ def main() -> None:
         i.update(p)
         i["path"] = save(i, os.path.join(args.out, "parity"))
         report["parity"].append(i)
-        time.sleep(2)
+        time.sleep(5)
     for group, g in spec["groups"].items():
         label = g.get("order") or g.get("scientific") or g["search"]
         chosen = None
@@ -124,7 +130,7 @@ def main() -> None:
         chosen["path"] = save(chosen, os.path.join(args.out, "groups", sub, label))
         report["groups"][group] = chosen
         print(f"{group}: {chosen['file']} ({chosen['licence']})", flush=True)
-        time.sleep(2)
+        time.sleep(5)
     if len(report["parity"]) < 4:
         raise SystemExit("not all four parity photos could be fetched")
     with open(os.path.join(args.out, "photos.json"), "w", encoding="utf-8") as f:

@@ -68,10 +68,6 @@
   "butterflies": {
    "candidates": [
     {
-     "file": "Monarch_butterfly.jpg",
-     "scientific": "Danaus plexippus"
-    },
-    {
      "file": "Monarch_butterfly_migration.jpg",
      "scientific": "Danaus plexippus"
     }
@@ -80,7 +76,12 @@
    "scientific": "Danaus plexippus"
   },
   "amphibians": {
-   "candidates": [],
+   "candidates": [
+    {
+     "file": "American bullfrog male and female.jpg",
+     "scientific": "Lithobates catesbeianus"
+    }
+   ],
    "search": "Lithobates catesbeianus",
    "scientific": "Lithobates catesbeianus"
   },
