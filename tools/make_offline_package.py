@@ -39,6 +39,7 @@ models and the lists: the "licences" folder and models/manifest.json.
 """
 BAT = """@echo off
 setlocal
+set "ORT_DISABLE_TELEMETRY=1"
 cd /d "%~dp0"
 if "%~1"=="" (
   echo Drag a folder of photos, sorted into folders by species, onto this file.
@@ -61,6 +62,7 @@ pause
 SH = """#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 here=$PWD
+export ORT_DISABLE_TELEMETRY=1
 [ -n "$1" ] || { echo "usage: ./check-my-photos.sh <folder of photos sorted into folders by species>"; exit 1; }
 case "$1" in /*) photos=$1 ;; *) photos=$OLDPWD/$1 ;; esac
 printf 'Where were they taken, for photos without GPS (a town, or press Enter to skip): '

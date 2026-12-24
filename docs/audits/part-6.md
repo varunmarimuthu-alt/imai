@@ -182,6 +182,11 @@ does the same; nothing was copied from it.
 | Second opinion (`second`, `gemini`) | As Vaanam's Smart Hybrid: only unsure photos, the crop, hints. Stricter than Vaanam (which sorts at 50%): 60% when it agrees with an offline guess, 90% alone, never when unusual for the place, because sorted-without-asking must be right 97% of the time. | `an_answer_is_worth_what_the_lists_and_the_place_say`, `a_cloud_that_fails_changes_nothing_and_is_not_asked_for_ever`, `gemini::tests` |
 | Offline package (`tools/make_offline_package.py`, job `package`) | One folder, nothing to download | Run in CI from the folder alone: on Linux in a network namespace with no way out, and it writes nothing outside the folder; on Windows through the batch file |
 
+**Found by running the package in an empty home folder:** ONNX Runtime 1.32 for Linux writes a device ID and a
+usage record for Microsoft as soon as it starts, even when the program turns telemetry off. That breaks the rule of
+no network unless asked. Fixed: telemetry off in `onnx.rs`, version 1.24.4 (which writes nothing) on both systems,
+the variable set in the package's scripts, and the check kept in CI.
+
 **Not tested:** Gemini itself (no key here): requests and replies are tested against its documented form, not the live
 service. Whether it raises the figures is for the gate (`--cloud` adds its own table). The 0.70 similarity that ties
 frames of a moment together, and the 60% and 90% limits, are judgement, not measurement.

@@ -201,9 +201,11 @@ jobs:
         with: { key: models-check }
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
+      # 1.24.4 on both systems: later builds for Linux write a device ID and usage records for Microsoft before
+      # a program can say no (seen with 1.32). Do not raise it without the package job's "wrote nothing" check.
       - name: ONNX Runtime (DirectML build on Windows) and the Python engine's needs
         run: |
-          if [ "$RUNNER_OS" = Windows ]; then pkg=onnxruntime-directml==1.24.4; lib=onnxruntime.dll; else pkg=onnxruntime==1.32.0; lib=libonnxruntime.so; fi
+          if [ "$RUNNER_OS" = Windows ]; then pkg=onnxruntime-directml==1.24.4; lib=onnxruntime.dll; else pkg=onnxruntime==1.24.4; lib=libonnxruntime.so; fi
           python -m pip install "$pkg" numpy==2.5.5 pillow==13.0.0
           capi=$(python -c "import onnxruntime, os; print(os.path.join(os.path.dirname(onnxruntime.__file__), 'capi'))")
           ls "$capi"
@@ -271,7 +273,7 @@ jobs:
       - run: cargo build --release --locked -p imai-app -p imai-cli
       - name: Put it together
         run: |
-          if [ "$RUNNER_OS" = Windows ]; then pkg=onnxruntime-directml==1.24.4; else pkg=onnxruntime==1.32.0; fi
+          if [ "$RUNNER_OS" = Windows ]; then pkg=onnxruntime-directml==1.24.4; else pkg=onnxruntime==1.24.4; fi
           python -m pip install "$pkg"
           runtime=$(python -c "import onnxruntime, os; print(os.path.dirname(onnxruntime.__file__))")
           python tools/make_offline_package.py --bin target/release --runtime "$runtime" --pack modelpack --out Imai

@@ -21,9 +21,10 @@ own model folder comes first.
 ## Or build it yourself
 
 1. **imai-cli**: `cargo build --release -p imai-cli`. The program is `target/release/imai-cli`.
-2. **ONNX Runtime** (1.24 or later), beside the program or at the file `ORT_DYLIB_PATH` names. The simplest source
-   is Python's package: `pip install onnxruntime-directml` (Windows; copy `onnxruntime.dll` and `DirectML.dll` from
-   `site-packages\onnxruntime\capi`) or `pip install onnxruntime` (Linux; `libonnxruntime.so.1.*` in the same place).
+2. **ONNX Runtime 1.24.4**, beside the program or at the file `ORT_DYLIB_PATH` names. The simplest source
+   is Python's package: `pip install onnxruntime-directml==1.24.4` (Windows; copy `onnxruntime.dll` and `DirectML.dll` from
+   `site-packages\onnxruntime\capi`) or `pip install onnxruntime==1.24.4` (Linux; `libonnxruntime.so.1.24.4` in the same place). Later official builds
+   for Linux keep usage records for Microsoft; if you use one, set `ORT_DISABLE_TELEMETRY=1`.
 3. **The model pack**: `imai-cli models --download birds,mammals,reptiles,butterflies` fetches it from Imai's GitHub
    release, checking every file. `imai-cli models` shows what is installed, and names anything missing or damaged.
 
@@ -123,7 +124,7 @@ from Wikimedia Commons in every build, before the slow part.
 
 **ONNX Runtime's version matters a little:** the compressed encoder gives slightly different numbers in different
 versions (up to 4% in probability between 1.29 and 1.32). Compare results only between runs with the same version;
-the installer will ship one fixed version.
+the offline package ships 1.24.4 on both systems.
 
 **Birds** come from AviList v2025 (AviList Core Team, CC BY 4.0), the checklist that eBird, IOC and BirdLife now
 share. It carries eBird's English names and species codes, so folders named either way are understood, and other

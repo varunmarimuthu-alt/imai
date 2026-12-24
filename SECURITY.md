@@ -107,6 +107,11 @@ listed here before it ships:
 | Model packs (re)downloaded from Imai's own GitHub releases | `https://github.com/varunmarimuthu-alt/imai/releases/download/` only (and the GitHub download host it redirects to) | nothing but the request | HTTPS as above; each file's size and SHA-256 must match the manifest, or nothing of it is kept | `imai-cli models --download <groups>` (the installer comes in Part 8) |
 | A second opinion on photos the offline engine is unsure of, from Google's Gemini with the user's own key | `https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent` only (`imai_id::gemini`; the model name may hold only `a-z 0-9 - .`) | per unsure photo: a crop around the animal, at most 1,024 px, encoded afresh from pixels so it holds no metadata; the region and country; the month; Imai's own guesses. Never the photo, its name, its coordinates or the town. The key goes in a header, is read from `GEMINI_API_KEY`, and is never stored, logged or printed | HTTPS as above; at most 4 MB read; the reply must parse, and a name counts only if it is in the installed lists (`imai_id::second::weigh`). It never does more than change a suggestion | `--cloud` in `imai-cli`, which says what is sent (the app's setting comes in Part 7) |
 
+**ONNX Runtime's own telemetry is off.** Microsoft's official builds report usage. Imai turns that off as soon
+as the library is loaded (`with_telemetry(false)`) and ships version 1.24.4, because later Linux builds (seen with
+1.32) write a device ID and a usage record under `~/.cache/Microsoft` before a program can turn it off. The offline
+package is tested with the network cut off, and the test fails if anything is written outside its folder.
+
 Without these options identification is wholly offline: the models, species lists, country lists and
 gazetteer are in the installed pack, or beside the program in the offline package, and no photo, embedding,
 file name or location leaves the computer.

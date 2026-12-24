@@ -51,6 +51,10 @@ fn environment() -> Result<&'static ort::environment::Environment, IdError> {
                 )
             })?
             .with_name("imai")
+            // Official builds report usage to Microsoft unless told not to. Imai sends nothing
+            // unasked. (Versions that write a device ID before this call takes effect are not
+            // shipped: the offline package is checked to write nothing.)
+            .with_telemetry(false)
             .build()
             .map_err(|e| e.to_string())
     })
