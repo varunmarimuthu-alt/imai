@@ -194,17 +194,31 @@ fn a_sure_bird_is_identified_with_its_top_three() {
 }
 
 #[test]
-fn unsure_between_two_groups_scores_both_and_keeps_the_better() {
+fn a_clear_species_settles_a_doubt_between_two_groups() {
     // Equal parts bird and mammal, but only the mammal side names a species.
-    let mut eng = engine(
-        [add(&add(&e(0), &e(1), 1.0), &e(14), 1.0), e(0), e(0)],
-        true,
-        true,
-    );
+    let half = add(&e(0), &e(1), 1.0);
+    let mut eng = engine([add(&half, &e(14), 1.0), e(0), e(0)], true, true);
     let r = eng.identify(&red(), None, &none()).unwrap();
     assert_eq!(r.subject, Subject::Species(Group::Mammals));
     assert_eq!(r.best().unwrap().species.common, "Tiger");
-    assert_eq!(r.status, Status::Check, "the group was not sure");
+    assert_eq!(r.status, Status::Identified);
+    assert_eq!(r.guesses.len(), 2, "only its own group's species");
+    // Unusual here: still first, never sorted without asking.
+    let priors = [(Group::Mammals, vec![0.05f32.ln(), 0.0])].into();
+    let r = eng.rescore(&r, &priors);
+    assert_eq!(r.best().unwrap().species.common, "Tiger");
+    assert_eq!((r.status, r.expected_here), (Status::Check, Some(false)));
+    assert_eq!(r.note, "not usually seen here");
+}
+
+#[test]
+fn a_doubt_no_species_settles_is_left_to_check() {
+    // As much a Pitta as a Tiger.
+    let half = add(&e(0), &e(1), 1.0);
+    let both = add(&add(&half, &e(14), 1.0), &e(11), 1.0);
+    let mut eng = engine([both, e(0), e(0)], true, true);
+    let r = eng.identify(&red(), None, &none()).unwrap();
+    assert_eq!(r.status, Status::Check);
     assert_eq!(r.note, "not sure of the group");
 }
 

@@ -166,7 +166,8 @@ class PackTools(unittest.TestCase):
             with open(os.path.join(pack, info["country_lists"]), encoding="utf-8") as f:
                 india = json.load(f)["IN"]
             self.assertLess(max(india), info["species_count"])
-            self.assertNotIn(0, india, "one record is not enough")
+            with open(os.path.join(pack, info["species"]), encoding="utf-8") as f:
+                self.assertNotIn("x0,", f.read(), "no English name and no two records anywhere: left out")
         self.assertFalse(build.prepare_group("amphibians", self.out, pack, index)["enabled_by_default"])
         self.assertEqual(len(build.test_photos(self.out, self.cache)["parity"]), 1)
         with open(os.path.join(self.out, "gbif-mammals-species.csv"), "a") as f:
