@@ -105,9 +105,11 @@ listed here before it ships:
 | --- | --- | --- | --- | --- |
 | Species recorded near a place (GBIF occurrence facets), to weight identification towards local species | `https://api.gbif.org/v1/occurrence/search` only (`imai_id::download::Https` refuses any other URL) | the group's GBIF taxon keys and the place rounded to 0.1° (about 11 km); nothing about the photo, file or user | HTTPS with the system's certificate store (rustls, `rustls-platform-verifier`); at most 8 MB read; the reply must parse as JSON, only species already in the installed list are used, and fewer than 20 species means the offline country list is used instead | `--online` with `--place` in `imai-cli` (the app's setting comes in Part 7); cached 180 days per 0.1° square |
 | Model packs (re)downloaded from Imai's own GitHub releases | `https://github.com/varunmarimuthu-alt/imai/releases/download/` only (and the GitHub download host it redirects to) | nothing but the request | HTTPS as above; each file's size and SHA-256 must match the manifest, or nothing of it is kept | `imai-cli models --download <groups>` (the installer comes in Part 8) |
+| A second opinion on photos the offline engine is unsure of, from Google's Gemini with the user's own key | `https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent` only (`imai_id::gemini`; the model name may hold only `a-z 0-9 - .`) | per unsure photo: a crop around the animal, at most 1,024 px, encoded afresh from pixels so it holds no metadata; the region and country; the month; Imai's own guesses. Never the photo, its name, its coordinates or the town. The key goes in a header, is read from `GEMINI_API_KEY`, and is never stored, logged or printed | HTTPS as above; at most 4 MB read; the reply must parse, and a name counts only if it is in the installed lists (`imai_id::second::weigh`). It never does more than change a suggestion | `--cloud` in `imai-cli`, which says what is sent (the app's setting comes in Part 7) |
 
-Identification itself is offline: the models, species lists, country lists and gazetteer are in
-the installed pack, and no photo, embedding, file name or location leaves the computer.
+Without these options identification is wholly offline: the models, species lists, country lists and
+gazetteer are in the installed pack, or beside the program in the offline package, and no photo, embedding,
+file name or location leaves the computer.
 
 Continuous integration (not the app) downloads public-domain sample files from raw.pixls.us in
 the manual `raw-samples` workflow, each checked against its published SHA-256.

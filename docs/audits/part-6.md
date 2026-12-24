@@ -152,11 +152,7 @@ a pinned snapshot of its sources, published as a release of Imai's own, with the
 restart, a wrong count, a changed file, a wrong checksum, resuming the embeddings, and that going online
 during a build is an error.
 
-**Open question for the owner: eBird's terms.** The bird list in `models-v2` and in pack v3 is made from the
-eBird/Clements taxonomy. eBird's data terms bar publishing data in its original form and bar commercial use
-without permission; they do not say whether the taxonomy counts. Asking the Cornell Lab, or moving birds to a
-list with an open licence, would settle it. The source snapshot holds no eBird file; publishing pack v3 would
-publish the same bird list as `models-v2` again.
+*(The question this section put to the owner, about eBird's terms, is closed by the move to AviList below.)*
 
 **The router was too weak, and one photo per group hid it.** With class prompts ("a photo of an insect") it
 sent 49 of 69 Commons photos to the right group, most insects to the wrong one, 7 of them surely. With family
@@ -168,3 +164,28 @@ six group photos one may be wrong: the public-domain monarch photo is a tree ful
 **The detector misses most small animals:** it found an animal in 32 of the 69 photos. The engine then
 depends on the camera's focus point; a photo without one (such as these) comes back as "no animal". NEFs from
 the camera have one, but the gate should watch the "no animal" column.
+
+## Follow-up: the owner's direction of 2026-12-24
+
+"Vaanam does it this way. … I want an offline full package. For the ones not identified use the cloud API. …
+Workflow needs to be seamless. The identification is on a culled list." Vaanam's design was followed (its own
+author's GPL code, read for behaviour), and Project Kestrel's public documentation and code were looked at for how it
+does the same; nothing was copied from it.
+
+| Change | Why | Tests |
+| --- | --- | --- |
+| Detector: MegaDetector v5a, exported to ONNX (`tools/export_detector.py`) | Found an animal in 57 of 73 photos at confidence 0.2; V6 36, MDv1000 cedar 42, MDv1000 redwood 46 (all at 640 px; 960 px adds two for v5a at twice the time). 281 MB instead of 29. | The export compares itself with the original (boxes within 0.1 px); build and parity checks |
+| Birds: AviList v2025 (CC BY 4.0) instead of the eBird-derived list | Settles the licence question. avilist.org refuses automated downloads, so the copy in CRAN's `avilistr` is pinned. The June 2026 revision changes no taxonomy. | `test_the_bird_list_is_read_from_avilist`; aliases in `taxonomy` |
+| Old and new genera linked (`link_birds`) | By name alone dozens of India's birds had lost their country records, the Shikra, Besra, Little Ringed Plover and Jerdon's Bushlark among them, and would have been "not usually seen here". Checked against the old eBird list through its codes for seven countries: none missing for India, Sri Lanka, Kenya, Australia and Brazil; one escaped or captive bird each for Britain and the US. A few links are wrong (a Somali Starling for India); the effect is only that such a bird is not marked unusual. | `test_birds_moved_to_another_genus_keep_their_countries`; the build stops if nine such birds are missing for India |
+| More context around the subject: 0.4 instead of 0.2 | Tested at 0, 0.1, 0.2, 0.4, 0.8 and the whole frame on the 73 photos: 0.4 routes 69 right (0.2: 66) and names the 11 birds as well as any. | Parity uses 0.4 on both sides |
+| `workflow::run`: picks in, names out | One call for the app; frames of a moment decide together, since picks are few and in focus | `tests/workflow.rs`, `tests/input_untouched.rs` (the workflow leaves the input byte-identical) |
+| Second opinion (`second`, `gemini`) | As Vaanam's Smart Hybrid: only unsure photos, the crop, hints. Stricter than Vaanam (which sorts at 50%): 60% when it agrees with an offline guess, 90% alone, never when unusual for the place, because sorted-without-asking must be right 97% of the time. | `an_answer_is_worth_what_the_lists_and_the_place_say`, `a_cloud_that_fails_changes_nothing_and_is_not_asked_for_ever`, `gemini::tests` |
+| Offline package (`tools/make_offline_package.py`, job `package`) | One folder, nothing to download | Run in CI from the folder alone: on Linux in a network namespace with no way out, and it writes nothing outside the folder; on Windows through the batch file |
+
+**Not tested:** Gemini itself (no key here): requests and replies are tested against its documented form, not the live
+service. Whether it raises the figures is for the gate (`--cloud` adds its own table). The 0.70 similarity that ties
+frames of a moment together, and the 60% and 90% limits, are judgement, not measurement.
+
+**For Part 8:** the Windows package includes Microsoft's `DirectML.dll` from the ONNX Runtime package, which has
+Microsoft's own licence, not an open one. Before a public release, decide between shipping it, relying on the
+copy Windows has, or ONNX Runtime without it. The package is a CI artifact for now, not a release.

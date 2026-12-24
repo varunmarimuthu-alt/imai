@@ -21,7 +21,7 @@ Imai 2 is a Cargo workspace. Arrows point from a crate to what it uses.
 | `imai-raw` | lib | Read-only RAW engine: format detection, embedded previews, EXIF and maker notes (focus, burst, pre-release), preview decode and resize; optional rawler full decode (true histogram, developed previews, other formats) | only in `mmap`, documented |
 | `imai-cull` | lib | Marks and undo (`book`), the session scorecard (`scorecard`, pure arithmetic), the output folder's ledger and reconciler (`ledger`), its writer thread (`worker`), XMP merge (`xmp`), card import (`import`), and `GuardedWriter`, the only code that writes files | forbidden |
 | `imai-vision` | lib | Sharpness (Tenengrad at the focus point and across the frame, normalised per camera), bursts and moments, ranking, the first and last pass, the peaking and clipping rules | forbidden |
-| `imai-id` | lib | Offline wildlife identification, suggestions only: model packs (`pack`, SHA-256 checked), Pillow-exact image preparation (`image`), the detector, the router and group scoring (`engine`), places and soft priors (`places`, `lists`, `locality`), one frame per moment (`moments`), session embeddings (`embeddings`); ONNX Runtime behind the `onnx` feature, the opt-in network behind `online` | forbidden |
+| `imai-id` | lib | Offline wildlife identification, suggestions only: model packs (`pack`, SHA-256 checked), Pillow-exact image preparation (`image`), the detector, the router and group scoring (`engine`), places and soft priors (`places`, `lists`, `locality`), the workflow for a culled list (`workflow`: moments in, names out, frames of a moment deciding together), what a second opinion is worth (`second`) and the opt-in one from Gemini (`gemini`), session embeddings (`embeddings`); ONNX Runtime behind the `onnx` feature, the opt-in network behind `online` | forbidden |
 | `imai-app` | lib + bin `imai` | The window: eframe/egui, design system (`theme.rs`), logging, OS settings | forbidden |
 | `imai-cli` | bin `imai-cli` | Scripting and diagnostics on the same libraries: `inspect`, and `models`, `identify` and `accuracy` for identification | forbidden |
 
@@ -164,6 +164,10 @@ part, the router and one entry per group. Resizing matches Pillow and JPEG decod
 libjpeg-turbo byte for byte, so the Rust engine agrees with the Python one (see
 `crates/imai-id/tests/parity.rs`). Engine work runs on a worker thread; it is never called from
 the UI thread.
+
+`workflow::run` is the one call Part 7 needs: it takes the picks grouped into moments, decodes ahead
+on a second thread, reports each moment as it is done, and can be stopped from its callback. The
+opt-in second opinion runs after everything offline is done, four requests at a time.
 
 ## Data flow (target)
 

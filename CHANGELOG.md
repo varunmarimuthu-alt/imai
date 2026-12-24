@@ -20,8 +20,7 @@ The identification engine and its test tool; the app shows its suggestions in Pa
   species recorded within 100 km. A species is never ruled out, and an unusual first guess is
   always left for you to check.
 - **Honest results.** Each photo is *identified* (sure enough to sort without asking),
-  *check*, or *no animal*. One frame per moment is identified and its answer shared with the
-  rest; standalone JPEGs, pre-capture frames included, are identified like RAWs.
+  *check*, or *no animal*, and a moment's answer is shared by all its frames; standalone JPEGs, pre-capture frames included, are identified like RAWs.
 - **The same answers as Imai 1.6.** On the same photo the new engine agrees with the old one
   well within 1% in probability (0.001% on the photos tested so far).
 - **Model packs, checked.** The groups you choose are read from Imai's model folder, every file
@@ -31,6 +30,19 @@ The identification engine and its test tool; the app shows its suggestions in Pa
   group/species, `insects/<order>`, `no animal`): first guess, top 3, sorted without asking and
   how often that was right, check, missed, no animal and speed, per group and overall, with
   and without the place list. `imai-cli identify` and `imai-cli models` are new too.
+- **A complete offline package.** One folder with the program and every model: no installer, no
+  download, no network. Drag a folder of sorted photos onto `Check my photos` for the report.
+- **Finds more animals.** The detector is now MegaDetector v5a, the one Vaanam uses: it found the
+  animal in 57 of 73 test photos where the one before found 36.
+- **Birds from AviList**, the checklist eBird, IOC and BirdLife now share, with an open licence.
+  eBird names and codes still work. Birds that lately moved genus (Shikra, Besra, the bitterns) are
+  no longer called unusual where they are common.
+- **Picks of a moment decide together.** A very sure sharpest frame settles its moment; otherwise
+  up to three frames are weighed as one, and frames that surely disagree are left to you.
+- **An optional second opinion.** With your own Gemini key and only if you ask, the photos Imai is
+  unsure of can be put to Google's Gemini: a small crop, the region and the month. An answer
+  counts when it agrees with one of Imai's guesses or is very sure, and is usual for the place. If
+  the cloud fails, the offline answers stand.
 - **Fixes from a whole-code audit.** Cleaning up leftover temporary files no longer looks
   inside a folder mounted within the output folder (it could have removed a file from the
   card if the card was mounted there). When an import has to number a copy because the name

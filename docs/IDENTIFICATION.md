@@ -5,25 +5,27 @@
 How to run Imai 2's wildlife identification from the command line, and how the Part 6 gate
 is measured. Photos are only ever read.
 
-## What you need
+## The offline package: nothing to install or download
 
-1. **imai-cli**: `cargo build --release -p imai-cli` (identification and the opt-in network
-   are on by default). The program is `target/release/imai-cli` (`imai-cli.exe` on Windows).
-2. **ONNX Runtime**, the library that runs the models. Imai loads it when it starts, from
-   beside the program or from the file `ORT_DYLIB_PATH` names. The simplest source is
-   Python's package:
-   - Windows (DirectML, uses the GPU): `pip install onnxruntime-directml`, then copy
-     `onnxruntime.dll` and `DirectML.dll` from `site-packages\onnxruntime\capi` next to
-     `imai-cli.exe`.
-   - Linux: `pip install onnxruntime` (or `onnxruntime-gpu` for CUDA), then
-     `export ORT_DYLIB_PATH=$(python -c "import onnxruntime, os; print(os.path.join(os.path.dirname(onnxruntime.__file__), 'capi', 'libonnxruntime.so'))")`
-     (the file may end in a version number, e.g. `.so.1.29.0`).
-3. **The model pack**: `imai-cli models --download birds,mammals,reptiles,butterflies`
-   fetches the shared part, the router and those groups from Imai's GitHub release into
-   Imai's model folder (`%LOCALAPPDATA%\Imai\models` or `~/.cache/imai/models`), checking every
-   file. Add `amphibians` if you want them. `imai-cli models` then shows what is installed,
-   with each group's source, licence, species count and build date, and names anything
-   missing or damaged.
+The models workflow ends with one folder for Windows and one for Linux (`Imai-offline-Windows`,
+`Imai-offline-Linux`, on the run's page). Each holds the program, ONNX Runtime, every model and every species
+list. Unpack it anywhere:
+
+- **Windows:** drag your folder of sorted photos onto `Check my photos.bat`.
+- **Linux:** `./check-my-photos.sh <folder>`.
+
+It asks where the photos were taken (for those without GPS), shows the report and saves it beside the program as
+`report.txt`. The program finds its models in the `models` folder beside it; a pack downloaded later into Imai's
+own model folder comes first.
+
+## Or build it yourself
+
+1. **imai-cli**: `cargo build --release -p imai-cli`. The program is `target/release/imai-cli`.
+2. **ONNX Runtime** (1.24 or later), beside the program or at the file `ORT_DYLIB_PATH` names. The simplest source
+   is Python's package: `pip install onnxruntime-directml` (Windows; copy `onnxruntime.dll` and `DirectML.dll` from
+   `site-packages\onnxruntime\capi`) or `pip install onnxruntime` (Linux; `libonnxruntime.so.1.*` in the same place).
+3. **The model pack**: `imai-cli models --download birds,mammals,reptiles,butterflies` fetches it from Imai's GitHub
+   release, checking every file. `imai-cli models` shows what is installed, and names anything missing or damaged.
 
 ## Identify a few photos
 
@@ -36,6 +38,18 @@ imai-cli identify --json --groups birds,amphibians DSC_1234.NEF
 ```
 
 `--cpu` keeps the models off the GPU (slower, but the same answers).
+
+## The cloud's second opinion
+
+Off unless you ask for it. With your own Gemini key in the `GEMINI_API_KEY` environment variable, `--cloud` (for
+`identify` and `accuracy`) asks Google's Gemini about the photos Imai is unsure of, and only those. It is sent a
+crop of the animal at most 1,024 pixels long without any metadata, the region and country, the month and Imai's
+guesses; never the photo, its name, its coordinates or the town.
+
+An answer settles a photo only if the species is in the installed lists, is not unusual for the place, and either is
+one of Imai's own guesses (with at least 60% confidence) or is given with at least 90%. Otherwise the photo stays
+*check*, with the suggestion shown first. If the key is refused, the quota runs out or the network is down, Imai
+says so and the offline answers stand. `--cloud-model` picks another model (default `gemini-flash-latest`).
 
 ## The Part 6 gate: 100 sorted NEFs
 
@@ -50,7 +64,7 @@ gate/
   no animal/…                     (frames with nothing in them)
 ```
 
-Then run, on Windows and on Linux:
+Then drag `gate` onto `Check my photos.bat` in the offline package, or run, on Windows and on Linux:
 
 ```
 imai-cli accuracy --place gate
@@ -81,11 +95,11 @@ photos.
 Imai's users never need this: identification is offline once a pack is installed. The pack is built by
 hand with the models workflow (`.github/workflows/models.yml`), in two tasks.
 
-**1. Snapshot (rare).** `task: snapshot`, `tag: models-sources-N` (a new number). Fetches every outside
-source once (the two models and the text encoder, GBIF's species and species per country, GeoNames' towns,
-the test photos), checks counts and checksums, and publishes them as a release of Imai's own. If a service is
-down, run it again: it carries on from what it has. Then pin it in `tools/sources.lock.json` with the line the
-run prints. Do this only to refresh the species lists.
+**1. Snapshot (rare).** `task: snapshot`, `tag: models-sources-N` (a new number). Fetches every outside source once
+(the models, AviList, GBIF's species and species per country, GeoNames' towns, the test photos), checks counts and
+checksums, and publishes them as a release of Imai's own. If a service is down, run it again: it carries on from what
+it has. `only: birdlist` or `only: detector` fetches just that part, to go with the earlier snapshot. Then add the line
+the run prints to `tools/sources.lock.json`.
 
 **2. Build.** `task: build`. Downloads the pinned snapshot, closes the network, and builds. The lists, the
 encoder and the router are checked on the test photos within the first minutes; the slow part (embedding about
@@ -111,6 +125,12 @@ from Wikimedia Commons in every build, before the slow part.
 versions (up to 4% in probability between 1.29 and 1.32). Compare results only between runs with the same version;
 the installer will ship one fixed version.
 
-**Licences.** `sources.json` in the snapshot lists each file's origin and licence. The eBird taxonomy is not in
-it: eBird's terms do not allow publishing its data in its original form, and they limit use to non-commercial
-purposes. Birds use the list already in `models-v2`, which is made from that taxonomy.
+**Birds** come from AviList v2025 (AviList Core Team, CC BY 4.0), the checklist that eBird, IOC and BirdLife now
+share. It carries eBird's English names and species codes, so folders named either way are understood, and other
+English names count as well. Checklists move birds between genera more often than GBIF does; the build links the old
+and new names (same family, same species name), or a Shikra would look unusual in India.
+
+**The detector** is MegaDetector v5a, the one Vaanam uses. On the 73 test photos it finds the animal in 57; V6 found
+36, and v5a's successor (MDv1000 redwood) 46.
+
+**Licences.** `sources.json` in each snapshot lists every file's origin and licence.
