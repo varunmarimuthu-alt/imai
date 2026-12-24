@@ -47,6 +47,7 @@ fn taxonomy(names: &[&str]) -> Taxonomy {
                 order: String::new(),
                 family: String::new(),
                 aliases: Vec::new(),
+                shared_name: false,
             })
             .collect(),
     )
@@ -131,6 +132,7 @@ fn spec() -> EncoderSpec {
         mean: [0.0; 3],
         std: [1.0; 3],
         logit_scale: 100.0,
+        int8: true,
     }
 }
 

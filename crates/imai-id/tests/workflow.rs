@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 
 use imai_id::engine::{Engine, EngineConfig, GroupModel, Identification, Status};
 use imai_id::image::Rgb;
@@ -52,6 +53,7 @@ fn engine() -> Engine {
             order: String::new(),
             family: String::new(),
             aliases: vec![a.into()],
+            shared_name: false,
         })
         .to_vec();
     let text = Matrix {
@@ -74,6 +76,7 @@ fn engine() -> Engine {
             mean: [0.0; 3],
             std: [1.0; 3],
             logit_scale: 20.0,
+            int8: true,
         },
         Some((
             Box::new(detector),
@@ -102,7 +105,7 @@ fn jpeg(dir: &Path, name: &str, grey: u8) -> PathBuf {
 struct Who<F: Fn(&Question) -> Result<Answer, NoAnswer> + Sync>(F, Mutex<usize>);
 
 impl<F: Fn(&Question) -> Result<Answer, NoAnswer> + Sync> SecondOpinion for Who<F> {
-    fn ask(&self, q: &Question) -> Result<Answer, NoAnswer> {
+    fn ask(&self, q: &Question, _: &AtomicBool) -> Result<Answer, NoAnswer> {
         *self.1.lock().unwrap() += 1;
         (self.0)(q)
     }
@@ -310,4 +313,37 @@ fn frames_of_a_moment_decide_together() {
     assert_eq!(r.status, Status::Check);
     assert_eq!(r.note, "frames of this moment disagree");
     assert!(eng.together(&[], &none).is_none());
+}
+
+#[test]
+fn a_photo_that_may_show_a_person_is_never_sent() {
+    let mut id = engine()
+        .identify(&Rgb::filled(64, 64, [20; 3]), None, &BTreeMap::new())
+        .unwrap();
+    assert!(workflow::worth_asking(&id));
+    id.perhaps_person = true;
+    assert!(!workflow::worth_asking(&id));
+}
+
+#[test]
+fn species_with_the_same_english_name_get_folders_of_their_own() {
+    let mut eng = engine();
+    let mut id = eng
+        .identify(&Rgb::filled(64, 64, [250; 3]), None, &BTreeMap::new())
+        .unwrap();
+    let twins = ["Rapala schistacea", "Rapala manea"].map(|s| Species {
+        code: s.into(),
+        common: "Slate Flash".into(),
+        scientific: s.into(),
+        order: String::new(),
+        family: String::new(),
+        aliases: Vec::new(),
+        shared_name: false,
+    });
+    let t = Taxonomy::new(twins.to_vec()).unwrap();
+    id.guesses[0].species = t.species[1].clone();
+    assert_eq!(
+        workflow::folder(&id).as_deref(),
+        Some("Birds/Slate Flash (Rapala manea)")
+    );
 }

@@ -566,6 +566,7 @@ impl SecondOpinion for NoNet {
     fn ask(
         &self,
         _: &imai_id::second::Question,
+        _: &std::sync::atomic::AtomicBool,
     ) -> Result<imai_id::second::Answer, imai_id::second::NoAnswer> {
         Err(imai_id::second::NoAnswer::Refused(
             "no network in this build".into(),
@@ -629,13 +630,11 @@ fn label(root: &Path, eng: &Engine) -> (Vec<(PathBuf, Truth)>, Vec<String>) {
     let mut out = Vec::new();
     let mut unknown = Vec::new();
     let find = |name: &str, only: Option<Group>| -> Option<Truth> {
-        let groups = only.map_or_else(|| eng.groups(), |g| vec![g]);
-        groups.into_iter().find_map(|g| {
-            eng.group(g)?
-                .taxonomy
-                .find(name)
-                .map(|i| Truth::Species(g, i))
-        })
+        let (g, i) = match only {
+            Some(g) => (g, eng.group(g)?.taxonomy.find(name)?),
+            None => eng.find(name)?,
+        };
+        Some(Truth::Species(g, i))
     };
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(root)
         .into_iter()
@@ -824,7 +823,9 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
     let mut with: BTreeMap<&str, Tally> = BTreeMap::new();
     let ai = second_opinion(&o)?;
     let mut helped: BTreeMap<&str, Tally> = BTreeMap::new();
-    let (mut asked, mut ai_problem) = (0usize, None);
+    let (mut asked, mut answered, mut failures) = (0usize, 0usize, 0usize);
+    let mut ai_problem = None;
+    let go_on = std::sync::atomic::AtomicBool::new(false);
     let (mut t_load, mut t_id) = (Vec::new(), Vec::new());
     let mut failed = Vec::new();
     let mut no_place = 0usize;
@@ -873,12 +874,19 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
         let second = ai.as_ref().map(|c| {
             let (r, pp) = &last;
             // As the workflow does, only photos left to check are asked about.
-            let r = if r.status == Status::Check && ai_problem.is_none() {
+            let r = if workflow::worth_asking(r) && ai_problem.is_none() {
                 asked += 1;
-                match picture(&photo, r).map(|j| c.ask(&question(j, r, pp, &photo, &loc))) {
-                    Some(Ok(a)) => imai_id::second::weigh(&eng, r, &a, &pp.priors, c.name()),
-                    Some(Err(e)) if e.is_final() => {
-                        ai_problem = Some(e.to_string());
+                match picture(&photo, r).map(|j| c.ask(&question(j, r, pp, &photo, &loc), &go_on)) {
+                    Some(Ok(a)) => {
+                        answered += 1;
+                        imai_id::second::weigh(&eng, r, &a, &pp.priors, c.name())
+                    }
+                    Some(Err(e)) => {
+                        failures += 1;
+                        // As the workflow: one that never answers is not asked for ever.
+                        if e.is_final() || (answered == 0 && failures >= workflow::GIVE_UP) {
+                            ai_problem = Some(e.to_string());
+                        }
                         r.clone()
                     }
                     _ => r.clone(),

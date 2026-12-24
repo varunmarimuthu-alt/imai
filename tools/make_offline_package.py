@@ -40,6 +40,7 @@ models and the lists: the "licences" folder and models/manifest.json.
 """
 BAT = """@echo off
 setlocal
+chcp 65001 >nul
 set "ORT_DISABLE_TELEMETRY=1"
 cd /d "%~dp0"
 if "%~1"=="" (

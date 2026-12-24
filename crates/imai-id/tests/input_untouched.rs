@@ -46,6 +46,7 @@ impl imai_id::second::SecondOpinion for Nobody {
     fn ask(
         &self,
         _: &imai_id::second::Question,
+        _: &std::sync::atomic::AtomicBool,
     ) -> Result<imai_id::second::Answer, imai_id::second::NoAnswer> {
         Err(imai_id::second::NoAnswer::QuotaUsedUp)
     }
@@ -69,6 +70,7 @@ fn engine() -> Engine {
         order: String::new(),
         family: String::new(),
         aliases: Vec::new(),
+        shared_name: false,
     }])
     .unwrap();
     let mut groups = BTreeMap::new();
@@ -91,6 +93,7 @@ fn engine() -> Engine {
         mean: [0.0; 3],
         std: [1.0; 3],
         logit_scale: 100.0,
+        int8: true,
     };
     Engine::new(
         EngineConfig::default(),

@@ -109,7 +109,17 @@ fn make_pack(dir: &Path) {
 
 struct Fake;
 impl ModelLoader for Fake {
-    fn load(&self, _path: &Path, _input: &str) -> Result<Box<dyn Model>, imai_id::IdError> {
+    fn load(
+        &self,
+        path: &Path,
+        _input: &str,
+        processor: bool,
+    ) -> Result<Box<dyn Model>, imai_id::IdError> {
+        let encoder = path.to_string_lossy().contains("encoder");
+        assert_eq!(
+            processor, encoder,
+            "the int8 encoder never goes to the graphics card"
+        );
         Ok(Box::new(FnModel(|_: &Tensor| Vec::new())))
     }
 }

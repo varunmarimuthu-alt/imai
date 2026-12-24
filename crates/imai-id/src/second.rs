@@ -9,6 +9,7 @@
 //! suggestion shown first.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
 
 use serde_json::Value;
 
@@ -79,11 +80,11 @@ impl NoAnswer {
 
 /// Someone to ask. Called from several threads at once.
 pub trait SecondOpinion: Sync {
-    /// One photo's answer.
+    /// One photo's answer. Once `stop` is set, waiting to ask again ends.
     ///
     /// # Errors
     /// [`NoAnswer`] when there is none.
-    fn ask(&self, question: &Question) -> Result<Answer, NoAnswer>;
+    fn ask(&self, question: &Question, stop: &AtomicBool) -> Result<Answer, NoAnswer>;
 
     /// Who it is, for the user: "Google Gemini".
     fn name(&self) -> &str;
@@ -147,17 +148,10 @@ fn binomial(name: &str) -> String {
 
 fn find(eng: &Engine, n: &Named) -> Option<(Group, usize)> {
     // The scientific name first: English names are shared more often.
-    for name in [binomial(&n.scientific), n.common.clone()] {
-        if name.is_empty() {
-            continue;
-        }
-        for g in eng.groups() {
-            if let Some(i) = eng.group(g).and_then(|m| m.taxonomy.find(&name)) {
-                return Some((g, i));
-            }
-        }
-    }
-    None
+    [binomial(&n.scientific), n.common.clone()]
+        .iter()
+        .filter(|name| !name.is_empty())
+        .find_map(|name| eng.find(name))
 }
 
 /// The offline result with the second opinion taken into account.

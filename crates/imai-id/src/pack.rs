@@ -110,6 +110,8 @@ pub struct EncoderSpec {
     pub std: [f32; 3],
     /// CLIP's logit scale.
     pub logit_scale: f32,
+    /// Its weights are int8: fast on a processor, very slow on a graphics card.
+    pub int8: bool,
 }
 
 /// The animal detector (`MegaDetector`).
@@ -328,6 +330,8 @@ fn encoder(c: &Value) -> Result<EncoderSpec, IdError> {
         mean: three(c, "mean", sec)?,
         std: three(c, "std", sec)?,
         logit_scale,
+        // Packs before v3 do not say; their encoder is int8 too.
+        int8: c.get("precision").and_then(Value::as_str) != Some("fp32"),
     })
 }
 

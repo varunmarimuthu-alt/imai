@@ -225,3 +225,26 @@ sends 56 of 63 more photos to the right group, 3 surely to the wrong one.
 **The test with a real AI has not run:** the `ai` task was started for Claude and stopped, as it should, because the
 repository has no `ANTHROPIC_API_KEY` secret yet. The 45-photo figures above were measured on a pack built in the
 workspace before the names were improved and pruned, not on this final one.
+
+## Audit on the owner's request, 2026-12-25
+
+Everything written since the last audit was read again and tried with wrong input. Found and fixed:
+
+| Finding | How it showed | Fix |
+| --- | --- | --- |
+| **The naming model would have run on the graphics card**, where its compressed (int8) form is reported to take about 13 seconds for each crop on DirectML, against about one on the processor (Project Kestrel's notes; no GPU here to measure) | reading | `EncoderSpec::int8`: it always runs on the processor; only the detector uses the graphics card. The report names both. A form made for graphics cards needs a machine with one to test: Part 8 |
+| A photo of a person could be sent to an AI, since photos with no animal found are now looked at whole | reading; the detector takes a Bonnet Macaque for a person at 85%, so such photos cannot just be skipped | `perhaps_person`: named offline as usual, never sent |
+| With a service that is down, `accuracy --ai` waited minutes for every photo | a pretend service that always answers 500: no end after 150 s | three tries instead of five when it is down; given up after six photos without one answer, as the workflow does |
+| Stopping a run could wait two minutes for a pause to end | reading | pauses end within a tenth of a second of a stop. A request already sent is still waited for |
+| About 600 English names in GBIF belong to two or more species ("Slate Flash"), which would share a folder | counted | the folder carries the scientific name too when the English one is shared |
+| A butterfly's own name could be taken for a bird's other name ("Common Raven") | counted: 5 names | every group's own names are tried before anyone's other names |
+| The Windows report would garble accented names | reading | the script sets UTF-8 |
+
+Checked and in order: the input stays byte-identical through the whole workflow; no path, GPS or key in any log or
+message; keys are only read from the environment, sent only to the address chosen and never follow a redirect; model
+names and addresses cannot change where a request goes; no `unwrap`, `expect` or `panic` outside tests; every file of
+a pack is checked before use; the build reads only pinned sources; `cargo deny`, `cargo audit`, `reuse lint` clean.
+
+**Known and left:** GBIF lists some species twice under two scientific names, which splits their probability, so those
+are left to check more often. `Pack::open` checks every file at each start (about two seconds). A crop around an animal
+can still show a person beside it.

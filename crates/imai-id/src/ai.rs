@@ -12,6 +12,7 @@
 //! `OpenAI` began and nearly everyone else, open models included, now speaks.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -26,6 +27,7 @@ pub const SENT_EDGE: usize = 1024;
 /// Context around the subject, as a fraction of its size.
 const CONTEXT: f64 = 0.35;
 const TRIES: u32 = 5;
+const TRIES_WHEN_DOWN: u32 = 3;
 
 /// How a service is spoken to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -556,10 +558,14 @@ impl Ai {
         Ok(names)
     }
 
-    fn wait(&self) {
-        let until = self.pause.lock().ok().and_then(|p| *p);
-        if let Some(left) = until.and_then(|t| t.checked_duration_since(Instant::now())) {
-            std::thread::sleep(left);
+    /// Waits out a pause, in short naps so that a stop is noticed.
+    fn wait(&self, stop: &AtomicBool) {
+        while !stop.load(Ordering::Relaxed) {
+            let until = self.pause.lock().ok().and_then(|p| *p);
+            let Some(left) = until.and_then(|t| t.checked_duration_since(Instant::now())) else {
+                return;
+            };
+            std::thread::sleep(left.min(Duration::from_millis(100)));
         }
     }
 
@@ -705,18 +711,26 @@ fn understand(form: Form, h: &Heard, back_off: Duration) -> Reply {
 }
 
 impl SecondOpinion for Ai {
-    fn ask(&self, q: &Question) -> Result<Answer, NoAnswer> {
+    fn ask(&self, q: &Question, stop: &AtomicBool) -> Result<Answer, NoAnswer> {
         if self.model.is_empty() {
             return Err(NoAnswer::Refused("no model was chosen".into()));
         }
         let body = self.body(q).to_string();
         let mut back_off = Duration::from_secs(3);
         let mut last = String::new();
-        for _ in 0..TRIES {
-            self.wait();
+        for tried in 1..=TRIES {
+            // Too many requests pass with patience; a service that is down seldom does.
+            let mut patience = TRIES_WHEN_DOWN;
+            self.wait(stop);
+            if stop.load(Ordering::Relaxed) {
+                return Err(NoAnswer::Failed("stopped".into()));
+            }
             let reply = match self.send(body.as_bytes()) {
                 Ok(h) => {
                     last = format!("it answered {}", h.status);
+                    if h.status == 429 {
+                        patience = TRIES;
+                    }
                     understand(self.form, &h, back_off)
                 }
                 // A program on this computer that is not running will not start by waiting.
@@ -734,6 +748,7 @@ impl SecondOpinion for Ai {
             match reply {
                 Reply::Answer(a) => return Ok(a),
                 Reply::No(n) => return Err(n),
+                Reply::Later(_) if tried >= patience => break,
                 Reply::Later(d) => self.hold(d),
             }
             back_off = (back_off * 2).min(Duration::from_mins(1));
@@ -754,6 +769,7 @@ mod tests {
     use super::*;
 
     const WAIT: Duration = Duration::from_secs(3);
+    static GO_ON: AtomicBool = AtomicBool::new(false);
     const BIRD: &str = "{\"kind\": \"bird\", \"common_name\": \"Shikra\", \"confidence\": 0.9}";
 
     fn heard(status: u16, text: &str) -> Heard {
@@ -844,7 +860,7 @@ mod tests {
         ] {
             let (base, t) = serve(vec![(200, "", reply.to_string())]);
             let ai = Ai::new(service(key).unwrap(), Some(&base), Some("k3y"), None).unwrap();
-            let a = ai.ask(&question()).unwrap();
+            let a = ai.ask(&question(), &GO_ON).unwrap();
             assert_eq!((a.kind.as_str(), a.species.len()), ("bird", 1), "{key}");
             let sent = t.join().unwrap().remove(0);
             assert!(sent.starts_with(path), "{key}: {sent}");
@@ -875,7 +891,7 @@ mod tests {
             let shown = body.clone();
             let (base, t) = serve(vec![(status, extra, body)]);
             let ai = Ai::at(&base, Some("k"), Some("m")).unwrap();
-            let e = ai.ask(&question()).unwrap_err();
+            let e = ai.ask(&question(), &GO_ON).unwrap_err();
             let got = match e {
                 NoAnswer::Refused(_) => "refused",
                 NoAnswer::QuotaUsedUp => "quota",
@@ -884,6 +900,21 @@ mod tests {
             assert_eq!(got, want, "{status} {shown}");
             assert_eq!(t.join().unwrap().len(), 1, "{status}: asked once");
         }
+    }
+
+    #[test]
+    fn a_stop_is_noticed_while_waiting() {
+        let (base, t) = serve(vec![(503, "", String::new())]);
+        let ai = Ai::at(&base, None, Some("m")).unwrap();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let asked = s.spawn(|| ai.ask(&question(), &stop));
+            t.join().unwrap(); // answered "busy": now it waits three seconds
+            let since = Instant::now();
+            stop.store(true, Ordering::Relaxed);
+            assert!(asked.join().unwrap().is_err());
+            assert!(since.elapsed() < Duration::from_secs(2));
+        });
     }
 
     #[test]
@@ -902,7 +933,7 @@ mod tests {
         )
         .unwrap();
         let t = Instant::now();
-        let e = ai.ask(&question()).unwrap_err();
+        let e = ai.ask(&question(), &GO_ON).unwrap_err();
         assert!(
             e.is_final() && e.to_string().contains("is it running"),
             "{e}"

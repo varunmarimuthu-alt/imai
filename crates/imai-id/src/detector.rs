@@ -111,7 +111,40 @@ fn candidates(
         .collect()
 }
 
-/// Animals in the photo, most confident first, boxes in the photo's pixels.
+/// What the detector saw.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Seen {
+    /// Animals, most confident first, boxes in the photo's pixels.
+    pub animals: Vec<Detection>,
+    /// No animal, but perhaps a person.
+    pub person: bool,
+}
+
+/// `MegaDetector`'s class for people.
+const PERSON: usize = 1;
+/// Low on purpose: it only keeps a photo from being sent to an AI.
+const PERHAPS_PERSON: f32 = 0.15;
+
+fn sees_person(outs: &[(String, Tensor)], spec: &DetectorSpec) -> bool {
+    if spec.layout == "e2e" {
+        return outs.first().is_some_and(|(_, t)| {
+            t.data
+                .as_chunks::<6>()
+                .0
+                .iter()
+                .any(|r| r[4] >= PERHAPS_PERSON && (r[5] - 1.0).abs() < 0.5)
+        });
+    }
+    output(outs, "scores").is_some_and(|s| {
+        let classes = s.shape.last().copied().unwrap_or(0);
+        classes > PERSON
+            && s.data
+                .chunks_exact(classes)
+                .any(|r| r[PERSON] >= PERHAPS_PERSON)
+    })
+}
+
+/// Looks for animals in the photo.
 ///
 /// # Errors
 /// If the model fails.
@@ -121,14 +154,14 @@ pub fn detect(
     spec: &DetectorSpec,
     threshold: f32,
     iou: f32,
-) -> Result<Vec<Detection>, IdError> {
+) -> Result<Seen, IdError> {
     let (x, scale, (px, py)) = letterbox(img, spec.size, spec.pad, spec.channels == "BGR");
     let input = Tensor::new(vec![1, 3, spec.size, spec.size], x)
         .ok_or_else(|| IdError::Model("detector input".into()))?;
     let outs = model.run(&input)?;
     #[allow(clippy::cast_precision_loss)] // image sizes
     let (w, h) = (img.width as f64, img.height as f64);
-    Ok(candidates(&outs, spec, threshold, iou)
+    let animals: Vec<Detection> = candidates(&outs, spec, threshold, iou)
         .into_iter()
         .filter_map(|(b, score)| {
             let f = |v: f32, p: f64, lim: f64| ((f64::from(v) - p) / scale).clamp(0.0, lim);
@@ -140,7 +173,9 @@ pub fn detect(
             );
             (bb.2 - bb.0 >= 2.0 && bb.3 - bb.1 >= 2.0).then_some(Detection { bbox: bb, score })
         })
-        .collect())
+        .collect();
+    let person = animals.is_empty() && sees_person(&outs, spec);
+    Ok(Seen { animals, person })
 }
 
 /// The animal the photographer meant: the most confident one under the focus point, else the
@@ -197,9 +232,27 @@ mod tests {
                 .unwrap(),
             )]
         });
-        let d = detect(&mut m, &img, &spec("e2e"), 0.2, 0.5).unwrap();
-        assert_eq!(d.len(), 1);
-        assert_eq!(d[0].bbox, (20.0, 8.0, 60.0, 48.0));
+        let seen = detect(&mut m, &img, &spec("e2e"), 0.2, 0.5).unwrap();
+        assert_eq!(seen.animals.len(), 1);
+        assert_eq!(seen.animals[0].bbox, (20.0, 8.0, 60.0, 48.0));
+        assert!(!seen.person, "an animal beside a person is an animal");
+        // With the animal's row gone, the person is what is left.
+        let seen = detect(&mut m, &img, &spec("e2e"), 0.95, 0.5).unwrap();
+        assert!(seen.animals.is_empty() && seen.person);
+    }
+
+    #[test]
+    fn a_person_is_noticed_in_the_other_layout_too() {
+        let img = Rgb::filled(64, 64, [0, 0, 0]);
+        let mut m = FnModel(|_: &Tensor| {
+            let t = |s: Vec<usize>, d: Vec<f32>| Tensor::new(s, d).unwrap();
+            vec![
+                ("boxes".into(), t(vec![1, 1, 4], vec![1.0, 1.0, 30.0, 30.0])),
+                ("scores".into(), t(vec![1, 1, 3], vec![0.05, 0.85, 0.0])),
+            ]
+        });
+        let seen = detect(&mut m, &img, &spec("boxes_scores"), 0.2, 0.5).unwrap();
+        assert!(seen.animals.is_empty() && seen.person);
     }
 
     #[test]
@@ -223,7 +276,9 @@ mod tests {
                 ),
             ]
         });
-        let d = detect(&mut m, &img, &spec("boxes_scores"), 0.2, 0.5).unwrap();
+        let d = detect(&mut m, &img, &spec("boxes_scores"), 0.2, 0.5)
+            .unwrap()
+            .animals;
         assert_eq!(
             d.iter().map(|d| d.score).collect::<Vec<_>>(),
             vec![0.9, 0.3]

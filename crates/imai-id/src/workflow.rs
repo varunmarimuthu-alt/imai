@@ -24,11 +24,12 @@ use crate::pack::Group;
 use crate::photo::{self, Photo};
 use crate::places::Place;
 use crate::second::{Question, SecondOpinion, weigh};
+use crate::taxonomy::Species;
 
 /// A first frame this sure needs no other frame.
 const SETTLED: f32 = 0.90;
 /// Failures in a row, with no answer yet, before the second opinion is given up.
-const GIVE_UP: usize = 6;
+pub const GIVE_UP: usize = 6;
 
 /// Makes the picture sent for a second opinion from the photo and the subject's box.
 pub type MakeJpeg<'a> = &'a (dyn Fn(&Photo, &Identification) -> Option<Vec<u8>> + Sync);
@@ -176,9 +177,9 @@ pub fn wide_place(loc: &Locality, p: &Place) -> String {
 }
 
 /// Worth asking about: an animal the offline engine did not settle. A photo with nothing in it
-/// is not sent.
-fn worth_asking(id: &Identification) -> bool {
-    id.status == Status::Check
+/// is not sent, nor one that may show a person.
+pub fn worth_asking(id: &Identification) -> bool {
+    id.status == Status::Check && !id.perhaps_person
 }
 
 /// Identifies `moments` (each its photos, best first).
@@ -357,7 +358,7 @@ fn ask(
                 while !stop.load(Ordering::Relaxed) {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(w) = waiting.get(i) else { return };
-                    let reply = who.ask(&w.question);
+                    let reply = who.ask(&w.question, stop);
                     // Decided here, not where the answers are read, so no thread asks on.
                     match &reply {
                         Ok(_) => {
@@ -428,10 +429,20 @@ pub fn folder(id: &Identification) -> Option<String> {
         Subject::Species(g) => Some(format!(
             "{}/{}",
             g.name(),
-            safe(&id.best()?.species.common)?
+            species_folder(&id.best()?.species)?
         )),
         Subject::Insect { .. } => Some("Insects".into()),
         _ => None,
+    }
+}
+
+/// The English name; with the scientific one when another species has the same ("Slate Flash
+/// (Rapala manea)"), so two species never share a folder.
+fn species_folder(s: &Species) -> Option<String> {
+    if s.shared_name && s.common != s.scientific {
+        safe(&format!("{} ({})", s.common, s.scientific))
+    } else {
+        safe(&s.common)
     }
 }
 

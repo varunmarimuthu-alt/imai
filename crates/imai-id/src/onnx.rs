@@ -249,11 +249,13 @@ impl Model for OnnxModel {
 }
 
 impl ModelLoader for OnnxLoader {
-    fn load(&self, path: &Path, input: &str) -> Result<Box<dyn Model>, IdError> {
+    fn load(&self, path: &Path, input: &str, processor: bool) -> Result<Box<dyn Model>, IdError> {
+        // An int8 model on DirectML takes seconds for each crop, on the processor about one.
+        let device = if processor { Device::Cpu } else { self.device };
         Ok(Box::new(OnnxModel::load(
             path,
             input,
-            self.device,
+            device,
             self.threads,
         )?))
     }

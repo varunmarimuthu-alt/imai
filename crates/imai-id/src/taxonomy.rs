@@ -22,6 +22,8 @@ pub struct Species {
     pub family: String,
     /// Other English names in use ("Bank Myna" lists differ on spellings and names).
     pub aliases: Vec<String>,
+    /// Another species of the group has the same English name (set by [`Taxonomy::new`]).
+    pub shared_name: bool,
 }
 
 /// Lower case, accents and punctuation gone, single spaces:
@@ -98,6 +100,7 @@ pub struct Taxonomy {
     /// In embedding order.
     pub species: Vec<Species>,
     index: HashMap<String, usize>,
+    other_names: HashMap<String, usize>,
 }
 
 impl Taxonomy {
@@ -105,9 +108,16 @@ impl Taxonomy {
     ///
     /// # Errors
     /// [`IdError::Pack`] if it is empty.
-    pub fn new(species: Vec<Species>) -> Result<Self, IdError> {
+    pub fn new(mut species: Vec<Species>) -> Result<Self, IdError> {
         if species.is_empty() {
             return Err(IdError::Pack("species list is empty".into()));
+        }
+        let mut names: HashMap<String, usize> = HashMap::new();
+        for s in &species {
+            *names.entry(squash(&s.common)).or_default() += 1;
+        }
+        for s in &mut species {
+            s.shared_name = names.get(&squash(&s.common)).is_some_and(|n| *n > 1);
         }
         let mut index = HashMap::new();
         for (i, s) in species.iter().enumerate() {
@@ -121,7 +131,9 @@ impl Taxonomy {
                 }
             }
         }
-        // Other names after every main name, so none of them hides another species.
+        // Other names apart, so none of them hides another species' own name, here or in another
+        // group.
+        let mut other_names = HashMap::new();
         for (i, s) in species.iter().enumerate() {
             for key in s
                 .aliases
@@ -129,10 +141,14 @@ impl Taxonomy {
                 .map(|a| squash(a))
                 .filter(|k| !k.is_empty())
             {
-                index.entry(key).or_insert(i);
+                other_names.entry(key).or_insert(i);
             }
         }
-        Ok(Self { species, index })
+        Ok(Self {
+            species,
+            index,
+            other_names,
+        })
     }
 
     /// From the pack's CSV (`code,common,scientific,order,family`).
@@ -165,6 +181,7 @@ impl Taxonomy {
                     .filter(|a| !a.is_empty())
                     .map(str::to_owned)
                     .collect(),
+                shared_name: false,
             })
             .collect();
         Self::new(species)
@@ -183,6 +200,13 @@ impl Taxonomy {
     /// A species by code, English name or scientific name, tolerant of spelling and punctuation
     /// ("Magpie Robin", "magpie-robin").
     pub fn find(&self, name: &str) -> Option<usize> {
+        self.find_own(name)
+            .or_else(|| self.other_names.get(&squash(name)).copied())
+    }
+
+    /// The same without the species' other English names. To look through several groups, ask
+    /// each for this first.
+    pub fn find_own(&self, name: &str) -> Option<usize> {
         let key = name.trim().to_lowercase();
         self.index
             .get(&key)

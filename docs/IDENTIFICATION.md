@@ -58,7 +58,7 @@ those, to an AI. `imai-cli ai` lists them and `imai-cli ai <name>` lists the mod
 
 An AI elsewhere is sent a crop of the animal at most 1,024 pixels long without any metadata, the region and country,
 the month and Imai's guesses; never the photo, its name, its coordinates or the town. What it may do with them is
-up to its own terms. Ollama passes models whose name ends in `cloud` on to its own servers; Imai says so before asking.
+up to its own terms. A photo that may show a person and no animal is never sent. Ollama passes models whose name ends in `cloud` on to its own servers; Imai says so before asking.
 
 An answer settles a photo only if the species is in the installed lists, is not unusual for the place, and either is
 one of Imai's own guesses (with at least 60% confidence) or is given with at least 90%. Otherwise the photo stays

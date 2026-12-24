@@ -141,6 +141,9 @@ pub struct Identification {
     pub found_by: FoundBy,
     /// Animals the detector found.
     pub animals_in_frame: usize,
+    /// The detector saw no animal but perhaps a person (monkeys are often taken for one). Such a
+    /// photo is named here as usual but never sent to anyone.
+    pub perhaps_person: bool,
     /// Why it is "check", in words.
     pub note: String,
     /// Whether the best guess is on the place's list (`None` without a place).
@@ -159,6 +162,7 @@ impl Identification {
             bbox: None,
             found_by: FoundBy::None,
             animals_in_frame: 0,
+            perhaps_person: false,
             note: note.into(),
             expected_here: None,
             embedding: Vec::new(),
@@ -311,11 +315,11 @@ pub struct RouterModel {
 
 /// Loads models from files (ONNX Runtime in the app, fakes in tests).
 pub trait ModelLoader {
-    /// Loads one model.
+    /// Loads one model. `processor`: it must not go to the graphics card.
     ///
     /// # Errors
     /// [`IdError::Model`] if it cannot be loaded.
-    fn load(&self, path: &Path, input: &str) -> Result<Box<dyn Model>, IdError>;
+    fn load(&self, path: &Path, input: &str, processor: bool) -> Result<Box<dyn Model>, IdError>;
 }
 
 /// The engine: shared models, the router and every ready group.
@@ -378,9 +382,16 @@ impl Engine {
             String::from_utf8(read(name)?)
                 .map_err(|_| IdError::Pack(format!("{name} is not UTF-8")))
         };
-        let encoder = loader.load(&pack.path(&m.encoder.file), &m.encoder.input)?;
+        let encoder = loader.load(
+            &pack.path(&m.encoder.file),
+            &m.encoder.input,
+            m.encoder.int8,
+        )?;
         let detector = match &m.detector {
-            Some(d) => Some((loader.load(&pack.path(&d.file), &d.input)?, d.clone())),
+            Some(d) => Some((
+                loader.load(&pack.path(&d.file), &d.input, false)?,
+                d.clone(),
+            )),
             None => None,
         };
         let router = match (&m.router, &pack.router) {
@@ -444,6 +455,17 @@ impl Engine {
     /// Groups that can name species.
     pub fn groups(&self) -> Vec<Group> {
         self.groups.keys().copied().collect()
+    }
+
+    /// A species of any ready group by name: every group's own names before anyone's others (a
+    /// butterfly called Common Raven is not looked for among the birds' nicknames first).
+    pub fn find(&self, name: &str) -> Option<(Group, usize)> {
+        let own = |(g, m): (&Group, &GroupModel)| Some((*g, m.taxonomy.find_own(name)?));
+        let any = |(g, m): (&Group, &GroupModel)| Some((*g, m.taxonomy.find(name)?));
+        self.groups
+            .iter()
+            .find_map(own)
+            .or_else(|| self.groups.iter().find_map(any))
     }
 
     /// A ready group.
@@ -514,9 +536,15 @@ impl Engine {
         Some(r)
     }
 
-    /// Where the encoder runs.
+    /// Where the models run.
     pub fn device(&self) -> String {
-        self.encoder.device()
+        let naming = self.encoder.device();
+        match self.detector.as_ref().map(|d| d.0.device()) {
+            Some(finding) if finding != naming => {
+                format!("{finding} (finding the animal) and {naming} (naming it)")
+            }
+            _ => naming,
+        }
     }
 
     /// Embeddings of crops, each the mean of the crop and its mirror image, normalised.
@@ -572,12 +600,13 @@ impl Engine {
         #[allow(clippy::cast_precision_loss)] // image sizes
         let (w, h) = (img.width as f64, img.height as f64);
         let fpx = focus.map(|(x, y)| (x * w, y * h));
-        let dets: Vec<Detection> = match &mut self.detector {
+        let seen = match &mut self.detector {
             Some((m, spec)) => {
                 detector::detect(m.as_mut(), img, spec, cfg.detector_threshold, 0.5)?
             }
-            None => Vec::new(),
+            None => detector::Seen::default(),
         };
+        let dets: Vec<Detection> = seen.animals;
         if let Some(subject) = detector::choose_subject(&dets, fpx) {
             let region = square_around(subject.bbox, img.width, img.height, cfg.crop_padding, 64.0);
             let emb = self.embed(&[crop(img, region)])?.remove(0);
@@ -630,6 +659,7 @@ impl Engine {
         }
         let mut r = best.map_or_else(|| Identification::nothing("no animal found"), |b| b.1);
         not_without_asking(&mut r);
+        r.perhaps_person = seen.person;
         Ok(r)
     }
 
@@ -647,6 +677,7 @@ impl Engine {
         r.bbox = id.bbox;
         r.found_by = id.found_by;
         r.animals_in_frame = id.animals_in_frame;
+        r.perhaps_person = id.perhaps_person;
         not_without_asking(&mut r);
         r
     }
@@ -742,6 +773,7 @@ impl Engine {
             bbox: None,
             found_by: FoundBy::None,
             animals_in_frame: 0,
+            perhaps_person: false,
             note: if status == Status::Identified {
                 String::new()
             } else {
