@@ -214,6 +214,20 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
+/// Each label once, in order of first appearance, with the best of its prompts' logits: a label
+/// may have several prompts (a dragonfly and a beetle are both "other insect"), and a photo
+/// needs to match only one of them.
+fn best_per_label<'a>(labels: &'a [String], logits: &[f32]) -> Vec<(&'a str, f32)> {
+    let mut out: Vec<(&str, f32)> = Vec::new();
+    for (label, &v) in labels.iter().zip(logits) {
+        match out.iter_mut().find(|(l, _)| *l == label.as_str()) {
+            Some(known) => known.1 = known.1.max(v),
+            None => out.push((label, v)),
+        }
+    }
+    out
+}
+
 /// Indices of the `k` largest values, largest first (ties: lower index first).
 fn top(p: &[f32], k: usize) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..p.len()).collect();
@@ -263,7 +277,7 @@ impl GroupModel {
 
 /// The router's prompts and the insect orders.
 pub struct RouterModel {
-    /// Labels.
+    /// One label per prompt; a label with several prompts appears several times.
     pub labels: Vec<String>,
     /// Their text embeddings, normalised.
     pub text: Matrix,
@@ -584,37 +598,40 @@ impl Engine {
                 let logits: Vec<f32> = (0..r.text.rows)
                     .map(|i| dot(r.text.row(i), emb) * ls)
                     .collect();
-                let p = softmax(&logits);
-                let shown: Vec<(String, f32)> = top(&p, 3)
-                    .into_iter()
-                    .map(|i| (r.labels[i].clone(), p[i]))
-                    .collect();
-                let mut order = top(&p, p.len());
-                if detected {
-                    order.retain(|&i| route_of(&r.labels[i]) != Route::Nothing);
-                }
-                let total: f32 = order.iter().map(|&i| p[i]).sum::<f32>().max(1e-12);
-                let ranked: Vec<(Route, f32)> = order
+                let labels = best_per_label(&r.labels, &logits);
+                let p = softmax(&labels.iter().map(|l| l.1).collect::<Vec<_>>());
+                let order = top(&p, p.len());
+                let shown: Vec<(String, f32)> = order
                     .iter()
-                    .map(|&i| (route_of(&r.labels[i]), p[i] / total))
+                    .take(3)
+                    .map(|&i| (labels[i].0.to_owned(), p[i]))
                     .collect();
+                // One entry per route: "moth" and "other insect" both lead to the insect orders,
+                // so a split between them is no doubt about the group.
+                let mut ranked: Vec<(Route, f32)> = Vec::new();
+                for &i in &order {
+                    let rt = route_of(labels[i].0);
+                    if detected && rt == Route::Nothing {
+                        continue;
+                    }
+                    match ranked.iter_mut().find(|(c, _)| *c == rt) {
+                        Some(known) => known.1 += p[i],
+                        None => ranked.push((rt, p[i])),
+                    }
+                }
+                let total = ranked.iter().map(|x| x.1).sum::<f32>().max(1e-12);
+                for x in &mut ranked {
+                    x.1 /= total;
+                }
+                ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
                 let (p1, p2) = (
                     ranked.first().map_or(0.0, |x| x.1),
                     ranked.get(1).map_or(0.0, |x| x.1),
                 );
                 let sure = p1 >= cfg.sure_probability && p1 - p2 >= cfg.sure_margin;
                 // Unsure between two groups: score both and keep the better.
-                let take = if sure { 1 } else { 2 };
-                let mut cands: Vec<(Route, f32)> = Vec::new();
-                for (rt, pr) in ranked {
-                    if cands.len() == take {
-                        break;
-                    }
-                    // Moths and "other insect" are one route; do not count it twice.
-                    if !cands.iter().any(|(c, _)| *c == rt) {
-                        cands.push((rt, pr));
-                    }
-                }
+                ranked.truncate(if sure { 1 } else { 2 });
+                let cands = ranked;
                 (shown, cands, sure)
             }
         };

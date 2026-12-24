@@ -306,3 +306,39 @@ fn a_format_1_pack_is_birds_only() {
     assert_eq!(r.status, Status::Identified);
     assert_eq!(r.route.len(), 0);
 }
+
+#[test]
+fn a_split_between_moth_and_other_insect_is_no_doubt() {
+    let e5 = add(&add(&e(5), &e(6), 1.0), &e(10), 1.0);
+    let mut eng = engine([e5, e(0), e(0)], true, true);
+    let r = eng.identify(&red(), None, &none()).unwrap();
+    assert!(matches!(&r.subject, Subject::Insect { order, .. } if order == "Odonata"));
+    assert_eq!(r.status, Status::Identified, "{:?}", r.route);
+}
+
+#[test]
+fn a_label_with_several_prompts_needs_only_one_to_match() {
+    let mut router = router();
+    // A second "bird" prompt, on its own direction.
+    router.labels.push("bird".into());
+    router.text.data.extend(e(8 + 5));
+    router.text.rows += 1;
+    let mut groups = BTreeMap::new();
+    groups.insert(
+        Group::Birds,
+        GroupModel::new(taxonomy(&["Pitta", "Robin"]), matrix(&[e(13), e(12)])).unwrap(),
+    );
+    let mut eng = Engine::new(
+        EngineConfig::default(),
+        encoder([e(13), e(0), e(0)]),
+        spec(),
+        Some(detector(true)),
+        Some(router),
+        groups,
+        BTreeMap::new(),
+    );
+    let r = eng.identify(&red(), None, &none()).unwrap();
+    assert_eq!(r.best().unwrap().species.common, "Pitta");
+    assert_eq!(r.status, Status::Identified);
+    assert_eq!(r.route.iter().filter(|(l, _)| l == "bird").count(), 1);
+}
