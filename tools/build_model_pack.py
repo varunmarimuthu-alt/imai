@@ -6,9 +6,9 @@
   python tools/build_model_pack.py --sources sources --out modelpack --version models-v3
 
 Inputs, all in the snapshot folder (made by tools/snapshot_sources.py; origins and licences in its sources.json):
-  * MegaDetector V6 MIT YOLOv9-compact and the BioCLIP 2 image encoder, ONNX (both MIT)
+  * MegaDetector v5a and the BioCLIP 2 image encoder, ONNX (both MIT)
   * the BioCLIP 2 text encoder (MIT), used here only to embed names
-  * birds: the species list of Imai's models-v2 (eBird/Clements taxonomy)
+  * birds: AviList's living species (CC BY 4.0), with eBird's English names and codes
   * mammals, reptiles, butterflies (Papilionoidea), amphibians: accepted species of the GBIF Backbone Taxonomy
     (CC BY 4.0), with English names from GBIF where they exist, else the scientific name
   * species per country from GBIF occurrence records; towns from GeoNames (CC BY 4.0); the test photos
@@ -30,6 +30,7 @@ import csv
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import sys
@@ -41,11 +42,14 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "legacy"))  # the 1.x app (imai.birdid) lives in legacy/
+from snapshot_sources import BIRD_FIELDS, BIRDS, DETECTOR, ZENODO_RECORD, log, sha256  # noqa: E402
 from snapshot_sources import GROUPS as SOURCE_GROUPS  # noqa: E402
-from snapshot_sources import ZENODO_RECORD, log, sha256  # noqa: E402
+
+DETECTOR_SOURCE = "MegaDetector v5a (MIT), github.com/agentmorris/MegaDetector, exported to ONNX"
 
 PROMPT = "a photo of Animalia Chordata Aves {order} {family} {scientific} with common name {common}."
 
+CROP_PADDING = 0.4                            # as imai-id (EngineConfig::crop_padding)
 GROUPS = tuple(SOURCE_GROUPS)                 # besides birds
 OFF_BY_DEFAULT = ("amphibians",)
 
@@ -157,7 +161,7 @@ def check_sources(src: str) -> dict:
     """The snapshot's index, after checking every file against it."""
     with open(os.path.join(src, "sources.json"), encoding="utf-8") as f:
         index = json.load(f)
-    entries = {**index["files"], "birds-species.csv": index["bird_list"]}
+    entries = index["files"]
     wrong = [n for n, e in entries.items()
              if not os.path.exists(os.path.join(src, n)) or sha256(os.path.join(src, n)) != e["sha256"]]
     if wrong:
@@ -202,14 +206,59 @@ def session(path: str):
 
 # ------------------------------------------------------------------ species
 def species_rows(src: str) -> list[dict[str, str]]:
-    with open(os.path.join(src, "birds-species.csv"), newline="", encoding="utf-8") as f:
-        rows = [{k: r[k] for k in ("code", "common", "scientific", "order", "family")} for r in csv.DictReader(f)]
+    with open(os.path.join(src, BIRDS), newline="", encoding="utf-8") as f:
+        rows = [{k: r[k] for k in BIRD_FIELDS} for r in csv.DictReader(f)]
     if not 9000 <= len(rows) <= 13000 or not all(r["code"] and r["common"] and r["scientific"] for r in rows):
         raise SystemExit(f"the bird list looks wrong ({len(rows)} rows)")
     if len({r["code"] for r in rows}) != len(rows):
         raise SystemExit("duplicate species codes")
     log(len(rows), "birds, e.g.", rows[0], rows[len(rows) // 2])
     return rows
+
+
+def stem(scientific: str) -> str:
+    """The species part without its Latin ending: badius and badia are one bird under two genera."""
+    return re.sub(r"(us|um|a|is|e|er|ra|rum|i|ii|os|on)$", "", scientific.split()[-1])
+
+
+def link_birds(rows: list[dict[str, str]], names: list[tuple[str, int, bool]]) -> dict[int, list[int]]:
+    """GBIF species key -> indices into `rows`. `names`: (name, key, accepted) from GBIF's backbone.
+
+    First by name. Then, because checklists move species between genera (the Shikra, Accipiter badius to GBIF, is
+    Tachyspiza badia to AviList) and a bird that misses its country's list would wrongly look unusual there: a
+    GBIF species no bird claimed goes to the one bird of the same family with the same species name, whatever its
+    ending. The family is known from the other birds GBIF keeps in that genus. No single match, no link."""
+    accepted = {n: k for n, k, ok in names if ok}
+    synonyms = {n: k for n, k, ok in names if not ok}
+    known: dict[int, set[str]] = {}
+    for n, k, _ok in names:
+        known.setdefault(k, set()).add(n)
+    links: dict[int, list[int]] = {}
+    for i, r in enumerate(rows):
+        k = accepted.get(r["scientific"]) or synonyms.get(r["scientific"])
+        if k:
+            links.setdefault(k, []).append(i)
+    families: dict[str, set[str]] = {}
+    for r in rows:
+        families.setdefault(r["scientific"].split()[0], set()).add(r["family"])
+    for k, idx in links.items():
+        for n in known[k]:
+            families.setdefault(n.split()[0], set()).update(rows[i]["family"] for i in idx)
+    by_stem: dict[str, list[int]] = {}
+    for i, r in enumerate(rows):
+        by_stem.setdefault(stem(r["scientific"]), []).append(i)
+    for name, k in accepted.items():
+        if k in links:
+            continue
+        # GBIF's own name first, then its synonyms too (old ones are loose: owls were once in Falco).
+        for tried in ({name}, known[k]):
+            fam = set().union(*(families.get(n.split()[0], set()) for n in tried))
+            found = {i for n in tried for i in by_stem.get(stem(n), ()) if rows[i]["family"] in fam}
+            if found:
+                break
+        if len(found) == 1:
+            links[k] = [found.pop()]
+    return links
 
 
 class TextEncoder:
@@ -315,29 +364,17 @@ def prepare_group(group: str, src: str, out: str, index: dict) -> dict:
 
 
 def build_places(rows: list[dict[str, str]], src: str, out: str) -> dict:
-    # 1. eBird species -> GBIF keys
-    accepted: dict[str, int] = {}
-    synonyms: dict[str, int] = {}
+    # 1. the birds' GBIF keys
     with open(os.path.join(src, "gbif-birds-names.csv"), newline="", encoding="utf-8") as f:
-        for r in csv.DictReader(f):
-            (accepted if r["status"] == "accepted" else synonyms)[r["name"]] = int(r["key"])
-    key_rows: list[tuple[int, int]] = []
-    unmatched = []
-    for i, r in enumerate(rows):
-        k = accepted.get(r["scientific"]) or synonyms.get(r["scientific"])
-        if k:
-            key_rows.append((k, i))
-        else:
-            unmatched.append(r["scientific"])
-    rate = len(key_rows) / len(rows)
-    log(f"eBird species matched to GBIF: {rate:.1%}; unmatched e.g. {unmatched[:15]}")
-    if rate < 0.85:
-        raise SystemExit("fewer than 85% of species matched GBIF names")
-    gbif_to_idx: dict[int, list[int]] = {}
-    for k, i in key_rows:
-        gbif_to_idx.setdefault(k, []).append(i)
+        gbif_to_idx = link_birds(rows, [(r["name"], int(r["key"]), r["status"] == "accepted") for r in csv.DictReader(f)])
+    key_rows = sorted((k, i) for k, idx in gbif_to_idx.items() for i in idx)
+    linked = {i for _k, i in key_rows}
+    unmatched = [r["common"] for i, r in enumerate(rows) if i not in linked]
+    log(f"birds matched to GBIF: {len(linked) / len(rows):.1%}; unmatched e.g. {unmatched[:15]}")
+    if len(linked) < 0.95 * len(rows):
+        raise SystemExit("fewer than 95% of the birds matched GBIF names")
     with open(os.path.join(out, "gbif_keys.csv"), "w", encoding="utf-8") as f:
-        f.write("gbif_key,index\n" + "".join(f"{k},{i}\n" for k, i in sorted(key_rows)))
+        f.write("gbif_key,index\n" + "".join(f"{k},{i}\n" for k, i in key_rows))
 
     # 2. per-country lists
     lists = country_indices(os.path.join(src, "gbif-birds-countries.json"), gbif_to_idx)
@@ -347,6 +384,12 @@ def build_places(rows: list[dict[str, str]], src: str, out: str) -> dict:
     # sanity: India has about 1,350 bird species, Colombia about 1,950; a cap near 1,000 means paging failed
     if not (1100 <= sizes.get("IN", 0) <= 2000 and sizes.get("CO", 0) >= 1500 and 300 <= sizes.get("GB", 0) <= 1300):
         raise SystemExit("country lists look wrong (India, Colombia or Britain out of range)")
+    # Common birds whose genus changed lately: missing here means the names no longer link up.
+    india = {rows[i]["common"] for i in lists["IN"]}
+    lost = [b for b in ("Shikra", "Besra", "Little Ringed Plover", "Yellow Bittern", "Cinnamon Bittern", "Black Bittern",
+                        "White-rumped Shama", "Jerdon's Bushlark", "Indian Pitta") if b not in india]
+    if lost:
+        raise SystemExit(f"missing from India's birds: {lost}")
     with open(os.path.join(out, "country_species.json"), "w", encoding="utf-8") as f:
         json.dump(lists, f, separators=(",", ":"))
 
@@ -479,25 +522,15 @@ def main() -> None:
     places = build_places(rows, src, args.out)
     groups = {g: prepare_group(g, src, args.out, index) for g in wanted}
 
-    # 1. detector
-    det_path, det_man = zoo_model(os.path.join(src, "detector.zip"), args.work)
+    # 1. detector (tools/export_detector.py says what goes in and comes out)
+    det_path = os.path.join(src, DETECTOR)
     det_sess = session(det_path)
-    pre = det_man.get("preprocessing", {})
-    size = int((pre.get("resize") or det_sess.get_inputs()[0].shape[-2:])[0])
-    channels = str(pre.get("channel_order") or pre.get("color_space") or "RGB").upper()
-    if not pre:
-        log("WARNING: detector manifest has no preprocessing section; assuming 640 letterbox, RGB, pad 114")
-    pad = pre.get("pad_value", 114)
-    pad = int(round(pad * 255)) if isinstance(pad, float) and pad <= 1 else int(pad)
-    post = det_man.get("postprocessing", {})
-    if post.get("type") not in ("yolo_e2e", "yolo_nms", None):
-        raise SystemExit(f"detector postprocessing {post.get('type')} is not an in-graph-NMS layout")
-    outs = det_sess.get_outputs()
-    if len(outs) != 1 or outs[0].shape[-1] != 6:
-        raise SystemExit(f"detector output is not [1, K, 6]: {[(o.name, o.shape) for o in outs]}")
-    labels = det_man.get("labels", {})
-    animal = int(next((k for k, v in labels.items() if str(v).lower() == "animal"), 0))
-    spec = DetectorSpec(size, "e2e", "BGR" if channels == "BGR" else "RGB", pad, animal)
+    outs = {o.name for o in det_sess.get_outputs()}
+    if [i.name for i in det_sess.get_inputs()] != ["images"] or outs != {"boxes", "scores"}:
+        raise SystemExit("the detector's input or outputs are not images, boxes and scores")
+    size = int(det_sess.get_inputs()[0].shape[-1])
+    pad, animal = 114, 0
+    spec = DetectorSpec(size, "boxes_scores", "RGB", pad, animal)
     log("detector spec", spec)
 
     # 2. image encoder: the zoo's ONNX must agree with open_clip's own model, then is shrunk to int8
@@ -580,7 +613,7 @@ def main() -> None:
         dets = detect(det_runner, pixels, spec, 0.2)
         h, w = pixels.shape[:2]
         if dets:
-            region = square_around(choose_subject(dets, None).box, w, h, 0.2)
+            region = square_around(choose_subject(dets, None).box, w, h, CROP_PADDING)
         else:                                     # small insects: a crop around the middle
             side = 0.3 * min(w, h)
             region = square_around((w / 2 - side / 2, h / 2 - side / 2, w / 2 + side / 2, h / 2 + side / 2), w, h, 0.0)
@@ -625,16 +658,16 @@ def main() -> None:
     # 4. the slow part: every name's text embedding, birds first (as models-v2, so Imai 1.x reads them)
     prompts = [PROMPT.format(**r).replace("  ", " ") for r in rows]
     text = encode(prompts, "birds")
-    shutil.copy(os.path.join(src, "birds-species.csv"), os.path.join(args.out, "species.csv"))
+    shutil.copy(os.path.join(src, BIRDS), os.path.join(args.out, "species.csv"))
     np.save(os.path.join(args.out, "species_text.npy"), text.astype(np.float16), allow_pickle=False)
     for g, info in groups.items():
         info["_text"] = encode([prompt_for(r) for r in info["_rows"]], g)
         np.save(os.path.join(args.out, info["embeddings"]), info["_text"].astype(np.float16), allow_pickle=False)
 
     # 5. end-to-end check through Imai's own engine code: birds as Imai 1.x, then each group's names
-    taxonomy = Taxonomy(Species(**r) for r in rows)
+    taxonomy = Taxonomy(Species(**{k: v for k, v in r.items() if k != "aliases"}) for r in rows)
     clf = Classifier(enc_runner, text, isize, onnx_mean, onnx_std, logit_scale)
-    engine = Engine(taxonomy, clf, det_runner, EngineConfig(), spec)
+    engine = Engine(taxonomy, clf, det_runner, EngineConfig(crop_padding=CROP_PADDING), spec)
     right = 0
     for pixels, name in photos:
         t = time.perf_counter()
@@ -685,13 +718,13 @@ def main() -> None:
     files = entries(shared_files + bird_files)
     classifier = {"file": "image_encoder.onnx", "input": enc_in, "size": isize, "mean": list(onnx_mean),
                   "std": list(onnx_std), "logit_scale": logit_scale, "precision": encoder_precision}
-    detector = {"file": "detector.onnx", "input": det_sess.get_inputs()[0].name, "size": size, "layout": "e2e",
+    detector = {"file": "detector.onnx", "input": det_sess.get_inputs()[0].name, "size": size, "layout": spec.layout,
                 "channels": spec.channels, "pad": pad, "animal_class": animal}
     built = time.strftime("%Y-%m-%d")
     packs: dict = {
         "shared": {"encoder": classifier, "detector": detector, "gazetteer": "places.csv",
                    "country_names": places["country_names"], "files": entries(shared_files),
-                   "sources": {"detector": f"MDV6-mit-yolov9-c (MIT), zenodo {ZENODO_RECORD}",
+                   "sources": {"detector": DETECTOR_SOURCE,
                                "image_encoder": f"bioclip-2 (MIT), zenodo {ZENODO_RECORD}, quantised {encoder_precision}",
                                "gazetteer": "GeoNames cities1000 (CC BY 4.0)"}},
         "router": {"labels": router_labels, "prompts": [p for _l, p in router], "embeddings": "router_text.npy",
@@ -700,8 +733,8 @@ def main() -> None:
                                           for o in order_labels],
                    "insect_order_embeddings": "insect_orders_text.npy", "files": entries(router_files)},
         "birds": {"species": "species.csv", "embeddings": "species_text.npy", "country_lists": "country_species.json",
-                  "gbif_keys": "gbif_keys.csv", "gbif_taxon_keys": [212], "source": "eBird/Clements taxonomy (species)",
-                  "licence": "eBird/Clements taxonomy, Cornell Lab of Ornithology; see its terms of use at ebird.org",
+                  "gbif_keys": "gbif_keys.csv", "gbif_taxon_keys": [212], "source": "AviList, living species, with eBird's English names and codes",
+                  "licence": "CC-BY-4.0 (AviList Core Team, AviList: The Global Avian Checklist, avilist.org)",
                   "species_count": len(rows), "built": built, "prompt": PROMPT, "enabled_by_default": True,
                   "files": entries(bird_files)},
     }
@@ -715,9 +748,9 @@ def main() -> None:
                  "species_count": len(rows)},
         "detector": detector,
         "places": places,
-        "sources": {"detector": f"MDV6-mit-yolov9-c (MIT), zenodo {ZENODO_RECORD}",
+        "sources": {"detector": DETECTOR_SOURCE,
                     "image_encoder": f"bioclip-2 (MIT), zenodo {ZENODO_RECORD}, quantised {encoder_precision}",
-                    "text": "imageomics/bioclip-2 text encoder via open_clip", "species": "eBird taxonomy (species)"},
+                    "text": "imageomics/bioclip-2 text encoder via open_clip", "species": "AviList (CC BY 4.0)"},
         "files": files,
         "built_from": {"tag": index["tag"], "made": index["made"]},
         "packs": packs,

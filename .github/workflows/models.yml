@@ -6,12 +6,15 @@ name: Build wildlife-ID model pack
 #
 #   snapshot  Fetch every outside source once (Zenodo, Hugging Face, GBIF, GeoNames, Wikimedia), check it, and
 #             publish it as a release of Imai's own (models-sources-N). Needed only to refresh the sources.
-#             Stopped by an outage? Run it again: it carries on from what it already has.
+#             Stopped by an outage? Run it again: it carries on from what it already has. "only" fetches just
+#             those parts, to go with an earlier snapshot (tools/sources.lock.json then names both).
 #   build     Build pack v3 from the snapshot pinned in tools/sources.lock.json, with the network closed, then
 #             check Imai 2's Rust engine on it on Linux and Windows: numeric parity with Imai 1.x's Python
 #             engine on the four Wikimedia bird photos (within 1%), and `imai-cli accuracy` on one photo per
 #             group. A stopped build carries on from the names already embedded. Publishing is a separate
-#             choice: the pack goes out as a pre-release (never "latest") only when asked.
+#             choice: the pack goes out as a pre-release (never "latest") only when asked. Last, the offline
+#             packages are put together (program, ONNX Runtime and every model in one folder) and tried on each
+#             system with nothing else to lean on.
 on:
   pull_request:
     paths: ["tools/**", ".github/workflows/models.yml"]
@@ -30,6 +33,9 @@ on:
         description: "Groups besides birds (build)"
         default: "mammals,reptiles,butterflies,amphibians"
         required: true
+      only:
+        description: "Only these sources, comma-separated: detector, birdlist (snapshot; empty: all)"
+        default: ""
       publish:
         description: "Publish the pack as a pre-release (build)"
         type: boolean
@@ -54,6 +60,7 @@ jobs:
       - run: python tools/test_pack_tools.py
 
   snapshot:
+    name: Source snapshot
     if: github.event_name == 'workflow_dispatch' && inputs.task == 'snapshot'
     needs: tools
     runs-on: ubuntu-22.04
@@ -67,6 +74,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
+      - run: python -m pip install -r tools/requirements-export.txt --extra-index-url https://download.pytorch.org/whl/cpu
       - name: The tag must be a new models-sources-N
         run: |
           [[ "$SOURCES_TAG" =~ ^models-sources-[0-9]+$ ]] || { echo "::error::use a tag like models-sources-1"; exit 1; }
@@ -80,7 +88,9 @@ jobs:
           restore-keys: pack-${{ inputs.tag }}-
       - name: Fetch and check every source
         timeout-minutes: 300
-        run: python tools/snapshot_sources.py --out sources --cache build/snapshot --tag "$SOURCES_TAG"
+        env:
+          ONLY: ${{ inputs.only }}
+        run: python tools/snapshot_sources.py --out sources --cache build/snapshot --tag "$SOURCES_TAG" --only "$ONLY"
       - uses: actions/cache/save@v4
         if: always()
         with:
@@ -93,14 +103,14 @@ jobs:
           cat > notes.md <<'NOTES'
           The outside sources Imai's model packs are built from, kept here so a build never depends on another
           service being up. Imai itself does not use these files. `sources.json` lists each file's origin,
-          licence and checksum: models (MIT), GBIF Backbone Taxonomy and GeoNames (CC BY 4.0), species per
-          country compiled from GBIF.org, and test photos from Wikimedia Commons (credits in `photos.json`
-          inside `testphotos.zip`).
+          licence and checksum: models (MIT), AviList (AviList Core Team, CC BY 4.0), GBIF Backbone Taxonomy and
+          GeoNames (CC BY 4.0), species per country compiled from GBIF.org, and test photos from Wikimedia
+          Commons (credits in `photos.json` inside `testphotos.zip`). A snapshot may hold only some of these.
           NOTES
           find sources -name '*.part' -delete
           gh release create "$SOURCES_TAG" sources/* --prerelease --latest=false --target "$GITHUB_SHA" \
             --title "Model pack sources ($SOURCES_TAG)" --notes-file notes.md
-          { echo 'Pin it in tools/sources.lock.json:'; echo '```'
+          { echo 'Pin it in tools/sources.lock.json, after the snapshots it goes with:'; echo '```'
             echo "{\"tag\": \"$SOURCES_TAG\", \"sha256\": \"$(sha256sum sources/sources.json | cut -d' ' -f1)\"}"
             echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -163,10 +173,10 @@ jobs:
             modelpack/*.npy
           body: |
             Model files for Imai's wildlife identification. Imai downloads the groups you choose; you do not need these.
-            MegaDetector V6 MIT YOLOv9-compact (MIT, Microsoft AI for Good Lab) and the BioCLIP 2 image encoder
-            (MIT, Imageomics Institute), both from the SPARROW model zoo. Birds from the eBird taxonomy; mammals,
-            reptiles, butterflies and amphibians from the GBIF Backbone Taxonomy (CC BY 4.0); country lists from
-            GBIF occurrence data; towns from GeoNames (CC BY 4.0).
+            MegaDetector v5a (MIT, Microsoft and the MegaDetector project) and the BioCLIP 2 image encoder (MIT,
+            Imageomics Institute). Birds from AviList (AviList Core Team, CC BY 4.0); mammals, reptiles,
+            butterflies and amphibians from the GBIF Backbone Taxonomy (CC BY 4.0); country lists from GBIF
+            occurrence data; towns from GeoNames (CC BY 4.0).
 
   check:
     name: Rust engine on the pack (${{ matrix.os }})
@@ -231,3 +241,65 @@ jobs:
             accuracy.json
             accuracy-online.txt
             reference.json
+
+  package:
+    name: Offline package (${{ matrix.os }})
+    needs: check
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: modelpack, path: modelpack }
+      - uses: actions/download-artifact@v4
+        with: { name: testphotos, path: testphotos }
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with: { key: models-package }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: What the window needs to build (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
+      - run: cargo build --release --locked -p imai-app -p imai-cli
+      - name: Put it together
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then pkg=onnxruntime-directml==1.24.4; else pkg=onnxruntime==1.32.0; fi
+          python -m pip install "$pkg"
+          runtime=$(python -c "import onnxruntime, os; print(os.path.dirname(onnxruntime.__file__))")
+          python tools/make_offline_package.py --bin target/release --runtime "$runtime" --pack modelpack --out Imai
+          python -m pip uninstall -y "${pkg%%=*}"
+          ls -la Imai Imai/models
+      - name: Try it as a user would, on nothing but the folder (Linux, no network)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir empty
+          env -i HOME="$PWD/empty" Imai/imai-cli models
+          # In a network of its own with no way out, so anything that tried to go online would fail.
+          printf 'Denver\n' | sudo unshare --net env -i HOME="$PWD/empty" PATH=/usr/bin:/bin Imai/check-my-photos.sh "$PWD/testphotos/groups"
+          grep -q "With the place list" Imai/report.txt
+          sudo rm -f Imai/report.txt
+          test -z "$(ls -A empty)"                      # and it wrote nothing outside its folder
+      - name: Try it as a user would, on nothing but the folder (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          mkdir "%RUNNER_TEMP%\empty"
+          set "LOCALAPPDATA=%RUNNER_TEMP%\empty"
+          Imai\imai-cli.exe models || exit /b 1
+          echo Denver| call "Imai\Check my photos.bat" "%CD%\testphotos\groups"
+          findstr /c:"With the place list" Imai\report.txt || exit /b 1
+          del Imai\report.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Imai-offline-${{ runner.os }}
+          path: Imai/
+          retention-days: 30
+          compression-level: 1

@@ -25,10 +25,11 @@ def orientation(data: bytes) -> int:
 
 
 def main() -> None:
+    from imai.birdid.engine import EngineConfig
     from imai.birdid.imageprep import decode_jpeg
     from imai.birdid.pack import Pack
     pack = Pack.load(sys.argv[1])
-    engine = pack.engine(allow_gpu=False)
+    engine = pack.engine(EngineConfig(crop_padding=0.4), allow_gpu=False)      # Imai 2's context around the subject
     out = []
     for path in sys.argv[2:]:
         with open(path, "rb") as f:

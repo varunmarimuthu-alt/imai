@@ -10,8 +10,11 @@ closed, so an outage elsewhere can delay a refresh of the sources but never brea
 It resumes: finished files are kept, and every GBIF answer is kept in --cache, so a run stopped by an outage
 carries on where it stopped. Species counts and country lists are checked here, before anything slow is built.
 
-The eBird taxonomy is not copied: its terms do not allow republishing it as it is. The bird list is the
-species.csv of Imai's existing models-v2 release, named here by address and checksum.
+A snapshot can also hold only what changed (--only detector,birdlist): tools/sources.lock.json then names
+both snapshots, and tools/get_sources.py puts them together.
+
+Birds come from AviList (CC BY 4.0), which carries eBird's English names and species codes, so folders named
+the eBird way are still understood. The detector is MegaDetector v5a, exported by tools/export_detector.py.
 """
 from __future__ import annotations
 
@@ -33,8 +36,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 UA = {"User-Agent": "Imai source snapshot (github.com/varunmarimuthu-alt/imai)"}
 
 ZENODO_RECORD = "24790698"          # SPARROW model zoo v0.34.0
-ZOO = {"detector.zip": "camera_trap__detector__MDV6-mit-yolov9-c.zip",
-       "encoder.zip": "general__encoder__bioclip-2.zip"}
+ZOO = {"encoder.zip": "general__encoder__bioclip-2.zip"}
+DETECTOR = "detector-mdv5a.onnx"
 HF_MODEL = "imageomics/bioclip-2"
 HF_FILES = ("open_clip_config.json", "open_clip_model.safetensors", "tokenizer.json", "tokenizer_config.json",
             "special_tokens_map.json", "vocab.json", "merges.txt")
@@ -42,7 +45,12 @@ GBIF = "https://api.gbif.org/v1"
 GBIF_BACKBONE = "d7dddbf4-2cf0-4f39-9b2a-bb099caae36c"
 GEONAMES = "https://download.geonames.org/export/dump/"
 GEONAMES_FILES = ("cities1000.zip", "admin1CodesASCII.txt", "countryInfo.txt")
-BIRD_LIST = {"url": "https://github.com/varunmarimuthu-alt/imai/releases/download/models-v2/species.csv"}
+AVILIST = {"url": "https://www.avilist.org/wp-content/uploads/2026/06/AviList-v2025b-10Jun2026-extended.xlsx",
+           "version": "v2025b"}
+BIRDS = "avilist-birds.csv"
+BIRD_FIELDS = ["code", "common", "scientific", "order", "family", "aliases"]
+# Files of earlier snapshots that a newer one replaces.
+REPLACED = {"detector": ["detector.zip"], "birdlist": ["birds-species.csv"]}
 
 # Groups other than birds. "taxa": resolved to GBIF keys here (the backbone has no class Reptilia, so reptiles
 # are its turtles, crocodiles, lizards and snakes). "species" and "country" are the ranges that must hold.
@@ -280,6 +288,93 @@ def snapshot_birds(out: str, gbif: Gbif, codes: list[str]) -> None:
         write_text(lists, json.dumps(got, separators=(",", ":")))
 
 
+def plain(name: str) -> str:
+    return "".join(c for c in name.lower() if c.isalnum())
+
+
+def avilist_rows(sheet) -> list[dict[str, str]]:
+    """AviList's living species from its spreadsheet's rows (the first row that names the columns, then the
+    list). The English name is eBird's, or AviList's own; the others are kept as aliases, so a folder named
+    either way is understood. The code is eBird's species code, or one made from the scientific name."""
+    rows = iter(sheet)
+    head: dict[str, int] = {}
+    for r in rows:
+        cells = [str(c or "").strip() for c in r]
+        if "Taxon_rank" in cells and "Scientific_name" in cells:
+            head = {c: i for i, c in enumerate(cells) if c}
+            break
+    if not head:
+        raise SystemExit("AviList: no row names the columns")
+
+    def column(prefix: str) -> int:
+        """Some columns carry the version they follow (English_name_Clements_v2025)."""
+        found = [i for c, i in head.items() if c == prefix or c.startswith(prefix + "_v")]
+        if len(found) != 1:
+            raise SystemExit(f"AviList: {len(found)} columns named {prefix}")
+        return found[0]
+    at = {k: column(c) for k, c in {
+        "rank": "Taxon_rank", "order": "Order", "family": "Family", "scientific": "Scientific_name",
+        "avilist": "English_name_AviList", "clements": "English_name_Clements", "birdlife": "English_name_BirdLife",
+        "extinct": "Extinct_or_possibly_extinct", "code": "Species_code_Cornell_Lab"}.items()}
+    out = []
+    for r in rows:
+        v = {k: " ".join(str(r[i] if i < len(r) and r[i] is not None else "").split()) for k, i in at.items()}
+        if v["rank"].lower() != "species" or v["extinct"].lower() == "extinct":
+            continue
+        common = v["clements"] or v["avilist"] or v["birdlife"] or v["scientific"]
+        aliases, seen = [], {plain(common)}
+        for a in (v["avilist"], v["birdlife"]):
+            if a and plain(a) not in seen:                 # "Bush Lark" and "Bushlark" are one name to Imai
+                seen.add(plain(a))
+                aliases.append(a)
+        out.append({"code": v["code"] or "avl-" + v["scientific"].lower().replace(" ", "-"), "common": common,
+                    "scientific": v["scientific"], "order": v["order"], "family": v["family"],
+                    "aliases": ";".join(aliases)})
+    codes = {r["code"] for r in out}
+    if not 10500 <= len(out) <= 12000 or len(codes) != len(out) or not all(r["scientific"] and r["family"] for r in out):
+        raise SystemExit(f"AviList looks wrong: {len(out)} living species, {len(codes)} codes")
+    return out
+
+
+def snapshot_birdlist(out: str, work: str) -> None:
+    dest = os.path.join(out, BIRDS)
+    if os.path.exists(dest):
+        return
+    import openpyxl
+    book = os.path.join(work, "avilist.xlsx")
+    if not os.path.exists(book):
+        download(AVILIST["url"], book)
+    sheets = openpyxl.load_workbook(book, read_only=True, data_only=True).worksheets
+    rows = avilist_rows(max(sheets, key=lambda s: s.max_row or 0).iter_rows(values_only=True))
+    log(f"AviList {AVILIST['version']}: {len(rows)} living species, "
+        f"{sum(r['code'].startswith('avl-') for r in rows)} without an eBird code, e.g. {rows[100]}")
+    with open(dest + ".part", "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=BIRD_FIELDS, lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+    os.replace(dest + ".part", dest)
+
+
+def snapshot_detector(out: str, work: str) -> None:
+    """MegaDetector v5a as ONNX: the released checkpoint and YOLOv5's own code, both pinned."""
+    dest = os.path.join(out, DETECTOR)
+    if os.path.exists(dest):
+        return
+    import export_detector as ed
+    checkpoint = os.path.join(work, "md_v5a.0.0.pt")
+    if not os.path.exists(checkpoint):
+        download(ed.CHECKPOINT_URL, checkpoint, "sha256", ed.CHECKPOINT_SHA256)
+    code = os.path.join(work, "yolov5")
+    if not os.path.isdir(code):
+        subprocess.run(["git", "init", "-q", code + ".part"], check=True)
+        retrying("yolov5", lambda: subprocess.run(["git", "-C", code + ".part", "fetch", "-q", "--depth", "1",
+                                                   ed.YOLOV5_URL, ed.YOLOV5_COMMIT], check=True))
+        subprocess.run(["git", "-C", code + ".part", "checkout", "-q", "FETCH_HEAD"], check=True)
+        os.replace(code + ".part", code)
+    subprocess.run([sys.executable, os.path.join(HERE, "export_detector.py"), "--checkpoint", checkpoint,
+                    "--yolov5", code, "--out", dest], check=True)
+
+
 def snapshot_group(group: str, out: str, gbif: Gbif, codes: list[str]) -> list[int]:
     g = GROUPS[group]
     keys = {n: gbif.key(n, rank) for n, rank in g["taxa"]}
@@ -347,8 +442,13 @@ def snapshot_photos(out: str, work: str, name: str, *args: str) -> None:
 def origin(name: str) -> tuple[str, str]:
     """(where a file came from, its licence)."""
     if name in ZOO:
-        who = "Microsoft AI for Good Lab" if name == "detector.zip" else "Imageomics Institute"
-        return f"Zenodo record {ZENODO_RECORD}, {ZOO[name]}", f"MIT ({who})"
+        return f"Zenodo record {ZENODO_RECORD}, {ZOO[name]}", "MIT (Imageomics Institute)"
+    if name == DETECTOR:
+        return "MegaDetector v5a, md_v5a.0.0.pt from github.com/agentmorris/MegaDetector, exported to ONNX by " \
+            "tools/export_detector.py", "MIT (Microsoft and the MegaDetector project)"
+    if name == BIRDS:
+        return f"AviList {AVILIST['version']}, {AVILIST['url']}: living species, selected columns", \
+            "CC-BY-4.0 (AviList Core Team, AviList: The Global Avian Checklist, avilist.org)"
     if name.startswith("bioclip2-"):
         return f"Hugging Face {HF_MODEL}", "MIT (Imageomics Institute)"
     if name.startswith("geonames-"):
@@ -368,8 +468,13 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--cache", required=True, help="GBIF answers and scratch files, kept between runs")
     ap.add_argument("--tag", required=True, help="the release this snapshot is published as")
+    ap.add_argument("--only", default="", help="only these (detector, birdlist), to go with an earlier snapshot")
     args = ap.parse_args()
+    only = [x for x in args.only.split(",") if x]
+    if any(x not in REPLACED for x in only):
+        raise SystemExit(f"--only knows {list(REPLACED)}")
     os.makedirs(args.out, exist_ok=True)
+    os.makedirs(args.cache, exist_ok=True)
     gbif = Gbif(os.path.join(args.cache, "gbif"))
 
     failed: list[str] = []
@@ -384,31 +489,34 @@ def main() -> None:
             log(f"FAILED: {name}: {ex!r}")
             failed.append(name)
 
-    step("geonames", lambda: snapshot_geonames(args.out))
-    step("models", lambda: snapshot_zoo(args.out))
-    step("text model", lambda: snapshot_text_model(args.out))
-    codes = result.get("geonames")
-    if codes:
-        for group in GROUPS:
-            step(group, lambda group=group: snapshot_group(group, args.out, gbif, codes))
-        step("birds", lambda: snapshot_birds(args.out, gbif, codes))
-    step("photos", lambda: snapshot_photos(args.out, args.cache, "testphotos.zip"))
-    # Extra photos only help tune the router; without them the snapshot is still complete.
-    step("more photos", lambda: snapshot_photos(args.out, args.cache, "testphotos-extra.zip", "--extra"))
-    log(f"GBIF: {gbif.asked} answers fetched, {gbif.kept} already kept")
+    if "detector" in only or not only:
+        step("detector", lambda: snapshot_detector(args.out, args.cache))
+    if "birdlist" in only or not only:
+        step("birdlist", lambda: snapshot_birdlist(args.out, args.cache))
+    if not only:
+        step("geonames", lambda: snapshot_geonames(args.out))
+        step("models", lambda: snapshot_zoo(args.out))
+        step("text model", lambda: snapshot_text_model(args.out))
+        codes = result.get("geonames")
+        if codes:
+            for group in GROUPS:
+                step(group, lambda group=group: snapshot_group(group, args.out, gbif, codes))
+            step("birds", lambda: snapshot_birds(args.out, gbif, codes))
+        step("photos", lambda: snapshot_photos(args.out, args.cache, "testphotos.zip"))
+        # Extra photos only help tune the router; without them the snapshot is still complete.
+        step("more photos", lambda: snapshot_photos(args.out, args.cache, "testphotos-extra.zip", "--extra"))
+        log(f"GBIF: {gbif.asked} answers fetched, {gbif.kept} already kept")
     if failed == ["more photos"]:
         log("going on without the extra photos")
         failed.clear()
     if failed:
         raise SystemExit(f"not finished: {', '.join(failed)}. What was fetched is kept; run again to carry on.")
 
-    birds = fetch(BIRD_LIST["url"])
     names = sorted(n for n in os.listdir(args.out) if n != "sources.json" and not n.endswith(".part"))
     index = {
         "format": 1, "tag": args.tag, "made": time.strftime("%Y-%m-%d"),
-        "taxon_keys": {"birds": [212], **{g: result[g] for g in GROUPS}},
-        "bird_list": {**BIRD_LIST, "sha256": hashlib.sha256(birds).hexdigest(), "bytes": len(birds),
-                      "source": "eBird/Clements taxonomy, Cornell Lab of Ornithology, as in Imai's models-v2"},
+        **({"replaces": sorted(n for x in only for n in REPLACED[x])} if only else
+           {"taxon_keys": {"birds": [212], **{g: result[g] for g in GROUPS}}}),
         "files": {n: {"sha256": sha256(os.path.join(args.out, n)), "bytes": os.path.getsize(os.path.join(args.out, n)),
                       "source": origin(n)[0], "licence": origin(n)[1]} for n in names},
     }

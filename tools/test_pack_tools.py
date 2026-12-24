@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -60,7 +61,7 @@ class Internet:
                 return b.getvalue()
             return ("# comment\n" + "".join(f"{c}\tX\t1\tX\tName {c}\n" for c in CODES)).encode()
         if u.netloc == "github.com":
-            return b"code,common,scientific,order,family\nx,X,Genus x,O,F\n"
+            return b"{}"
         raise AssertionError(url)
 
     def gbif(self, path: str, q: dict) -> dict:
@@ -92,6 +93,16 @@ def photos(out: str, _work: str, name: str, *_args: str) -> None:
         z.writestr("photos.json", json.dumps({"parity": [{"path": "parity/a.jpg"}], "groups": {}}))
 
 
+def bird_list(out: str, _work: str) -> None:
+    with open(os.path.join(out, snap.BIRDS), "w") as f:
+        f.write("code,common,scientific,order,family,aliases\n")
+
+
+def detector(out: str, _work: str) -> None:
+    with open(os.path.join(out, snap.DETECTOR), "w") as f:
+        f.write("onnx")
+
+
 def big_files(out: str) -> None:
     for n in [*snap.ZOO, "bioclip2-revision.txt"]:
         with open(os.path.join(out, n), "w") as f:
@@ -106,15 +117,18 @@ class PackTools(unittest.TestCase):
         self.net = Internet()
         for p in (mock.patch("urllib.request.urlopen", self.net), mock.patch("time.sleep"),
                   mock.patch.object(snap, "snapshot_photos", photos), mock.patch.object(snap, "snapshot_zoo", big_files),
-                  mock.patch.object(snap, "snapshot_text_model", lambda _o: None), mock.patch.object(snap, "log"),
+                  mock.patch.object(snap, "snapshot_text_model", lambda _o: None),
+                  mock.patch.object(snap, "snapshot_birdlist", bird_list),
+                  mock.patch.object(snap, "snapshot_detector", detector), mock.patch.object(snap, "log"),
                   mock.patch.object(build, "log"), mock.patch.object(get_sources, "log")):
             p.start()
             self.addCleanup(p.stop)
 
-    def snapshot(self) -> dict:
-        with mock.patch.object(sys, "argv", ["x", "--out", self.out, "--cache", self.cache, "--tag", "t-1"]):
+    def snapshot(self, out: str | None = None, tag: str = "t-1", *more: str) -> dict:
+        out = out or self.out
+        with mock.patch.object(sys, "argv", ["x", "--out", out, "--cache", self.cache, "--tag", tag, *more]):
             snap.main()
-        with open(os.path.join(self.out, "sources.json"), encoding="utf-8") as f:
+        with open(os.path.join(out, "sources.json"), encoding="utf-8") as f:
             return json.load(f)
 
     def test_an_outage_keeps_what_was_fetched_and_the_next_run_carries_on(self) -> None:
@@ -135,7 +149,7 @@ class PackTools(unittest.TestCase):
             self.assertIn("GB", lists, "a country that was down is not left out for good")
             self.assertNotIn("ZZ", lists)
         self.assertEqual(index["taxon_keys"]["reptiles"], [1, 2, 3], "missing names are left out")
-        self.assertNotIn("birds-species.csv", index["files"], "the eBird list is only named, never copied")
+        self.assertIn("CC-BY-4.0", index["files"][snap.BIRDS]["licence"])
 
     def test_a_wrong_count_stops_the_snapshot(self) -> None:
         with mock.patch.dict(KEYS, {"Mammalia": 2}), self.assertRaises(SystemExit) as stop:
@@ -144,8 +158,6 @@ class PackTools(unittest.TestCase):
 
     def test_the_builder_reads_the_snapshot_and_notices_a_changed_file(self) -> None:
         index = self.snapshot()
-        with open(os.path.join(self.out, "birds-species.csv"), "wb") as f:
-            f.write(self.net.answer(index["bird_list"]["url"]))
         self.assertEqual(build.check_sources(self.out)["tag"], "t-1")
         pack = os.path.join(self.tmp.name, "pack")
         os.makedirs(pack)
@@ -165,10 +177,104 @@ class PackTools(unittest.TestCase):
     def test_fetching_the_snapshot_refuses_a_file_that_does_not_match(self) -> None:
         lock = os.path.join(self.tmp.name, "lock.json")
         with open(lock, "w") as f:
-            json.dump({"tag": "t-1", "sha256": "0" * 64}, f)
+            json.dump({"snapshots": [{"tag": "t-1", "sha256": "0" * 64}]}, f)
         with mock.patch.object(sys, "argv", ["x", "--out", self.out, "--lock", lock]), self.assertRaises(OSError):
             get_sources.main()
         self.assertFalse(os.path.exists(os.path.join(self.out, "sources.json")))
+
+    def test_a_later_snapshot_adds_to_an_earlier_one(self) -> None:
+        old, new, both = (os.path.join(self.tmp.name, d) for d in ("old", "new", "both"))
+        self.snapshot(old, "t-1")
+        for name in ("detector.zip", "birds-species.csv"):               # as the first real snapshot had
+            with open(os.path.join(old, name), "w") as f:
+                f.write("old")
+        with mock.patch.object(snap, "origin", lambda n: (n, "x")):
+            self.snapshot(old, "t-1")
+        self.net.calls.clear()
+        index = self.snapshot(new, "t-2", "--only", "detector,birdlist")
+        self.assertFalse(self.net.calls, "nothing else is asked for")
+        self.assertEqual(sorted(index["files"]), sorted([snap.BIRDS, snap.DETECTOR]))
+        with self.assertRaises(SystemExit):
+            self.snapshot(new, "t-2", "--only", "everything")
+
+        def release(url: str, dest: str, algo: str, want: str) -> None:
+            tag, name = url.removeprefix(get_sources.RELEASES).split("/")
+            shutil.copy(os.path.join({"t-1": old, "t-2": new}[tag], name), dest)
+            self.assertEqual(snap.sha256(dest), want)
+        lock = os.path.join(self.tmp.name, "lock.json")
+        with open(lock, "w") as f:
+            json.dump({"snapshots": [{"tag": t, "sha256": snap.sha256(os.path.join(d, "sources.json"))}
+                                     for t, d in (("t-1", old), ("t-2", new))]}, f)
+        with mock.patch.object(sys, "argv", ["x", "--out", both, "--lock", lock]), \
+                mock.patch.object(get_sources, "download", release):
+            get_sources.main()
+        index = build.check_sources(both)
+        self.assertEqual(index["tag"], "t-1+t-2")
+        self.assertIn("mammals", index["taxon_keys"])
+        self.assertNotIn("detector.zip", os.listdir(both), "replaced files are not even fetched")
+        self.assertIn("gbif-mammals-species.csv", index["files"])
+
+    def test_the_bird_list_is_read_from_avilist(self) -> None:
+        head = ["Sequence", "Taxon_rank", "Order", "Family", "Scientific_name", "English_name_AviList",
+                "English_name_Clements_v2025", "English_name_BirdLife_v10", "Extinct_or_possibly_extinct",
+                "Species_code_Cornell_Lab"]
+        rows: list[list] = [["AviList"], head,
+                            [1, "order", "O", None, "O"],
+                            [2, "species", "O", "F", "Genus a", "Jerdon's Bush Lark", "Jerdon's Bushlark", "Jerdon Lark",
+                             None, "jerbus2"],
+                            [3, "species", "O", "F", "Genus gone", "Dodo", "Dodo", None, "Extinct", "dodo1"],
+                            [4, "species", "O", "F", "Genus new", "New Bird", None, None, None, None],
+                            [5, "subspecies", "O", "F", "Genus a a", None, None, None, None, None]]
+        rows += [[9, "species", "O", "F", f"Genus x{i}", f"X{i}", f"X{i}", None, None, f"c{i}"] for i in range(10600)]
+        out = snap.avilist_rows(rows)
+        self.assertEqual(len(out), 10602)
+        self.assertEqual((out[0]["common"], out[0]["aliases"]), ("Jerdon's Bushlark", "Jerdon Lark"))
+        self.assertEqual((out[1]["common"], out[1]["code"]), ("New Bird", "avl-genus-new"))
+        for bad in (rows[:50], rows[2:], [rows[0], [c for c in head if "Clements" not in c], *rows[2:]]):
+            with self.assertRaises(SystemExit):
+                snap.avilist_rows(bad)
+
+    def test_birds_moved_to_another_genus_keep_their_countries(self) -> None:
+        rows = [{"scientific": s, "family": f} for s, f in (
+            ("Accipiter nisus", "Accipitridae"), ("Tachyspiza badia", "Accipitridae"), ("Halcyon badia", "Alcedinidae"),
+            ("Tachyspiza virgata", "Accipitridae"), ("Strix virgata", "Strigidae"), ("Falco tinnunculus", "Falconidae"),
+            ("Bubo bubo", "Strigidae"), ("Aquila alba", "Accipitridae"), ("Milvus albus", "Accipitridae"))]
+        names = [("Accipiter nisus", 1, True), ("Accipiter badius", 2, True), ("Accipiter virgatus", 3, True),
+                 ("Falco virgatus", 3, False), ("Falco tinnunculus", 4, True), ("Bubo bubo", 5, True),
+                 ("Falco bubo", 5, False), ("Accipiter album", 6, True), ("Unknown badius", 7, True)]
+        links = build.link_birds(rows, names)
+        self.assertEqual(links[2], [1], "the Shikra, not the kingfisher of the same name")
+        self.assertEqual(links[3], [3], "the Besra, though owls were once in Falco too")
+        self.assertNotIn(6, links, "two birds fit: no guess")
+        self.assertNotIn(7, links, "a genus nobody knows")
+
+    def test_the_offline_package_holds_everything_and_checks_it(self) -> None:
+        import make_offline_package as mp
+        d = {n: os.path.join(self.tmp.name, n) for n in ("bin", "rt", "pack")}
+        for p in (*d.values(), os.path.join(d["rt"], "capi")):
+            os.makedirs(p, exist_ok=True)
+        for p in ("bin/imai", "bin/imai-cli", "rt/capi/libonnxruntime.so.1", "rt/LICENSE", "rt/ThirdPartyNotices.txt",
+                  "pack/a.onnx", "pack/b.csv", "pack/left-over.txt"):
+            with open(os.path.join(self.tmp.name, p), "w") as f:
+                f.write(p)
+        manifest = {"version": "v", "packs": {g: {"files": {n: {"sha256": snap.sha256(os.path.join(d["pack"], n))}}}
+                                              for g, n in (("shared", "a.onnx"), ("birds", "b.csv"))}}
+
+        def make(name: str) -> str:
+            with open(os.path.join(d["pack"], "manifest.json"), "w") as f:
+                json.dump(manifest, f)
+            out = os.path.join(self.tmp.name, name)
+            with mock.patch.object(sys, "argv", ["x", "--bin", d["bin"], "--runtime", d["rt"], "--pack", d["pack"],
+                                                 "--out", out]), mock.patch("builtins.print"):
+                mp.main()
+            return out
+        out = make("one")
+        self.assertEqual(sorted(os.listdir(os.path.join(out, "models"))), ["a.onnx", "b.csv", "manifest.json"])
+        for n in ("libonnxruntime.so", "LICENSE.txt", "README.txt", "check-my-photos.sh"):
+            self.assertTrue(os.path.exists(os.path.join(out, n)), n)
+        manifest["packs"]["birds"]["files"]["b.csv"]["sha256"] = "0" * 64
+        with self.assertRaises(SystemExit):
+            make("two")
 
     def test_text_embeddings_resume(self) -> None:
         import types

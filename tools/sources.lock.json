@@ -1,4 +1,8 @@
 {
- "tag": "models-sources-1",
- "sha256": "05a5360f1f0cbf29afdb1528c6d8d32ca871bda854bf0b7d3638c585784003b3"
+ "snapshots": [
+  {
+   "tag": "models-sources-1",
+   "sha256": "05a5360f1f0cbf29afdb1528c6d8d32ca871bda854bf0b7d3638c585784003b3"
+  }
+ ]
 }
