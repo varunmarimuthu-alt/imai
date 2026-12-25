@@ -979,7 +979,7 @@ impl ImaiApp {
             }
         }
         if let Some(v) = &mut self.viewer {
-            ui.checkbox(&mut v.show_focus, "Focus point  (F)");
+            ui.checkbox(&mut v.show_focus, "Focus point  (A)");
         }
         ui.separator();
         ui.checkbox(&mut self.show_toolbar, "Toolbar");
