@@ -2709,7 +2709,7 @@ impl ImaiApp {
     /// Closing the Saved summary of a save that ran to the end shows the session scorecard:
     /// culling is done.
     fn close_summary(&mut self) {
-        let finished = self.summary.take().is_some_and(|s| !s.stopped);
+        let finished = self.summary.take().is_some_and(|s| !s.stopped && !s.sorted);
         if finished {
             self.open_scorecard();
         }

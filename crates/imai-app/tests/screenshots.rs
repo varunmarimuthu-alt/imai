@@ -512,5 +512,13 @@ fn screenshots_of_naming() {
         h.step();
         h.step();
         save(&mut h, &format!("{name}-names.png"));
+        let out = tempfile::tempdir().unwrap();
+        h.state_mut().start_save(&ctx, &out.path().join("Keepers"));
+        h.state_mut()
+            .wait_writes(std::time::Duration::from_secs(20));
+        for _ in 0..4 {
+            h.step();
+        }
+        save(&mut h, &format!("{name}-names-sort.png"));
     }
 }

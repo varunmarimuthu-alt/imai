@@ -71,6 +71,23 @@ impl Name {
     }
 }
 
+/// The folder of picks that still need a name.
+pub const TO_NAME: &str = "To name";
+
+impl Name {
+    /// Its folder inside `Picks/`: "Birds/Indian Pitta", "Insects",
+    /// "Other/Tree frog" for a name in no list.
+    pub fn folder(&self) -> Option<String> {
+        let group = match Group::from_key(&self.group) {
+            Some(g) => g.name(),
+            // Named to their order only, so they share one folder.
+            None if self.group == INSECTS => return Some("Insects".into()),
+            None => "Other",
+        };
+        Some(format!("{group}/{}", workflow::safe_name(&self.text())?))
+    }
+}
+
 /// One guess with how likely it is, in per cent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Guess {
@@ -142,6 +159,13 @@ impl Entry {
                 .then(|| self.guesses.first().map(|g| &g.name))
                 .flatten()
         })
+    }
+
+    /// Its folder inside `Picks/`; those still to check share one.
+    pub fn folder(&self) -> String {
+        self.name()
+            .and_then(Name::folder)
+            .unwrap_or_else(|| TO_NAME.to_owned())
     }
 
     /// The user should look at it.
@@ -706,6 +730,25 @@ mod tests {
         assert!(!entry(Outcome::Sure, "Pitta").to_check());
         assert!(entry(Outcome::Check, "Pitta").to_check());
         assert_eq!(entry(Outcome::Check, "Pitta").info(), "Pitta? 72 %");
+    }
+
+    #[test]
+    fn folders_follow_the_name_and_are_safe() {
+        assert_eq!(name("Indian Pitta").folder().unwrap(), "Birds/Indian Pitta");
+        let shared = Name {
+            shared_name: true,
+            ..name("Slate Flash")
+        };
+        assert_eq!(
+            shared.folder().unwrap(),
+            "Birds/Slate Flash (Genus species)"
+        );
+        let typed = |t: &str| Name::typed(t).unwrap().folder();
+        assert_eq!(typed("Tree frog").unwrap(), "Other/Tree frog");
+        assert_eq!(typed("../../etc: x").unwrap(), "Other/etc x");
+        assert_eq!(typed("???"), None);
+        assert_eq!(entry(Outcome::Check, "Pitta").folder(), TO_NAME);
+        assert_eq!(entry(Outcome::Sure, "Pitta").folder(), "Birds/Pitta");
     }
 
     #[test]

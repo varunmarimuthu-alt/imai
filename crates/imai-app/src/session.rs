@@ -251,6 +251,8 @@ pub struct Summary {
     pub card: bool,
     /// Stopped before the end.
     pub stopped: bool,
+    /// Picks were put into species folders, or taken out: not the end of a cull.
+    pub sorted: bool,
 }
 
 impl Summary {
@@ -380,6 +382,8 @@ pub struct Cull {
     /// Marks changed here that no finished save has covered (in live mode the writer covers
     /// them at once, so this only matters in batch mode or without an output folder).
     pub unsaved: bool,
+    /// The species folder each sorted pick's copy is in, by photo id.
+    pub folders: BTreeMap<String, String>,
     /// A batch save in progress, collecting its summary.
     saving: Option<Summary>,
     /// The summary of the last batch save, to show.
@@ -421,6 +425,7 @@ impl Cull {
             copy_rejects,
             sidecars: Sidecars::default(),
             unsaved: false,
+            folders: BTreeMap::new(),
             saving: None,
             summary: None,
             generation: 0,
@@ -518,6 +523,11 @@ impl Cull {
                 self.saving = None;
                 let cleared = self.pointer.cleared.clone();
                 self.book.absorb(doc.entries(), &cleared);
+                self.folders = doc
+                    .photos
+                    .iter()
+                    .filter_map(|(id, p)| Some((id.clone(), p.placed_in()?)))
+                    .collect();
                 self.pointer.output = Some(output.to_string_lossy().into_owned());
                 self.needs_output = false;
                 self.output_error = None;
@@ -730,6 +740,24 @@ impl Cull {
         }
     }
 
+    /// Puts picks into their species folders in the output (`None`: back to the usual place),
+    /// with the same progress, Stop and summary as a save. Returns false without an output
+    /// folder, or while another save runs.
+    pub fn sort(&mut self, items: Vec<(Source, Marks, Option<String>)>, card: bool) -> bool {
+        let Some(w) = &self.worker else { return false };
+        if self.saving.is_some() || items.is_empty() {
+            return false;
+        }
+        w.progress.stop.store(false, Ordering::Relaxed);
+        self.saving = Some(Summary {
+            output: w.output().to_path_buf(),
+            card,
+            sorted: true,
+            ..Summary::default()
+        });
+        self.send(Command::Sort(items))
+    }
+
     /// Stops a batch save after the current photo.
     pub fn stop_save(&self) {
         if let Some(w) = &self.worker {
@@ -841,6 +869,12 @@ impl Cull {
                 while self.status.len() > STATUS_KEPT {
                     self.status.pop_front();
                 }
+            }
+            Report::Placed { id, folder } => {
+                match folder {
+                    Some(f) => self.folders.insert(id, f),
+                    None => self.folders.remove(&id),
+                };
             }
             Report::SaveDone { stopped } => {
                 if let Some(mut s) = self.saving.take() {

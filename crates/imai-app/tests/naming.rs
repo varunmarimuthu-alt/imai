@@ -287,6 +287,105 @@ fn without_the_models_the_window_says_what_to_do() {
     h.get_by_label_contains("models are not installed");
 }
 
+/// Every photo under `Picks/`, relative to it.
+fn picks_in(out: &Path) -> Vec<String> {
+    fn walk(dir: &Path, root: &Path, into: &mut Vec<String>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, root, into);
+            } else {
+                let rel = p.strip_prefix(root).unwrap();
+                into.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let mut v = Vec::new();
+    walk(&out.join("Picks"), &out.join("Picks"), &mut v);
+    v.sort();
+    v
+}
+
+fn wait_saved(h: &mut Harness<'_, ImaiApp>) {
+    h.state_mut().wait_writes(Duration::from_secs(20));
+    h.step();
+    if h.state().summary().is_some() {
+        h.key_press(Key::Escape);
+        h.step();
+    }
+    h.step();
+}
+
+fn click(h: &mut Harness<'_, ImaiApp>, button: &str) {
+    h.step();
+    h.get_by_role_and_label(Role::Button, button).click();
+    h.step();
+    wait_saved(h);
+}
+
+#[test]
+fn named_picks_are_sorted_into_folders_and_out_again() {
+    let (_tmp, root) = folder(4);
+    let before = snapshot(&root);
+    let out_tmp = tempfile::tempdir().unwrap();
+    let out = out_tmp.path().join("Out");
+    let fake = Arc::new(Fake::default());
+    let mut h = harness_with(egui::Theme::Dark, Some(&root), None, from(&fake));
+    wait_ready(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().start_save(&ctx, &out);
+    wait_saved(&mut h);
+    let decide = |h: &mut Harness<'_, ImaiApp>, i: usize, d: Option<Decision>| {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        v.go(i);
+        v.decide(d, false);
+        h.step();
+    };
+    for i in 0..3 {
+        decide(&mut h, i, Some(Decision::Pick));
+    }
+    wait_saved(&mut h);
+    let flat = ["DSC_0001.JPG", "DSC_0002.JPG", "DSC_0003.JPG"];
+    assert_eq!(picks_in(&out), flat);
+    open_and_name(&mut h);
+
+    // Two are sure; the dark one still needs a name.
+    click(&mut h, "Sort 3 into folders");
+    let robin = |n: u32| format!("Birds/{ROBIN}/DSC_000{n}.JPG");
+    assert_eq!(
+        picks_in(&out),
+        [robin(1), robin(3), "To name/DSC_0002.JPG".to_owned()]
+    );
+    h.get_by_label("Sorted into folders");
+    assert!(h.state().names_open(), "the scorecard does not take over");
+
+    // Named now: one more sort moves only that one.
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    v.go(1);
+    v.confirm_name(imai_app::naming::Name::typed("Tree frog").unwrap());
+    click(&mut h, "Sort 1 into folders");
+    assert_eq!(
+        picks_in(&out),
+        [
+            robin(1),
+            robin(3),
+            "Other/Tree frog/DSC_0002.JPG".to_owned()
+        ]
+    );
+
+    // Unpicked and picked again: Imai knows its new copy is not sorted.
+    decide(&mut h, 0, None);
+    wait_saved(&mut h);
+    decide(&mut h, 0, Some(Decision::Pick));
+    wait_saved(&mut h);
+    assert!(picks_in(&out).contains(&"DSC_0001.JPG".to_owned()));
+    h.get_by_role_and_label(Role::Button, "Sort 1 into folders");
+
+    click(&mut h, "Undo sorting");
+    assert_eq!(picks_in(&out), flat);
+    assert_eq!(snapshot(&root), before, "the photos are untouched");
+}
+
 /// With the real models and real photos: set `IMAI_NAMING_PHOTOS` to a folder of photos, and
 /// have the models installed (`ORT_DYLIB_PATH` names ONNX Runtime when it is elsewhere).
 #[test]

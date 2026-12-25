@@ -33,6 +33,9 @@ pub const SESSION_FILE: &str = "imai-session.json";
 /// The schema this version writes. A newer file is not opened (it may hold things this
 /// version would drop).
 pub const SCHEMA_VERSION: u32 = 1;
+/// The schema written once any photo is sorted into a species folder, so an older Imai does not
+/// open the session and forget the folders.
+pub const SORTED_SCHEMA_VERSION: u32 = 2;
 
 /// Where a photo's copies go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -50,6 +53,20 @@ impl Bin {
             Self::Picks => "Picks",
             Self::Rejects => "Rejects",
         }
+    }
+}
+
+/// Where a photo's copies are, or belong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Place {
+    bin: Bin,
+    /// The folder inside the bin its subject belongs in, once sorted ("Birds/Indian Pitta").
+    folder: Option<String>,
+}
+
+impl Place {
+    fn holds(&self, f: &OwnFile) -> bool {
+        f.bin == self.bin && f.folder == self.folder
     }
 }
 
@@ -77,6 +94,9 @@ pub struct OwnFile {
     pub dest: String,
     /// Which bin it is in.
     pub bin: Bin,
+    /// The species folder it was sorted into, inside the bin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// What it is.
     pub kind: Kind,
     /// Size in bytes.
@@ -104,9 +124,23 @@ pub struct PhotoDoc {
     /// The marks and which file they belong to.
     #[serde(flatten)]
     pub entry: Entry,
+    /// The species folder inside `Picks/` it belongs in ("Birds/Indian Pitta"), once sorted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// Files in the output folder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<OwnFile>,
+}
+
+impl PhotoDoc {
+    /// The species folder its copy is in now.
+    pub fn placed_in(&self) -> Option<String> {
+        self.files
+            .iter()
+            .find(|f| f.bin == Bin::Picks && f.kind == Kind::Original)?
+            .folder
+            .clone()
+    }
 }
 
 /// Settings kept with the session.
@@ -224,7 +258,7 @@ impl SessionDoc {
         }
         let head: Head =
             serde_json::from_slice(bytes).map_err(|e| SessionError::Damaged(e.to_string()))?;
-        if head.schema_version > SCHEMA_VERSION {
+        if head.schema_version > SORTED_SCHEMA_VERSION {
             return Err(SessionError::Newer(head.schema_version));
         }
         serde_json::from_slice(bytes).map_err(|e| SessionError::Damaged(e.to_string()))
@@ -368,9 +402,15 @@ fn is_xmp(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xmp"))
 }
 
-/// `Picks/sub/DSC_1.NEF` from bin and the photo's relative path, with the file name replaced.
-fn dest_in(bin: Bin, rel: &str, name: &str) -> PathBuf {
-    let mut p = PathBuf::from(bin.dir());
+/// `Picks/sub/DSC_1.NEF` from the place and the photo's relative path, with the file name
+/// replaced; `Picks/Birds/Indian Pitta/DSC_1.NEF` when the photo is sorted.
+fn dest_in(at: &Place, rel: &str, name: &str) -> PathBuf {
+    let mut p = PathBuf::from(at.bin.dir());
+    if let Some(f) = &at.folder {
+        p.push(f);
+        p.push(name);
+        return p;
+    }
     let rel = Path::new(rel);
     if let Some(parent) = rel.parent() {
         p.push(parent);
@@ -436,11 +476,25 @@ impl Ledger {
                 captured: src.captured.clone(),
                 marks: Marks::default(),
             },
+            folder: None,
             files: Vec::new(),
         });
         p.entry.bytes = src.bytes;
         p.entry.captured.clone_from(&src.captured);
         p.entry.marks = marks;
+    }
+
+    /// Records the species folder a pick belongs in, or `None` for its usual place (no disk
+    /// access). Only for photos with marks.
+    pub fn set_folder(&mut self, id: &str, folder: Option<String>) {
+        if let Some(p) = self.doc.photos.get_mut(id) {
+            p.folder = folder;
+        }
+    }
+
+    /// The species folder the photo's copy is in now, by photo id.
+    pub fn placed_in(&self, id: &str) -> Option<String> {
+        self.doc.photos.get(id)?.placed_in()
     }
 
     /// The photo's recorded marks, by photo id.
@@ -457,7 +511,11 @@ impl Ledger {
         let mut events = Vec::new();
         let id = src.id();
         let marks = self.marks(&id);
-        let want = bin_for(marks, self.doc.settings);
+        let folder = self.doc.photos.get(&id).and_then(|p| p.folder.clone());
+        let mut want = bin_for(marks, self.doc.settings).map(|bin| Place {
+            bin,
+            folder: folder.filter(|_| bin == Bin::Picks),
+        });
         let mut files = self
             .doc
             .photos
@@ -466,18 +524,40 @@ impl Ledger {
             .unwrap_or_default();
         let mut receipts = Vec::new();
 
-        let original_in = |files: &[OwnFile], bin: Bin| {
+        let original_in = |files: &[OwnFile], at: &Place| {
             files
                 .iter()
-                .find(|f| f.bin == bin && f.kind == Kind::Original)
+                .find(|f| at.holds(f) && f.kind == Kind::Original)
                 .map(|f| PathBuf::from(&f.dest))
         };
-        if let Some(bin) = want {
-            match original_in(&files, bin) {
-                None => copy_in(w, src, bin, &mut files, &mut receipts, &mut events),
+        // Moving between folders of one bin: a photo the user has worked on since (its sidecar
+        // edited by Lightroom, or the copy moved by hand) stays where it is, with its edits.
+        if let Some(at) = &want
+            && original_in(&files, at).is_none()
+            && let Some(now) = files
+                .iter()
+                .find(|f| f.bin == at.bin && f.kind == Kind::Original)
+                .map(|f| Place {
+                    bin: f.bin,
+                    folder: f.folder.clone(),
+                })
+            && let Some(dest) = worked_on(w, &now, &files)
+        {
+            events.push(Event::Left {
+                dest,
+                why: "it was changed since Imai wrote it, so the photo stays where it is".into(),
+            });
+            if let Some(p) = self.doc.photos.get_mut(&id) {
+                p.folder.clone_from(&now.folder);
+            }
+            want = Some(now);
+        }
+        if let Some(at) = &want {
+            match original_in(&files, at) {
+                None => copy_in(w, src, at, &mut files, &mut receipts, &mut events),
                 // Sidecars that failed to copy before are tried again.
                 Some(orig) => {
-                    copy_sidecars(w, src, bin, &orig, &mut files, &mut receipts, &mut events);
+                    copy_sidecars(w, src, at, &orig, &mut files, &mut receipts, &mut events);
                 }
             }
             // A copy that lands where an orphan of Imai's is (an earlier copy whose removal
@@ -493,10 +573,10 @@ impl Ledger {
                     f.found = false;
                 }
             }
-            if original_in(&files, bin).is_some() {
+            if original_in(&files, at).is_some() {
                 write_xmp(
                     w,
-                    bin,
+                    at,
                     marks,
                     self.doc.settings.sidecars,
                     &mut files,
@@ -504,12 +584,14 @@ impl Ledger {
                 );
             }
         }
-        // Earlier copies in the other bin (or all, if unmarked): only once the photo is safely
+        // Earlier copies elsewhere (or all, if unmarked): only once the photo is safely
         // in its new bin. If that copy failed, the earlier one stays.
-        let placed = want.is_none_or(|bin| original_in(&files, bin).is_some());
+        let placed = want
+            .as_ref()
+            .is_none_or(|at| original_in(&files, at).is_some());
         let mut kept = Vec::with_capacity(files.len());
         for f in files {
-            if Some(f.bin) == want || !placed {
+            if want.as_ref().is_some_and(|at| at.holds(&f)) || !placed {
                 kept.push(f);
             } else if !remove(w, &f, &mut events) {
                 self.doc.orphans.push(f);
@@ -558,6 +640,16 @@ impl Ledger {
     /// # Errors
     /// Any [`CullError`]: [`CullError::NotOwn`] if someone else changed the file since.
     pub fn save(&mut self, w: &GuardedWriter) -> Result<(), CullError> {
+        let sorted = self
+            .doc
+            .photos
+            .values()
+            .any(|p| p.folder.is_some() || p.files.iter().any(|f| f.folder.is_some()));
+        self.doc.schema_version = if sorted {
+            SORTED_SCHEMA_VERSION
+        } else {
+            SCHEMA_VERSION
+        };
         let (_, hash) =
             w.replace_own(Path::new(SESSION_FILE), &self.doc.to_json(), self.on_disk)?;
         self.on_disk = Some(hash);
@@ -565,12 +657,32 @@ impl Ledger {
     }
 }
 
-/// Copies the original and its sidecars into `bin`. On a name taken by a different file, the
+/// The first of Imai's files at `at` that is no longer as Imai wrote it: a sidecar with other
+/// bytes, or the photo gone or of another size (its bytes are checked before it is removed).
+fn worked_on(w: &GuardedWriter, at: &Place, files: &[OwnFile]) -> Option<String> {
+    files
+        .iter()
+        .filter(|f| at.holds(f))
+        .find(|f| {
+            let path = w.output_root().join(&f.dest);
+            match f.kind {
+                Kind::Xmp | Kind::XmpCopy => {
+                    f.found || crate::writer::hash_file(&path).ok() != f.hash()
+                }
+                Kind::Original | Kind::Sidecar => {
+                    std::fs::metadata(&path).map_or(true, |m| m.len() != f.bytes)
+                }
+            }
+        })
+        .map(|f| f.dest.clone())
+}
+
+/// Copies the original and its sidecars into place. On a name taken by a different file, the
 /// whole set moves to the next free number, so the sidecars keep the original's name.
 fn copy_in(
     w: &GuardedWriter,
     src: &Source,
-    bin: Bin,
+    at: &Place,
     files: &mut Vec<OwnFile>,
     receipts: &mut Vec<CopyReceipt>,
     events: &mut Vec<Event>,
@@ -588,7 +700,7 @@ fn copy_in(
             return;
         }
     }
-    let base = dest_in(bin, &src.rel, &file_name(&src.path));
+    let base = dest_in(at, &src.rel, &file_name(&src.path));
     let mut n = 1;
     let original = loop {
         let dest = if n == 1 {
@@ -614,11 +726,11 @@ fn copy_in(
         files,
         events,
         receipts,
-        (bin, Kind::Original, &file_name(&src.path)),
+        (at, Kind::Original, &file_name(&src.path)),
         &orig_dest,
         r,
     );
-    copy_sidecars(w, src, bin, &orig_dest, files, receipts, events);
+    copy_sidecars(w, src, at, &orig_dest, files, receipts, events);
 }
 
 /// Where a sidecar's copy goes: next to the original's copy, following its number
@@ -654,7 +766,7 @@ fn sidecar_dest(src: &Source, orig_dest: &Path, side: &Path) -> PathBuf {
 fn copy_sidecars(
     w: &GuardedWriter,
     src: &Source,
-    bin: Bin,
+    at: &Place,
     orig_dest: &Path,
     files: &mut Vec<OwnFile>,
     receipts: &mut Vec<CopyReceipt>,
@@ -662,7 +774,7 @@ fn copy_sidecars(
 ) {
     for side in &src.sidecars {
         let name = file_name(side);
-        if files.iter().any(|f| f.bin == bin && f.from == name) {
+        if files.iter().any(|f| at.holds(f) && f.from == name) {
             continue;
         }
         let mut dest = sidecar_dest(src, orig_dest, side);
@@ -679,7 +791,7 @@ fn copy_sidecars(
             other => other,
         };
         match result {
-            Ok(r) => record(files, events, receipts, (bin, kind, &name), &dest, r),
+            Ok(r) => record(files, events, receipts, (at, kind, &name), &dest, r),
             Err(e) => {
                 tracing::error!(op = "cull_copy", file = %name, error = %e.log_text());
                 events.push(Event::Failed {
@@ -695,7 +807,7 @@ fn record(
     files: &mut Vec<OwnFile>,
     events: &mut Vec<Event>,
     receipts: &mut Vec<CopyReceipt>,
-    (bin, kind, from): (Bin, Kind, &str),
+    (at, kind, from): (&Place, Kind, &str),
     dest: &Path,
     r: CopyReceipt,
 ) {
@@ -713,7 +825,8 @@ fn record(
     });
     files.push(OwnFile {
         dest: dest_s,
-        bin,
+        bin: at.bin,
+        folder: at.folder.clone(),
         kind,
         bytes: r.bytes,
         xxh3_128: r.hash_hex(),
@@ -727,7 +840,7 @@ fn record(
 /// original's copy in `bin`, and removes Imai's own sidecars under names no longer chosen.
 fn write_xmp(
     w: &GuardedWriter,
-    bin: Bin,
+    at: &Place,
     marks: Marks,
     sidecars: Sidecars,
     files: &mut Vec<OwnFile>,
@@ -735,21 +848,21 @@ fn write_xmp(
 ) {
     let Some(orig) = files
         .iter()
-        .find(|f| f.bin == bin && f.kind == Kind::Original)
+        .find(|f| at.holds(f) && f.kind == Kind::Original)
         .map(|f| PathBuf::from(&f.dest))
     else {
         return;
     };
     let targets: Vec<String> = sidecars.names(&orig).iter().map(|p| slash(p)).collect();
     for t in &targets {
-        write_one(w, bin, marks, sidecars.extras, t, files, events);
+        write_one(w, at, marks, sidecars.extras, t, files, events);
     }
     // Imai's own sidecar under a name no longer chosen (the editor setting changed).
     let stale: Vec<usize> = files
         .iter()
         .enumerate()
         .filter(|(_, f)| {
-            f.bin == bin && f.kind == Kind::Xmp && !f.found && !targets.contains(&f.dest)
+            at.holds(f) && f.kind == Kind::Xmp && !f.found && !targets.contains(&f.dest)
         })
         .map(|(i, _)| i)
         .collect();
@@ -766,7 +879,7 @@ fn write_xmp(
 #[allow(clippy::too_many_lines)] // one sidecar from start to finish; split, the cases hide
 fn write_one(
     w: &GuardedWriter,
-    bin: Bin,
+    at: &Place,
     marks: Marks,
     extras: xmp::Extras,
     dest: &str,
@@ -777,9 +890,9 @@ fn write_one(
         rating: marks.rating,
         label: marks.label,
     };
-    let existing = files.iter().position(|f| {
-        f.bin == bin && matches!(f.kind, Kind::Xmp | Kind::XmpCopy) && f.dest == dest
-    });
+    let existing = files
+        .iter()
+        .position(|f| at.holds(f) && matches!(f.kind, Kind::Xmp | Kind::XmpCopy) && f.dest == dest);
     // Imai's own XMP with nothing left to say: remove it rather than leave an empty one.
     if let Some(i) = existing
         && want == XmpMarks::default()
@@ -839,7 +952,8 @@ fn write_one(
             });
             let line = OwnFile {
                 dest: dest.to_owned(),
-                bin,
+                bin: at.bin,
+                folder: at.folder.clone(),
                 kind: existing.map_or(Kind::Xmp, |i| files[i].kind),
                 bytes: bytes.len() as u64,
                 xxh3_128: format!("{hash:032x}"),
@@ -859,7 +973,8 @@ fn write_one(
             });
             files.push(OwnFile {
                 dest: dest.to_owned(),
-                bin,
+                bin: at.bin,
+                folder: at.folder.clone(),
                 kind: Kind::Xmp,
                 bytes: 0,
                 xxh3_128: String::new(),

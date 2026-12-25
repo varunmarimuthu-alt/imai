@@ -34,6 +34,9 @@ enum Act {
     TakeBack,
     ConfirmSure,
     Go(usize),
+    Sort,
+    Unsort,
+    ChooseOutput,
 }
 
 impl ImaiApp {
@@ -111,6 +114,7 @@ impl ImaiApp {
         }
         let rows = v.name_rows();
         let here = v.name_row_here();
+        let to_sort = v.to_sort();
         let mut act = None;
         let mut place = self.settings.naming_place.clone();
         let icon = self.icons.names.clone();
@@ -126,6 +130,7 @@ impl ImaiApp {
                 ui.separator();
                 choice_section(ui, v, &rows[at], &mut w, &mut act);
             }
+            sort_section(ui, v, &to_sort, &mut act);
             ui.separator();
             list_section(ui, v, &rows, here, &mut w, &mut act);
         });
@@ -150,6 +155,13 @@ impl ImaiApp {
                 ));
             }
             Some(Act::Go(row)) => v.go_to_name_row(row),
+            Some(Act::Sort) => {
+                v.sort_named();
+            }
+            Some(Act::Unsort) => {
+                v.unsort();
+            }
+            Some(Act::ChooseOutput) => self.choose(crate::picker::Purpose::Save),
             None => {}
         }
         if open {
@@ -265,6 +277,74 @@ fn run_section(ui: &mut Ui, v: &Viewer, rows: &[Row], place: &mut String, act: &
             ui.add(egui::Label::new(RichText::new(e).small()).wrap());
         });
     }
+}
+
+/// Sorting the copies: into which folders, and the button.
+fn sort_section(ui: &mut Ui, v: &Viewer, to_sort: &[(usize, String)], act: &mut Option<Act>) {
+    let sorted = !v.cull.folders.is_empty();
+    if (to_sort.is_empty() && !sorted) || v.names.is_running() {
+        return;
+    }
+    let p = theme::current(ui.ctx());
+    ui.separator();
+    if let Some((done, total)) = v.cull.save_progress() {
+        #[allow(clippy::cast_precision_loss)] // a bar
+        let part = done as f32 / total.max(1) as f32;
+        let text = format!("Copying {} of {}", thousands(done), thousands(total));
+        ui.add(egui::ProgressBar::new(part).text(text));
+        return;
+    }
+    if v.cull.output().is_none() {
+        ui.horizontal(|ui| {
+            if ui.button("Choose output folder…").clicked() {
+                *act = Some(Act::ChooseOutput);
+            }
+            ui.label(RichText::new("to sort by species").small().color(p.text2));
+        });
+        return;
+    }
+    ui.horizontal(|ui| {
+        let n = to_sort.len();
+        if n > 0 {
+            let text = format!("Sort {} into folders", thousands(n));
+            // The photos are copied from where they were taken, so they must be there.
+            let hint = "Put the card back first.";
+            let b = ui
+                .add_enabled(!v.card_gone, Button::new(text))
+                .on_disabled_hover_text(hint)
+                .on_hover_text(folders_in_words(to_sort));
+            if b.clicked() {
+                *act = Some(Act::Sort);
+            }
+        } else {
+            ui.label(RichText::new("Sorted into folders").color(p.text2));
+        }
+        if sorted
+            && ui
+                .add_enabled(!v.card_gone, Button::new("Undo sorting").frame(false))
+                .on_hover_text("Puts the copies back where they were, inside Picks.")
+                .clicked()
+        {
+            *act = Some(Act::Unsort);
+        }
+    });
+}
+
+/// "Picks/Birds/Indian Pitta (12)", one a line, for the button's tip.
+fn folders_in_words(to_sort: &[(usize, String)]) -> String {
+    let mut count: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for (_, f) in to_sort {
+        *count.entry(f).or_default() += 1;
+    }
+    let mut lines: Vec<String> = count
+        .iter()
+        .take(12)
+        .map(|(f, n)| format!("Picks/{f} ({n})"))
+        .collect();
+    if count.len() > 12 {
+        lines.push(format!("and {} more", count.len() - 12));
+    }
+    lines.join("\n")
 }
 
 /// The shown photo's moment: its guesses, and another name.
@@ -394,7 +474,7 @@ fn list_section(
     let p = theme::current(ui.ctx());
     let h = 3.5 * UNIT;
     let step = h + ui.spacing().item_spacing.y;
-    let most = (ui.ctx().content_rect().height() - 62.0 * UNIT).max(12.0 * UNIT);
+    let most = (ui.ctx().content_rect().height() - 68.0 * UNIT).max(12.0 * UNIT);
     let mut area = egui::ScrollArea::vertical()
         .auto_shrink([false, true])
         .min_scrolled_height(most)

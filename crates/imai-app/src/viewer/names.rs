@@ -165,4 +165,52 @@ impl Viewer {
         }
         n
     }
+
+    /// The picks whose copies are not in the folder their name asks for. Moments not named yet
+    /// are left where they are.
+    pub fn to_sort(&mut self) -> Vec<(usize, String)> {
+        let rows = self.name_rows();
+        rows.iter()
+            .filter_map(|r| {
+                let e = self.names.of_moment(&r.ids)?;
+                Some((r, e.folder()))
+            })
+            .flat_map(|(r, folder)| {
+                r.frames
+                    .iter()
+                    .zip(&r.ids)
+                    .filter(|(_, id)| self.cull.folders.get(*id) != Some(&folder))
+                    .map(|(&i, _)| (i, folder.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// Copies the named picks into their species folders in the output.
+    pub fn sort_named(&mut self) -> bool {
+        let items: Vec<_> = self
+            .to_sort()
+            .into_iter()
+            .filter_map(|(i, folder)| Some((self.lib.photos.get(i)?, folder)))
+            .map(|(p, folder)| (session::source(p), self.cull.marks(p), Some(folder)))
+            .collect();
+        tracing::info!(
+            op = "sort",
+            photos = items.len(),
+            "sorting into species folders"
+        );
+        self.cull.sort(items, self.removable)
+    }
+
+    /// Takes every sorted pick out of the species folders again.
+    pub fn unsort(&mut self) -> bool {
+        let items: Vec<_> = self
+            .lib
+            .photos
+            .iter()
+            .filter(|p| self.cull.folders.contains_key(&session::photo_id(p)))
+            .map(|p| (session::source(p), self.cull.marks(p), None))
+            .collect();
+        self.cull.sort(items, self.removable)
+    }
 }

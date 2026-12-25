@@ -440,14 +440,14 @@ pub fn folder(id: &Identification) -> Option<String> {
 /// (Rapala manea)"), so two species never share a folder.
 fn species_folder(s: &Species) -> Option<String> {
     if s.shared_name && s.common != s.scientific {
-        safe(&format!("{} ({})", s.common, s.scientific))
+        safe_name(&format!("{} ({})", s.common, s.scientific))
     } else {
-        safe(&s.common)
+        safe_name(&s.common)
     }
 }
 
 /// Letters, digits, spaces and `'()-` of a name; anything a file system may refuse is dropped.
-fn safe(name: &str) -> Option<String> {
+pub fn safe_name(name: &str) -> Option<String> {
     let kept: String = name
         .chars()
         .map(|c| if c == '/' || c == '\\' { ' ' } else { c })
@@ -464,10 +464,10 @@ mod tests {
     #[test]
     fn folder_names_are_safe_everywhere() {
         assert_eq!(
-            safe("Oriental Magpie-Robin").as_deref(),
+            safe_name("Oriental Magpie-Robin").as_deref(),
             Some("Oriental Magpie-Robin")
         );
-        assert_eq!(safe("a/b: c*?.").as_deref(), Some("a b c"));
-        assert_eq!(safe("../.."), None);
+        assert_eq!(safe_name("a/b: c*?.").as_deref(), Some("a b c"));
+        assert_eq!(safe_name("../.."), None);
     }
 }

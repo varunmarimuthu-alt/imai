@@ -44,3 +44,28 @@ Part 6 (#27), which waits for the owner's photos.
 - If two species were picked in one moment they get one name; 7b must let them be told apart.
 - A place that is not found is reported, and names are then not checked against a place.
 - The town typed for naming is kept in the settings file.
+
+# 7b: sorting into species folders
+
+Its own PR, on top of 7a.
+
+| Requirement | How | Tests |
+| --- | --- | --- |
+| Named picks into species folders inside Picks, unsure ones into one folder | `Command::Sort` on the writer thread; `Ledger` records each photo's folder and reconciles as for any other move | `tests/naming.rs`, `named_picks_are_sorted_…` |
+| Originals never touched; nothing overwritten; no copy lost | New verified copy first, then the earlier one removed through `remove_own`; only through `GuardedWriter` | `tests/input_untouched.rs`, `sorting_into_species_folders_…`: move, move again, bad folder names, card out, edited sidecar, unpick |
+| Can be undone, stopped, resumed | Undo sorting; the save's own progress and Stop; the folder is in `imai-session.json` | same |
+
+Checklist: the same as 7a, and:
+
+- **Data safety.** Folder names come from the species lists or the user's text and are cleaned
+  (`imai_id::workflow::safe_name`), then checked again by `GuardedWriter`.
+- **Sessions.** One holding species folders is written as schema 2, so an older alpha refuses it
+  instead of forgetting the folders; others stay at 1.
+
+Risks and what was not tested:
+
+- Each sorted photo is copied from the card again (rule 4: copy, never move), so sorting 200
+  large RAWs takes as long as saving them did. Sorting with the card out is not offered.
+- An emptied folder (say, `To name`) is left behind: Imai removes files, never folders.
+- Two picks with the same file name in one species folder get `-2`, as elsewhere.
+- Sorting on Windows and on exFAT drives: only through CI's tests, not by hand.

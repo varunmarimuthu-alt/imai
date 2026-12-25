@@ -63,6 +63,11 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **Sort into species folders.** In the Names window, one button puts the copies of your named
+  picks into `Picks/Birds/Indian Pitta` and so on; those still to check go to `Picks/To name`.
+  Every copy is checked before the earlier one is removed, a photo you have already edited stays
+  where it is, and Undo sorting puts everything back. The originals are never touched. A
+  session with sorted photos cannot be opened by an older Imai 2 alpha.
 - **Quit asks first** when keepers are still being copied or imported, or when your picks have
   not been copied to an output folder yet, whether you use the menu, Ctrl+Q or the window's own
   close button. Your marks are always kept.

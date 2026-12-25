@@ -87,6 +87,10 @@ incomplete by an interrupted write is ended before new rows are added.
   `-3`, …), and the photo's sidecars follow the same number;
 - before a copy, the photo is checked against the size it had when the folder was listed, so a
   second card with the same file names is not copied in its place;
+- sorting into species folders is a new verified copy from the original followed by the removal
+  of Imai's earlier copy, never a rename; if the copy fails, or the earlier copy's sidecar was
+  edited since, the earlier copy stays. Folder names keep only letters, digits, spaces and
+  `'()-`, and pass the same checks as every destination;
 - removals are confined to Imai's own copies under `Picks/` and `Rejects/` (and its own
   sidecars there), whatever the session file says;
 - an output folder that is the mount point of a drive (on Linux, read from

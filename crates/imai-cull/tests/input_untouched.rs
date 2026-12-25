@@ -701,3 +701,99 @@ fn exporting_the_scorecard_writes_new_files_only_and_leaves_the_input_byte_ident
     assert!(!f.output.parent().unwrap().join("escape.csv").exists());
     assert_eq!(snapshot(&f.input), before);
 }
+
+/// Sorting picks into species folders, renaming the species, taking them out again, and the
+/// refusals on the way.
+#[test]
+fn sorting_into_species_folders_leaves_the_card_byte_identical() {
+    use imai_cull::book::{Decision, Marks};
+    use imai_cull::ledger::{Event, Ledger, SORTED_SCHEMA_VERSION, SessionSettings, Source};
+
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    let mut ledger = Ledger::open(w.output_root(), SessionSettings::default()).unwrap();
+    let dcim = f.input.join("DCIM/100NZ8__");
+    let src = Source {
+        rel: "DCIM/100NZ8__/DSC_0000.NEF".into(),
+        path: dcim.join("DSC_0000.NEF"),
+        bytes: fs::metadata(dcim.join("DSC_0000.NEF")).unwrap().len(),
+        captured: None,
+        sidecars: vec![dcim.join("DSC_0000.JPG")],
+    };
+    let id = src.id();
+    let out = w.output_root().to_path_buf();
+    let picked = |rating| Marks {
+        decision: Some(Decision::Pick),
+        rating,
+        label: None,
+    };
+    let put = |l: &mut Ledger, folder: Option<&str>| {
+        l.set_folder(&id, folder.map(Into::into));
+        let events = l.reconcile(&w, &src);
+        l.save(&w).unwrap();
+        events
+    };
+    let there = |dir: &str| {
+        ["DSC_0000.NEF", "DSC_0000.JPG", "DSC_0000.xmp"]
+            .map(|n| out.join("Picks").join(dir).join(n).is_file())
+    };
+    ledger.set_marks(&src, picked(3));
+    ledger.reconcile(&w, &src);
+    assert_eq!(there("DCIM/100NZ8__"), [true; 3]);
+
+    // Into a folder, to another, and the rating follows.
+    for (to, from) in [
+        ("Birds/Indian Pitta", "DCIM/100NZ8__"),
+        ("Birds/Indian Roller", "Birds/Indian Pitta"),
+    ] {
+        let events = put(&mut ledger, Some(to));
+        assert!(!events.iter().any(Event::is_failure), "{events:?}");
+        assert_eq!((there(to), there(from)), ([true; 3], [false; 3]));
+        assert_eq!(ledger.placed_in(&id).as_deref(), Some(to));
+    }
+    ledger.set_marks(&src, picked(5));
+    ledger.reconcile(&w, &src);
+    let xmp = out.join("Picks/Birds/Indian Roller/DSC_0000.xmp");
+    assert!(fs::read_to_string(&xmp).unwrap().contains('5'));
+
+    // An older Imai would forget the folders, so it must not open this session.
+    let text = fs::read_to_string(out.join("imai-session.json")).unwrap();
+    assert!(text.contains(&format!("\"schema_version\": {SORTED_SCHEMA_VERSION}")));
+    let again = Ledger::open(&out, SessionSettings::default()).unwrap();
+    assert_eq!(again.placed_in(&id).as_deref(), Some("Birds/Indian Roller"));
+
+    // Edited in Lightroom since: it stays, with its edits.
+    let ours = fs::read(&xmp).unwrap();
+    fs::write(&xmp, "edited").unwrap();
+    let events = put(&mut ledger, Some("Birds/Indian Pitta"));
+    assert!(matches!(&events[0], Event::Left { .. }), "{events:?}");
+    assert_eq!(there("Birds/Indian Roller"), [true; 3]);
+    assert_eq!(there("Birds/Indian Pitta"), [false; 3]);
+    assert_eq!(fs::read(&xmp).unwrap(), b"edited");
+    fs::write(&xmp, ours).unwrap();
+
+    // A folder that would leave the output is refused, and the copy stays.
+    for bad in ["../../elsewhere", "/etc", "Birds/CON"] {
+        let events = put(&mut ledger, Some(bad));
+        assert!(events.iter().any(Event::is_failure), "{bad}: {events:?}");
+        assert_eq!(there("Birds/Indian Roller"), [true; 3], "{bad}");
+    }
+    // The card is out: the copy stays too.
+    let gone = Source {
+        path: dcim.join("missing.NEF"),
+        ..src.clone()
+    };
+    ledger.set_folder(&id, Some("Birds/Indian Pitta".into()));
+    let events = ledger.reconcile(&w, &gone);
+    assert!(events.iter().any(Event::is_failure));
+    assert_eq!(there("Birds/Indian Roller"), [true; 3]);
+
+    // Back to the usual place, then unpicked: nothing of Imai's is left.
+    put(&mut ledger, None);
+    assert_eq!(there("DCIM/100NZ8__"), [true; 3]);
+    ledger.set_marks(&src, Marks::default());
+    ledger.reconcile(&w, &src);
+    assert_eq!(there("DCIM/100NZ8__"), [false; 3]);
+    assert_eq!(snapshot(&f.input), before);
+}
