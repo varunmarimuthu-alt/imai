@@ -1,0 +1,255 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Someone leaning on the keyboard: hundreds of random keys and buttons, in an order nobody
+//! would think of, while photos are copied, named, sorted and measured. Whatever happens, the
+//! card is untouched, the output holds exactly the picks, and reopening finds the same marks.
+//! `IMAI_SEED` tries another order; `IMAI_STEPS` more of them.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    missing_docs
+)]
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use common::models::{Fake, from};
+use common::{harness_with, make_folder, pump, wait_ready};
+use egui::accesskit::Role;
+use egui::{Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use imai_app::ImaiApp;
+use imai_app::session::Decision;
+
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
+    let (mut out, mut stack) = (BTreeMap::new(), vec![root.to_path_buf()]);
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let m = std::fs::metadata(&p).unwrap().modified().unwrap();
+                out.insert(p.clone(), (std::fs::read(&p).unwrap(), m));
+            }
+        }
+    }
+    out
+}
+
+/// Every photo's name and decision, rating and label.
+fn marks(h: &Harness<'_, ImaiApp>) -> BTreeMap<String, String> {
+    let v = h.state().viewer.as_ref().unwrap();
+    let all = v.lib.photos.iter();
+    all.map(|p| (p.name.clone(), format!("{:?}", v.cull.marks(p))))
+        .collect()
+}
+
+fn choose_output(h: &mut Harness<'_, ImaiApp>, out: &Path) {
+    h.key_press(Key::P);
+    h.step();
+    h.step();
+    h.get_by_role(Role::TextInput).click();
+    h.step();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.step();
+    h.get_by_role(Role::TextInput)
+        .type_text(&out.to_string_lossy());
+    h.step();
+    h.key_press(Key::Enter);
+    h.step();
+    h.step();
+    h.get_by_role_and_label(Role::Button, "Save here").click();
+    pump(h, |h| {
+        h.state().viewer.as_ref().unwrap().cull.output().is_some()
+    });
+}
+
+const PLAIN: [Key; 34] = [
+    Key::P,
+    Key::P,
+    Key::P,
+    Key::X,
+    Key::X,
+    Key::U,
+    Key::K,
+    Key::J,
+    Key::C,
+    Key::V,
+    Key::B,
+    Key::N,
+    Key::R,
+    Key::Z,
+    Key::A,
+    Key::F,
+    Key::E,
+    Key::H,
+    Key::L,
+    Key::S,
+    Key::I,
+    Key::Num0,
+    Key::Num1,
+    Key::Num2,
+    Key::Num3,
+    Key::Num6,
+    Key::Num8,
+    Key::ArrowRight,
+    Key::ArrowRight,
+    Key::ArrowLeft,
+    Key::Home,
+    Key::End,
+    Key::Enter,
+    Key::Escape,
+];
+/// With Ctrl. Not the ones that open a folder chooser or another program.
+const COMMAND: [Key; 11] = [
+    Key::Z,
+    Key::Z,
+    Key::Y,
+    Key::L,
+    Key::T,
+    Key::N,
+    Key::F,
+    Key::Num1,
+    Key::Num0,
+    Key::Plus,
+    Key::Comma,
+];
+const SHIFT: [Key; 4] = [Key::C, Key::P, Key::X, Key::H];
+/// Buttons pressed when they are there.
+const BUTTONS: [&str; 7] = [
+    "Name my picks",
+    "Name my picks",
+    "Confirm the",
+    "Sort",
+    "Undo sorting",
+    "Stop",
+    "Go on",
+];
+
+#[test]
+fn random_use_never_harms_the_card_or_loses_a_pick() {
+    let number = |name: &str, usual: u64| std::env::var(name).map_or(usual, |s| s.parse().unwrap());
+    let (seed, steps) = (number("IMAI_SEED", 1), number("IMAI_STEPS", 500));
+    let f = make_folder(24);
+    for i in 0..10u8 {
+        let grey = if i % 2 == 0 { 230 } else { 20 };
+        std::fs::write(
+            f.root.join(format!("BIRD_{i:04}.JPG")),
+            imai_raw::fixtures::plain_jpeg(96, 96, [grey, grey, grey.saturating_add(i)]),
+        )
+        .unwrap();
+    }
+    let card = snapshot(&f.root);
+    let tmp = tempfile::tempdir().unwrap();
+    let (settings, out) = (tmp.path().join("settings"), tmp.path().join("Culled"));
+    std::fs::create_dir_all(&out).unwrap();
+    let models = || from(&Arc::new(Fake::default()));
+    let mut h = harness_with(egui::Theme::Dark, Some(&f.root), Some(&settings), models());
+    wait_ready(&mut h);
+    choose_output(&mut h, &out);
+
+    let mut s = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut roll = |n: usize| {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        usize::try_from((s >> 16) % n as u64).unwrap()
+    };
+    let mut did = Vec::new();
+    for _ in 0..steps {
+        match roll(20) {
+            0..14 => {
+                let k = PLAIN[roll(PLAIN.len())];
+                did.push(format!("{k:?}"));
+                h.key_press(k);
+            }
+            14..17 => {
+                let k = COMMAND[roll(COMMAND.len())];
+                did.push(format!("Ctrl+{k:?}"));
+                h.key_press_modifiers(Modifiers::COMMAND, k);
+            }
+            17 => {
+                let k = SHIFT[roll(SHIFT.len())];
+                did.push(format!("Shift+{k:?}"));
+                h.key_press_modifiers(Modifiers::SHIFT, k);
+            }
+            _ => {
+                let b = BUTTONS[roll(BUTTONS.len())];
+                if let Some(n) = h.query_all_by_label_contains(b).find(|n| {
+                    n.accesskit_node().role() == Role::Button
+                        && n.accesskit_node().label().is_some_and(|l| l.starts_with(b))
+                }) && !n.accesskit_node().is_disabled()
+                {
+                    did.push(format!("[{b}]"));
+                    n.click_accesskit();
+                }
+            }
+        }
+        h.step();
+        if h.state().picker_purpose().is_some() {
+            h.key_press(Key::Escape);
+            h.step();
+        }
+        // Sometimes the workers get a moment, sometimes not.
+        if roll(4) == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+    }
+    let tail = did.join(" ");
+    let pressed: BTreeSet<&String> = did.iter().filter(|d| d.starts_with('[')).collect();
+    println!("seed {seed}: {pressed:?}");
+    let before = marks(&h);
+    let picks: BTreeSet<String> = {
+        let v = h.state().viewer.as_ref().unwrap();
+        let picked = |p: &&_| v.cull.decision(p) == Some(Decision::Pick);
+        let all = v.lib.photos.iter().filter(picked);
+        all.map(|p| p.name.clone()).collect()
+    };
+    h.state_mut().finish();
+    drop(h);
+    assert_eq!(snapshot(&f.root), card, "seed {seed}: {tail}");
+
+    let wrote = snapshot(&out);
+    let deep = wrote
+        .keys()
+        .filter(|p| p.strip_prefix(&out).unwrap().components().count() > 2);
+    println!(
+        "{} picks, {} files in species folders",
+        picks.len(),
+        deep.count()
+    );
+    let there: Vec<String> = wrote
+        .keys()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    for name in before.keys() {
+        let n = there.iter().filter(|t| *t == name).count();
+        assert_eq!(
+            n,
+            usize::from(picks.contains(name)),
+            "seed {seed}, {name}: {there:?}\n{tail}"
+        );
+    }
+    for (p, (bytes, _)) in &wrote {
+        let name = p.file_name().unwrap();
+        assert!(!name.to_string_lossy().contains(".tmp"), "{p:?}");
+        if let Some((original, _)) = card.get(&f.root.join(name)) {
+            assert_eq!(bytes, original, "seed {seed}: {p:?}");
+        }
+    }
+
+    let mut h = harness_with(egui::Theme::Dark, Some(&f.root), Some(&settings), models());
+    wait_ready(&mut h);
+    pump(&mut h, |h| marks(h) == before);
+    h.state_mut().finish();
+    assert_eq!(snapshot(&f.root), card);
+}

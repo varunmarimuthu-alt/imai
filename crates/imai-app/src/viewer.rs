@@ -23,7 +23,9 @@ use crate::session::{self, Cull, Decision, Filter, Pointer};
 use crate::theme::{self, UNIT, tokens};
 use imai_cull::book::Edit;
 
+pub mod coach;
 mod develop;
+pub mod names;
 mod overlays;
 pub mod passes;
 pub mod views;
@@ -45,6 +47,8 @@ pub struct Opened {
     pub pointer: Pointer,
     /// The folder's saved measurements (sharpness and clipping), if any.
     pub analysis: Option<Vec<u8>>,
+    /// The names given to the folder's picks, if any.
+    pub names: crate::naming::Names,
 }
 
 impl Opening {
@@ -56,6 +60,7 @@ impl Opening {
         standalone: StandaloneJpegs,
         saved: Receiver<Option<Vec<u8>>>,
         analysis: Receiver<Option<Vec<u8>>>,
+        names: Receiver<Option<Vec<u8>>>,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let r = root.clone();
@@ -71,6 +76,10 @@ impl Opening {
                             removable,
                             pointer: Pointer::parse(&r, saved.as_deref()),
                             analysis: analysis.recv().ok().flatten(),
+                            names: crate::naming::Names::new(
+                                &r,
+                                names.recv().ok().flatten().as_deref(),
+                            ),
                         }
                     })
                     .map_err(|e| {
@@ -262,6 +271,12 @@ pub struct Viewer {
     pub card_bytes: Arc<CardBytes>,
     /// Sharpness, bursts, moments, ranks and suggestions.
     pub analysis: crate::analysis::Analysis,
+    /// The names of the picks, and the run that finds them.
+    pub names: crate::naming::Names,
+    rows: names::CachedRows,
+    /// What the coach measured.
+    pub coach: crate::coach::Coach,
+    coach_report: Option<([u64; 4], Arc<crate::coach::report::Report>)>,
     /// The longest gap between frames of a burst, in seconds (a setting).
     pub burst_gap: f64,
     /// When the analysis was last saved to Imai's data folder.
@@ -303,6 +318,7 @@ impl Viewer {
             removable,
             pointer,
             analysis: saved_analysis,
+            names,
         } = opened;
         let cull = Cull::new(pointer, cull.0, cull.1);
         let mode = if removable {
@@ -429,6 +445,10 @@ impl Viewer {
             view: views::View::Single,
             view_tiles: Vec::new(),
             analysis: crate::analysis::Analysis::new(scorer, saved_analysis.as_deref()),
+            names,
+            rows: None,
+            coach: crate::coach::Coach::default(),
+            coach_report: None,
             burst_gap: imai_vision::BURST_GAP_DEFAULT,
             analysis_saved: Instant::now(),
             paths,
@@ -746,6 +766,7 @@ impl Viewer {
         self.flagged_last.clear();
         self.view = views::View::Single;
         self.analysis.invalidate();
+        self.coach.resorted();
         self.facet_ranges = None;
     }
 
@@ -957,6 +978,7 @@ impl Viewer {
                 if present && self.card_gone {
                     tracing::info!("card is back");
                     self.pipeline.retry_failed();
+                    self.coach.retry();
                 }
                 if !present && !self.card_gone {
                     tracing::warn!(op = "watch_card", "card removed during culling");
@@ -1560,12 +1582,16 @@ impl Viewer {
     /// The facts for the session scorecard: every shown photo, its decision, settings, burst
     /// and sharpness.
     pub fn scorecard(&self) -> imai_cull::scorecard::Scorecard {
+        imai_cull::scorecard::build(&self.shots(), self.lib.skipped.len())
+    }
+
+    /// Every shown photo's facts, for the scorecard and the coach.
+    pub(crate) fn shots(&self) -> Vec<imai_cull::scorecard::Shot> {
         let mut sizes: HashMap<usize, usize> = HashMap::new();
         for b in self.analysis.places().iter().filter_map(|pl| pl.burst) {
             *sizes.entry(b).or_default() += 1;
         }
-        let shots: Vec<imai_cull::scorecard::Shot> = self
-            .lib
+        self.lib
             .photos
             .iter()
             .enumerate()
@@ -1599,8 +1625,7 @@ impl Viewer {
                 }
                 s
             })
-            .collect();
-        imai_cull::scorecard::build(&shots, self.lib.skipped.len())
+            .collect()
     }
 
     /// The Info panel's rows.
@@ -1610,6 +1635,11 @@ impl Viewer {
             return Vec::new();
         };
         let mut rows = vec![("File", photo.rel.clone())];
+        if self.cull.decision(photo) == Some(Decision::Pick)
+            && let Some(e) = self.names.get(&session::photo_id(photo))
+        {
+            rows.push(("Name", e.info()));
+        }
         let Some(i) = photo.meta.as_ref().and_then(|m| m.inspection.as_ref()) else {
             rows.push(("", "Reading…".to_owned()));
             return rows;

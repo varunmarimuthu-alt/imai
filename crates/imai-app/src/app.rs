@@ -9,6 +9,10 @@
 //! keepers saved and settings written on worker threads (see `viewer`, `pipeline`, `session`,
 //! `storage`).
 
+mod ai;
+mod coach;
+mod learning;
+mod names;
 mod quit;
 
 use std::borrow::Cow;
@@ -53,6 +57,10 @@ pub struct AppOptions {
     pub available_memory: u64,
     /// A folder to open at once (tests, and `imai <folder>`).
     pub open: Option<PathBuf>,
+    /// Where the species models come from (tests use pretend ones).
+    pub models: crate::naming::ModelsFrom,
+    /// Where the user's AI keys are kept (tests use a pretend store).
+    pub keys: crate::ai::KeysFrom,
 }
 
 /// Whether animations play.
@@ -85,6 +93,10 @@ const ZOOM_50: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key:
 const FIRST_PASS: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::A);
 const LAST_PASS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
+/// The coach.
+const COACH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::T);
+/// Name the picks.
+const NAMES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
 const FILTERS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
 const CHANGE_OUTPUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::O);
@@ -130,6 +142,7 @@ struct Icons {
     histogram: ImageSource<'static>,
     closeup: ImageSource<'static>,
     settings: ImageSource<'static>,
+    names: ImageSource<'static>,
 }
 
 impl Icons {
@@ -146,6 +159,7 @@ impl Icons {
             histogram: brand_icon!("histogram"),
             closeup: brand_icon!("close-up"),
             settings: brand_icon!("settings"),
+            names: brand_icon!("identify"),
         }
     }
 
@@ -206,6 +220,21 @@ pub struct ImaiApp {
     show_status_log: bool,
     banner_dismissed: bool,
     last_session_save: Instant,
+    last_names_save: Instant,
+    /// The Names window, when open.
+    names_window: Option<names::NamesWindow>,
+    models: crate::naming::ModelsFrom,
+    keys: crate::ai::KeysFrom,
+    /// The second opinion's part of Settings.
+    ai_settings: ai::AiSettings,
+    /// What was learned from confirmed names, for every folder.
+    learning: crate::learning::Learning,
+    learning_settings: learning::LearningSettings,
+    /// The Coach page is open.
+    coach_open: bool,
+    /// The user stopped the coach's measuring.
+    coach_stopped: bool,
+    history: crate::coach::History,
     /// Quit is asking first (see `quit.rs`).
     asking_to_quit: bool,
     /// The user has answered: let the window close.
@@ -228,6 +257,7 @@ impl ImaiApp {
             .map(|b| Settings::from_json(&b))
             .unwrap_or_default();
         ctx.set_theme(settings.theme.pref());
+        let learning = crate::learning::Learning::new(&store);
         let mut app = Self {
             icons: Icons::load(),
             motion_pref: MotionPref::System,
@@ -259,6 +289,16 @@ impl ImaiApp {
             show_status_log: false,
             banner_dismissed: false,
             last_session_save: Instant::now(),
+            last_names_save: Instant::now(),
+            names_window: None,
+            models: options.models,
+            keys: options.keys,
+            ai_settings: ai::AiSettings::default(),
+            learning,
+            learning_settings: learning::LearningSettings::default(),
+            coach_open: false,
+            coach_stopped: false,
+            history: crate::coach::History::default(),
             asking_to_quit: false,
             quit_agreed: false,
         };
@@ -295,7 +335,15 @@ impl ImaiApp {
         {
             self.store.save(Some("analysis"), &name, bytes);
         }
+        if let Some(v) = &mut self.viewer {
+            // What was measured so far; the photo in hand is not waited for.
+            v.coach.finish(Duration::ZERO);
+            let root = v.lib.root.clone();
+            v.coach.save(&root, &self.store);
+        }
         self.viewer = None;
+        self.coach_open = false;
+        self.names_window = None;
         self.summary = None;
         self.scorecard = None;
         self.output_offered = false;
@@ -311,12 +359,16 @@ impl ImaiApp {
             Some("analysis"),
             &crate::analysis::Analysis::cache_name(&dir),
         );
+        let names = self
+            .store
+            .read_later(Some("names"), &crate::naming::Names::record_name(&dir));
         self.opening = Some(Opening::start(
             dir,
             self.settings.recursive,
             self.settings.standalone_jpegs,
             saved,
             analysis,
+            names,
         ));
     }
 
@@ -385,6 +437,7 @@ impl ImaiApp {
             }
         }
         if let Some(v) = &mut self.viewer {
+            v.names.poll();
             // The photo list is only needed when an output folder has just opened.
             let all = if v.cull.is_attaching() {
                 v.all_photos()
@@ -438,9 +491,36 @@ impl ImaiApp {
         self.viewer.is_some() && self.settings.panel(name).open
     }
 
+    /// Learns from the names confirmed or taken back since the last frame, if that is on.
+    fn hear_names(&mut self) {
+        self.learning.poll(&self.store);
+        let Some(v) = &mut self.viewer else { return };
+        for h in v.names.take_heard() {
+            if !self.settings.learn {
+                continue;
+            }
+            if let crate::learning::Heard::Confirmed(r) = &h {
+                v.names.liken(r);
+            }
+            self.learning.hear(h);
+        }
+    }
+
     /// Writes the session record if it changed (throttled unless `now`), on the store's thread.
     fn save_session(&mut self, now: bool) {
+        self.hear_names();
+        self.learning.save(&self.store, now);
         let Some(v) = &mut self.viewer else { return };
+        let due = now || self.last_names_save.elapsed() > Duration::from_secs(2);
+        if v.names.dirty && due {
+            self.store.save(
+                Some("names"),
+                &crate::naming::Names::record_name(&v.lib.root),
+                v.names.json(),
+            );
+            v.names.dirty = false;
+            self.last_names_save = Instant::now();
+        }
         if v.cull.dirty && (now || self.last_session_save.elapsed() > Duration::from_millis(500)) {
             self.store.save(
                 Some("sessions"),
@@ -537,6 +617,10 @@ impl ImaiApp {
                 self.close_summary();
             } else if self.scorecard.is_some() {
                 self.scorecard = None;
+            } else if self.coach_open {
+                self.coach_open = false;
+            } else if self.names_window.is_some() {
+                self.names_window = None;
             } else if self.last_pass.is_some() {
                 self.close_last_pass();
             } else if self.show_filters {
@@ -587,9 +671,28 @@ impl ImaiApp {
         if first {
             self.apply_first_pass();
         }
+        if ctx.input_mut(|i| i.consume_shortcut(&COACH)) && self.viewer.is_some() {
+            if self.coach_open {
+                self.coach_open = false;
+            } else {
+                self.open_coach();
+            }
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&NAMES)) && self.viewer.is_some() {
+            if self.names_window.is_some() {
+                self.names_window = None;
+            } else {
+                self.open_names(ctx);
+            }
+        }
         if last {
             self.open_last_pass();
         }
+        // These pages cover the photo: nobody decides about one they cannot see.
+        if self.coach_open || self.summary.is_some() {
+            return;
+        }
+        self.names_keys(ctx);
         let advance = self.settings.auto_advance;
         let Some(v) = &mut self.viewer else { return };
         let k = |key: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
@@ -920,6 +1023,12 @@ impl ImaiApp {
             self.start_save_dialog();
         }
         if ui
+            .add_enabled(has, menu_item(ctx, "Coach…", Some(&COACH)))
+            .clicked()
+        {
+            self.open_coach();
+        }
+        if ui
             .add_enabled(has, Button::new("Session scorecard"))
             .clicked()
         {
@@ -946,6 +1055,12 @@ impl ImaiApp {
             .clicked()
         {
             self.open_last_pass();
+        }
+        if ui
+            .add_enabled(has, menu_item(ctx, "Name picks…", Some(&NAMES)))
+            .clicked()
+        {
+            self.open_names(ctx);
         }
         let skipped = self.viewer.as_ref().map_or(0, |v| v.lib.skipped.len());
         if ui
@@ -1117,6 +1232,15 @@ impl ImaiApp {
                     let zoom =
                         Self::icon_button(ui, &self.icons.zoom, "Zoom to 100 % (Z)", has, zoomed)
                             .clicked();
+                    let naming = self.names_window.is_some();
+                    let names = tip("Name the picks", &NAMES);
+                    if Self::icon_button(ui, &self.icons.names, &names, has, naming).clicked() {
+                        if naming {
+                            self.names_window = None;
+                        } else {
+                            self.open_names(&ctx);
+                        }
+                    }
                     if let Some(v) = &mut self.viewer {
                         if let Some(d) = act {
                             v.decide(d, advance);
@@ -1811,6 +1935,8 @@ impl ImaiApp {
             (shortcut_text(ctx, &CLEAR_FILTERS), "Clear filters"),
             (shortcut_text(ctx, &FIRST_PASS), "Confirm suggested rejects"),
             (shortcut_text(ctx, &LAST_PASS), "Last pass"),
+            (shortcut_text(ctx, &NAMES), "Name the picks"),
+            (shortcut_text(ctx, &COACH), "Coach"),
             (shortcut_text(ctx, &OPEN), "Open folder"),
             (
                 shortcut_text(ctx, &CHANGE_OUTPUT),
@@ -1996,6 +2122,9 @@ impl ImaiApp {
                             .small()
                             .color(p.text2),
                     );
+                    self.ai_settings.ui(ui, &mut s.ai, &self.keys);
+                    self.learning_settings
+                        .ui(ui, &mut s.learn, &mut self.learning);
                     section(ui, &p, "Bursts and suggestions");
                     ui.horizontal(|ui| {
                         ui.label("Frames up to");
@@ -2121,6 +2250,11 @@ impl ImaiApp {
                     );
                 });
         });
+        if !self.show_settings {
+            // A key typed and not saved is not kept.
+            self.ai_settings = ai::AiSettings::default();
+            self.learning_settings = learning::LearningSettings::default();
+        }
         if reset_panels {
             s.panels.clear();
         }
@@ -2653,9 +2787,9 @@ impl ImaiApp {
     /// Closing the Saved summary of a save that ran to the end shows the session scorecard:
     /// culling is done.
     fn close_summary(&mut self) {
-        let finished = self.summary.take().is_some_and(|s| !s.stopped);
+        let finished = self.summary.take().is_some_and(|s| !s.stopped && !s.sorted);
         if finished {
-            self.open_scorecard();
+            self.open_coach();
         }
     }
 
@@ -3294,6 +3428,9 @@ impl eframe::App for ImaiApp {
         if self.last_pass.is_some() {
             self.last_pass_window(&ctx);
         }
+        self.draw_names_window(&ctx);
+        self.poll_coach(&ctx);
+        self.draw_coach(&ctx);
         if self.show_filters {
             self.filters_window(&ctx);
         }
@@ -3322,6 +3459,10 @@ impl ImaiApp {
         // Everything sent to the output folder's writer is finished before Imai closes.
         if let Some(v) = &mut self.viewer {
             v.cull.finish();
+            v.names.finish(Duration::from_secs(10));
+            v.coach.finish(Duration::from_secs(10));
+            let root = v.lib.root.clone();
+            v.coach.save(&root, &self.store);
             if let Some((name, bytes)) = v.analysis_to_save(true) {
                 self.store.save(Some("analysis"), &name, bytes);
             }

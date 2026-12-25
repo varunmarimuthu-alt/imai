@@ -22,6 +22,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 bytemuck.workspace = true
 eframe.workspace = true
 egui.workspace = true
@@ -29,6 +30,9 @@ egui_extras.workspace = true
 imai-raw = { workspace = true, features = ["full-decode"] }
 imai-cull.workspace = true
 imai-vision.workspace = true
+# Names the picks offline. ONNX Runtime is loaded from beside the program when it is used.
+# `online` is only for the second opinion, off until the user turns it on (SECURITY.md).
+imai-id = { workspace = true, features = ["onnx", "online"] }
 serde.workspace = true
 serde_json.workspace = true
 # Free memory (to size the image cache) and the list of drives and cards (the folder chooser).
@@ -40,8 +44,15 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 
+# The user's AI key goes to the system's password store, never a file of Imai's.
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
+keyring-core = "1.1.1"
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring-core = "1.1.1"
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }
 
 [build-dependencies]
 serde.workspace = true

@@ -1,0 +1,135 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Pretend species models, so naming is tested without the real ones.
+
+#![allow(dead_code, clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use imai_app::naming::{Models, ModelsFrom, SpeciesList};
+use imai_id::detector::Finder;
+use imai_id::engine::{Engine, EngineConfig, GroupModel};
+use imai_id::locality::Locality;
+use imai_id::model::{FnModel, Tensor};
+use imai_id::npy::Matrix;
+use imai_id::pack::{DetectorSpec, EncoderSpec, Group};
+use imai_id::taxonomy::{Species, Taxonomy};
+
+/// Counts its loads; while `hold` is set, loading waits.
+#[derive(Default)]
+pub(crate) struct Fake {
+    pub(crate) loads: AtomicUsize,
+    pub(crate) hold: AtomicBool,
+}
+
+impl Models for Fake {
+    fn engine(&self) -> Result<(Engine, Locality), String> {
+        self.loads.fetch_add(1, Ordering::SeqCst);
+        while self.hold.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Ok((engine(), Locality::default()))
+    }
+
+    fn species(&self) -> Result<SpeciesList, String> {
+        Ok(SpeciesList::new(vec![(Group::Birds, species())]))
+    }
+
+    /// Always finds an animal in the middle of the frame.
+    fn finder(&self) -> Result<Finder, String> {
+        let model = FnModel(|_: &Tensor| {
+            let found = vec![16.0, 16.0, 48.0, 48.0, 0.9, 0.0];
+            vec![("out".into(), Tensor::new(vec![1, 1, 6], found).unwrap())]
+        });
+        Ok(Finder::new(Box::new(model), detector_spec()))
+    }
+}
+
+pub(crate) fn from(f: &Arc<Fake>) -> ModelsFrom {
+    ModelsFrom(Arc::clone(f) as Arc<dyn Models>)
+}
+
+fn species() -> Vec<Species> {
+    [
+        ("Indian Pitta", ""),
+        ("Oriental Magpie-Robin", "Magpie Robin"),
+        ("Greater Racket-tailed Drongo", ""),
+    ]
+    .map(|(n, a)| Species {
+        code: n.to_lowercase(),
+        common: n.into(),
+        scientific: format!("Genus {}", n.to_lowercase()),
+        order: String::new(),
+        family: String::new(),
+        aliases: vec![a.into()],
+        shared_name: false,
+    })
+    .to_vec()
+}
+
+/// Bright photos are surely a Robin, dark ones lie between Robin and Drongo.
+pub(crate) fn engine() -> Engine {
+    let encoder = FnModel(|t: &Tensor| {
+        let (n, plane) = (t.shape[0], t.shape[2] * t.shape[3]);
+        let mut out = Vec::new();
+        for i in 0..n {
+            let from = i * 3 * plane;
+            #[allow(clippy::cast_precision_loss)]
+            let mean = t.data[from..from + plane].iter().sum::<f32>() / plane as f32;
+            out.extend(if mean > 0.5 {
+                [0.0, 1.0, 0.0]
+            } else {
+                [0.0, 0.71, 0.70]
+            });
+        }
+        vec![("e".into(), Tensor::new(vec![n, 3], out).unwrap())]
+    });
+    let detector = FnModel(|_: &Tensor| {
+        vec![(
+            "out".into(),
+            Tensor::new(vec![1, 1, 6], vec![4.0, 4.0, 60.0, 60.0, 0.9, 0.0]).unwrap(),
+        )]
+    });
+    let text = Matrix {
+        rows: 3,
+        cols: 3,
+        data: vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+    };
+    let mut groups = BTreeMap::new();
+    groups.insert(
+        Group::Birds,
+        GroupModel::new(Taxonomy::new(species()).unwrap(), text).unwrap(),
+    );
+    Engine::new(
+        EngineConfig::default(),
+        Box::new(encoder),
+        EncoderSpec {
+            file: "e".into(),
+            input: "i".into(),
+            size: 16,
+            mean: [0.0; 3],
+            std: [1.0; 3],
+            logit_scale: 20.0,
+            int8: true,
+        },
+        Some((Box::new(detector), detector_spec())),
+        None,
+        groups,
+        BTreeMap::new(),
+    )
+}
+
+fn detector_spec() -> DetectorSpec {
+    DetectorSpec {
+        file: "d".into(),
+        input: "i".into(),
+        size: 64,
+        layout: "e2e".into(),
+        channels: "RGB".into(),
+        pad: 114,
+        animal_class: 0,
+    }
+}

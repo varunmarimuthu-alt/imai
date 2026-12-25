@@ -86,6 +86,16 @@ Bursts, compare and survey views, focus peaking and the like come in later parts
 Focus boxes are shown only where Imai is sure of them: not in automatic AF-area modes (Nikon
 Auto, Canon Auto / Face + Tracking / Whole Area, Sony Wide), not for Canon compacts.
 
+## 3b. Name the picks (Part 7)
+
+Ctrl+N opens the Names window. **Name my picks** names them on this computer, one name for the
+picks of a moment. Then: **Confirm the sure**, and for the rest 1, 2 or 3 for a guess, Enter for
+the first, or search another name. Each choice goes on to the next moment that needs a look,
+and photos that look like it get the same name first, now and in later folders.
+**Sort into folders** then moves Imai's copies into `Picks/<group>/<species>` (`Picks/Insects`,
+`Picks/Other/<your name>`, and `Picks/To name` for those still to check); **Undo sorting** puts
+them back.
+
 ## 4. Save (Parts 3–4)
 
 The first decision asks for the output folder (closing the chooser keeps the marks and shows a
@@ -168,6 +178,19 @@ verdicts, and show the counts behind them.
 **Over time:** each session's scorecard is saved in Imai's own data folder (never next to the
 photos), so a later version can compare sessions: is the keeper rate rising, has the slowest
 safe shutter speed moved? Export to CSV or JSON for anyone who wants their own charts.
+
+## 5b. The coach
+
+Opens after a save, or with Ctrl+T. The scorecard says what was kept; the coach says why the
+rest was lost and what to try next.
+
+- **Focus or movement.** A soft animal is told from a smeared one by its edges: defocus softens
+  opposite directions alike, movement does not.
+- **Lessons** need at least 30 photos, and 12 on each side of any comparison. Each names its
+  numbers, shows up to three of the user's own photos from different bursts, and one thing to
+  try. Three at most.
+- **It cannot** judge pose, behaviour or beauty, find the eye, or see a miss smaller than the
+  1920-pixel image it measures.
 
 ## 6. How the workflow improves
 

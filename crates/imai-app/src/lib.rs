@@ -5,15 +5,19 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ai;
 pub mod analysis;
 pub mod app;
+pub mod coach;
 pub mod decoder;
 pub mod gpu;
 pub mod import;
+pub mod learning;
 pub mod library;
 pub mod licences;
 pub mod logging;
 pub mod motion;
+pub mod naming;
 pub mod picker;
 pub mod pipeline;
 pub mod session;
