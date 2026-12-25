@@ -11,8 +11,8 @@ use egui::{
 use imai_cull::xmp::Label;
 
 use super::{ImaiApp, UNIT, floating, section, state_dot};
-use crate::coach::EXAMPLE_PX;
 use crate::coach::report::{Chart, ENOUGH, Kind, Lesson, Report, Summary};
+use crate::coach::{EXAMPLE_PX, MOST};
 use crate::session::thousands;
 use crate::theme::{self, Palette, tokens};
 use crate::viewer::Viewer;
@@ -55,11 +55,11 @@ impl ImaiApp {
         }
         let bytes = std::sync::Arc::clone(&v.card_bytes);
         let mode = v.mode;
-        if v.coach.progress().is_some() {
+        // Moments, settings and places come from every photo's details.
+        if v.coach.progress().is_some() || !v.ready || !v.coach.is_ready() {
             return;
         }
-        // Moments, settings and sharpness come from every photo's details.
-        if v.ready && v.coach.is_ready() && !self.coach_stopped {
+        if !self.coach_stopped && !v.card_gone {
             let jobs = v.coach_jobs();
             if !jobs.is_empty() {
                 v.coach
@@ -84,7 +84,11 @@ impl ImaiApp {
             self.coach_open = false;
             return;
         };
-        let report = v.coach_report();
+        let report = if v.ready && v.coach.is_ready() {
+            v.coach_report()
+        } else {
+            std::sync::Arc::default()
+        };
         let decided = v.decided();
         let v = &*v;
         let sessions = self.history.last(SESSIONS);
@@ -162,10 +166,17 @@ fn status(
         return;
     } else if !v.ready || !v.coach.is_ready() {
         ui.label("Reading the photos…");
+        return;
     }
-    let mut words = vec![if r.looked < decided {
+    let mut words = vec![if r.looked < decided && decided > MOST {
         format!(
-            "{} of your {} decided photos, spread over the session",
+            "{} of your {} decided photos, drawn by lot",
+            thousands(r.looked),
+            thousands(decided)
+        )
+    } else if r.looked < decided {
+        format!(
+            "{} of your {} decided photos",
             thousands(r.looked),
             thousands(decided)
         )

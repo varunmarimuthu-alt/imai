@@ -5,33 +5,36 @@
 
 use std::sync::Arc;
 
-use imai_cull::book::Decision;
-
 use super::Viewer;
 use crate::coach::assess::Job;
-use crate::coach::report::{self, Photo, Report};
+use crate::coach::report::{self, Report};
 use crate::coach::{MOST, MOST_RAW};
+use crate::library::Photo;
 use crate::session;
 
-/// `n` of `v`, evenly spread, in order.
-fn spread(v: &[usize], n: usize) -> Vec<usize> {
-    if v.len() <= n {
-        return v.to_vec();
-    }
-    (0..n).map(|i| v[i * v.len() / n]).collect()
+/// Which photo a measurement belongs to. With the time, because cameras use names again and
+/// uncompressed files are all of one size.
+fn id(p: &Photo) -> String {
+    let when = session::captured(p).unwrap_or_default();
+    format!("{} {when}", session::photo_id(p))
 }
 
-/// At most `most` photos: kept and rejected ones half and half when there are more, each
-/// spread over the session.
-pub(super) fn choose(kept: &[usize], rejected: &[usize], most: usize) -> Vec<usize> {
-    let half = most / 2;
-    let k = kept
-        .len()
-        .min(half.max(most.saturating_sub(rejected.len())));
-    let mut out = spread(kept, k);
-    out.extend(spread(rejected, most - k));
-    out.sort_unstable();
-    out
+/// Sixty-four bits of an id (FNV-1a, then mixed), the same on every run and computer.
+fn draw(id: &str) -> u64 {
+    let h = id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let h = (h ^ (h >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^ (h >> 33)
+}
+
+/// At most `most` photos, drawn by lot, so every share on the page is that of the whole
+/// session. The lot hangs on the photo itself: after more culling mostly the same are drawn
+/// again, and few are left to measure.
+pub(super) fn choose(mut ids: Vec<(usize, String)>, most: usize) -> Vec<usize> {
+    ids.sort_by_cached_key(|(_, id)| draw(id));
+    ids.truncate(most);
+    ids.into_iter().map(|(i, _)| i).collect()
 }
 
 impl Viewer {
@@ -42,16 +45,14 @@ impl Viewer {
     }
 
     fn coached(&self) -> Vec<usize> {
-        let with = |d: Decision| -> Vec<usize> {
-            self.lib
-                .photos
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| self.cull.decision(p) == Some(d))
-                .map(|(i, _)| i)
-                .collect()
-        };
-        choose(&with(Decision::Pick), &with(Decision::Reject), MOST)
+        let photos = self.lib.photos.iter().enumerate();
+        choose(
+            photos
+                .filter(|(_, p)| self.cull.decision(p).is_some())
+                .map(|(i, p)| (i, id(p)))
+                .collect(),
+            MOST,
+        )
     }
 
     fn coach_job(&self, i: usize, raw: bool) -> Option<Job> {
@@ -63,7 +64,7 @@ impl Viewer {
             .and_then(|m| m.metadata.focus.as_ref())
             .map(|f| (f.x, f.y));
         Some(Job {
-            id: session::photo_id(p),
+            id: id(p),
             path: p.path.clone(),
             focus,
             raw,
@@ -73,11 +74,10 @@ impl Viewer {
     /// The photos still to measure.
     pub fn coach_jobs(&self) -> Vec<Job> {
         let chosen = self.coached();
-        let raw = chosen.len().div_ceil(MOST_RAW).max(1);
         chosen
             .iter()
             .enumerate()
-            .filter_map(|(n, &i)| self.coach_job(i, n % raw == 0))
+            .filter_map(|(n, &i)| self.coach_job(i, n < MOST_RAW))
             .filter(|j| self.coach.wants(&j.id))
             .collect()
     }
@@ -96,17 +96,16 @@ impl Viewer {
             return Arc::clone(r);
         }
         let shots = self.shots();
+        let mut chosen = self.coached();
+        chosen.sort_unstable();
         #[allow(clippy::cast_possible_truncation)] // fractions
-        let photos: Vec<Photo<'_>> = self
-            .lib
-            .photos
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| self.cull.decision(p).is_some())
-            .filter_map(|(index, p)| {
-                let seen = *self.coach.get(&session::photo_id(p))?;
-                let focus = self.coach_job(index, false)?.focus;
-                Some(Photo {
+        let photos: Vec<report::Photo<'_>> = chosen
+            .into_iter()
+            .filter_map(|index| {
+                let job = self.coach_job(index, false)?;
+                let seen = *self.coach.get(&job.id)?;
+                let focus = job.focus;
+                Some(report::Photo {
                     index,
                     shot: &shots[index],
                     focus: focus.map(|(x, y)| (x as f32, y as f32)),
@@ -148,23 +147,22 @@ mod tests {
     use super::choose;
 
     #[test]
-    fn a_large_session_is_looked_at_evenly_and_a_small_one_whole() {
-        let v = |a: usize, b: usize| (a..b).collect::<Vec<_>>();
-        assert_eq!(choose(&v(0, 5), &v(5, 9), 400), v(0, 9));
-        let many = choose(&v(0, 1000), &v(1000, 4000), 400);
+    fn a_large_session_is_drawn_from_fairly_and_a_small_one_looked_at_whole() {
+        let ids = |r: std::ops::Range<usize>| -> Vec<(usize, String)> {
+            r.map(|i| (i, format!("100NCZ_8/DSC_{i:04}.NEF 25000000")))
+                .collect()
+        };
+        let mut all = choose(ids(0..9), 400);
+        all.sort_unstable();
+        assert_eq!(all, (0..9).collect::<Vec<_>>());
+        // The first tenth kept: about a tenth of those drawn, so the shares stay true.
+        let many = choose(ids(0..4000), 400);
         assert_eq!(many.len(), 400);
-        assert_eq!(many.iter().filter(|i| **i < 1000).count(), 200);
-        assert!(many.contains(&0) && many.iter().any(|i| *i > 3900));
-        // Few keepers: all of them, and the rest from the rejects.
-        let few = choose(&v(0, 30), &v(30, 2000), 400);
-        assert_eq!(
-            (few.len(), few.iter().filter(|i| **i < 30).count()),
-            (400, 30)
-        );
-        let few = choose(&v(0, 2000), &v(2000, 2010), 400);
-        assert_eq!(
-            (few.len(), few.iter().filter(|i| **i >= 2000).count()),
-            (400, 10)
-        );
+        let kept = many.iter().filter(|i| **i < 400).count();
+        assert!((25..=55).contains(&kept), "{kept}");
+        // Some more culled: mostly the same photos.
+        let more = choose(ids(0..4400), 400);
+        let same = more.iter().filter(|i| many.contains(i)).count();
+        assert!(same > 340, "{same}");
     }
 }

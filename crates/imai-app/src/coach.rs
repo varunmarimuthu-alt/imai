@@ -273,9 +273,21 @@ impl Coach {
         }
     }
 
-    /// Writes what was measured, if it changed.
+    /// Photos that could not be read are tried again: the card is back.
+    pub fn retry(&mut self) {
+        self.unreadable.clear();
+    }
+
+    /// The photos were re-sorted: pictures are kept by place, so they are made again.
+    pub fn resorted(&mut self) {
+        self.pictures.clear();
+        self.picture_rx = None;
+    }
+
+    /// Writes what was measured, if it changed. Not what was measured without looking for the
+    /// animal: once the models are there, that would stand in the way of better.
     pub fn save(&mut self, root: &Path, store: &Store) {
-        if !self.dirty {
+        if !self.dirty || self.no_finder.is_some() {
             return;
         }
         let record = Record {
@@ -306,13 +318,14 @@ impl Coach {
                     self.photos.insert(id, a);
                     self.dirty = true;
                 }
-                Ok(_) => {}
+                Ok(Msg::NoFinder(why)) => self.no_finder = Some(why),
+                Ok(Msg::One(_, None)) => {}
             }
         }
     }
 }
 
-/// Every session's summary, by its folder's hash.
+/// Every session's summary, by its folder's hash and its day.
 #[derive(Default)]
 pub struct History {
     sessions: BTreeMap<String, Summary>,
@@ -343,12 +356,13 @@ impl History {
             .unwrap_or_default();
     }
 
-    /// Keeps a session's summary, in place of an earlier one of the same folder.
+    /// Keeps a session's summary, in place of an earlier one of the same folder and day: a
+    /// card has the same folder every time.
     pub fn keep(&mut self, root: &Path, s: Summary, store: &Store) {
         if self.reading.is_some() || !self.asked || s.told < report::ENOUGH || s.day.is_empty() {
             return;
         }
-        let key = Coach::file(root);
+        let key = format!("{} {}", Coach::file(root), s.day);
         if self.sessions.get(&key) == Some(&s) {
             return;
         }
@@ -365,5 +379,33 @@ impl History {
         let mut v: Vec<&Summary> = self.sessions.values().collect();
         v.sort_by(|a, b| a.day.cmp(&b.day));
         v.split_off(v.len().saturating_sub(n))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_culled_on_two_days_counts_as_two_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(Some(dir.path().to_path_buf()));
+        let mut h = History::default();
+        h.read(&store);
+        store.flush();
+        h.poll();
+        let of = |day: &str, sharp| Summary {
+            day: day.into(),
+            told: 40,
+            sharp,
+            ..Summary::default()
+        };
+        let card = Path::new("E:/DCIM");
+        for (day, sharp) in [("2026-12-24", 20), ("2026-12-20", 10), ("2026-12-24", 30)] {
+            h.keep(card, of(day, sharp), &store);
+        }
+        let seen: Vec<usize> = h.last(12).iter().map(|s| s.sharp).collect();
+        assert_eq!(seen, [10, 30], "oldest first, the same day once");
     }
 }

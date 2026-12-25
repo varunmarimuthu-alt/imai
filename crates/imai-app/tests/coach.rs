@@ -255,3 +255,99 @@ fn it_can_be_stopped_and_gone_on_with_and_closed_in_the_middle() {
     h.state_mut().finish();
     assert!(t.elapsed() < std::time::Duration::from_secs(5));
 }
+
+/// Species models that were never downloaded.
+struct Missing;
+
+impl imai_app::naming::Models for Missing {
+    fn engine(&self) -> Result<(imai_id::engine::Engine, imai_id::locality::Locality), String> {
+        Err("no models".into())
+    }
+
+    fn species(&self) -> Result<imai_app::naming::SpeciesList, String> {
+        Err("no models".into())
+    }
+
+    fn finder(&self) -> Result<imai_id::detector::Finder, String> {
+        Err("no models".into())
+    }
+}
+
+fn stored(settings: &Path) -> usize {
+    std::fs::read_dir(settings.join("coach")).map_or(0, |d| {
+        d.filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with("coach-")
+        })
+        .count()
+    })
+}
+
+#[test]
+fn what_was_measured_without_the_models_does_not_stand_in_the_way_later() {
+    let (_tmp, root) = folder();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = harness_with(
+        egui::Theme::Dark,
+        Some(&root),
+        Some(settings.path()),
+        imai_app::naming::ModelsFrom(Arc::new(Missing)),
+    );
+    wait_ready(&mut h);
+    cull(&mut h);
+    h.state_mut().open_coach();
+    measured(&mut h);
+    h.get_by_label_contains("Looked at the focus point instead of the animal");
+    h.state_mut().finish();
+    drop(h);
+    assert_eq!(stored(settings.path()), 0);
+    let mut h = open(&root, settings.path());
+    h.state_mut().open_coach();
+    measured(&mut h);
+    let r = h.state_mut().viewer.as_mut().unwrap().coach_report();
+    assert_eq!(r.summary.told, 40);
+}
+
+#[test]
+fn a_photo_behind_the_page_is_not_decided_on() {
+    let (_tmp, root) = folder();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = open(&root, settings.path());
+    cull(&mut h);
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    v.go(0);
+    h.state_mut().open_coach();
+    h.step();
+    h.key_press(Key::X);
+    h.key_press(Key::ArrowRight);
+    h.step();
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(v.cur, 0);
+    assert_eq!(v.cull.decision(&v.lib.photos[0]), Some(Decision::Pick));
+    h.key_press(Key::Escape);
+    h.step();
+    h.key_press(Key::X);
+    h.step();
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(v.cull.decision(&v.lib.photos[0]), Some(Decision::Reject));
+}
+
+#[test]
+fn opening_another_folder_keeps_what_was_measured_so_far() {
+    let (tmp, root) = folder();
+    let other = tmp.path().join("Other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("DSC_9000.JPG"), photo("sharp", 7)).unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = open(&root, settings.path());
+    cull(&mut h);
+    h.state_mut().open_coach();
+    pump(&mut h, |h| {
+        let v = h.state().viewer.as_ref().unwrap();
+        v.coach.progress().is_some_and(|p| p.0 > 3)
+    });
+    h.state_mut().open_path(other);
+    wait_ready(&mut h);
+    h.state_mut().finish();
+    assert_eq!(stored(settings.path()), 1);
+}

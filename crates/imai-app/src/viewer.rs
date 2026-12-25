@@ -766,6 +766,7 @@ impl Viewer {
         self.flagged_last.clear();
         self.view = views::View::Single;
         self.analysis.invalidate();
+        self.coach.resorted();
         self.facet_ranges = None;
     }
 
@@ -977,6 +978,7 @@ impl Viewer {
                 if present && self.card_gone {
                     tracing::info!("card is back");
                     self.pipeline.retry_failed();
+                    self.coach.retry();
                 }
                 if !present && !self.card_gone {
                     tracing::warn!(op = "watch_card", "card removed during culling");

@@ -335,6 +335,12 @@ impl ImaiApp {
         {
             self.store.save(Some("analysis"), &name, bytes);
         }
+        if let Some(v) = &mut self.viewer {
+            // What was measured so far; the photo in hand is not waited for.
+            v.coach.finish(Duration::ZERO);
+            let root = v.lib.root.clone();
+            v.coach.save(&root, &self.store);
+        }
         self.viewer = None;
         self.coach_open = false;
         self.names_window = None;
@@ -487,7 +493,7 @@ impl ImaiApp {
 
     /// Learns from the names confirmed or taken back since the last frame, if that is on.
     fn hear_names(&mut self) {
-        self.learning.poll();
+        self.learning.poll(&self.store);
         let Some(v) = &mut self.viewer else { return };
         for h in v.names.take_heard() {
             if !self.settings.learn {
@@ -681,6 +687,10 @@ impl ImaiApp {
         }
         if last {
             self.open_last_pass();
+        }
+        // These pages cover the photo: nobody decides about one they cannot see.
+        if self.coach_open || self.summary.is_some() {
+            return;
         }
         self.names_keys(ctx);
         let advance = self.settings.auto_advance;

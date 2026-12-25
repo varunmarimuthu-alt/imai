@@ -18,6 +18,7 @@ use crate::storage::Store;
 
 const FOLDER: &str = "learned";
 const FILE: &str = "learned.json";
+const DAMAGED: &str = "learned-damaged.json";
 
 /// One confirmed moment as stored.
 #[derive(Serialize, Deserialize)]
@@ -88,8 +89,8 @@ impl Learning {
         &self.learned
     }
 
-    /// Takes in the file, once read. One that cannot be read counts as nothing learned.
-    pub fn poll(&mut self) {
+    /// Takes in the file, once read. A damaged one is set aside, not written over.
+    pub fn poll(&mut self, store: &Store) {
         let Some(rx) = &self.reading else { return };
         let bytes = match rx.try_recv() {
             Ok(b) => b,
@@ -97,9 +98,15 @@ impl Learning {
             Err(TryRecvError::Disconnected) => None,
         };
         self.reading = None;
-        let record: Record = bytes
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let record: Record = match bytes.map(|b| serde_json::from_slice(&b).map_err(|_| b)) {
+            Some(Ok(r)) => r,
+            Some(Err(damaged)) => {
+                tracing::error!(op = "learned", "damaged: set aside, starting anew");
+                store.save(Some(FOLDER), DAMAGED, damaged);
+                Record::default()
+            }
+            None => Record::default(),
+        };
         self.learned = Arc::new(Learned::new(
             record
                 .references
@@ -175,5 +182,26 @@ impl Learning {
         );
         self.dirty = false;
         self.saved = Instant::now();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_damaged_file_is_set_aside_not_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(Some(dir.path().to_path_buf()));
+        store.save(Some(FOLDER), FILE, b"{\"references\": [half".to_vec());
+        let mut l = Learning::new(&store);
+        store.flush();
+        l.poll(&store);
+        l.forget(None);
+        l.save(&store, true);
+        store.flush();
+        let aside = store.load(Some(FOLDER), DAMAGED).unwrap();
+        assert_eq!(aside, b"{\"references\": [half");
     }
 }

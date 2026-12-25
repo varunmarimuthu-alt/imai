@@ -110,7 +110,7 @@ and `remove_own` (Imai's recorded files only, refused if changed since), `append
   Names are kept in Imai's settings folder (`names/`). `imai-species` reads the species lists
   for the search field.
 - **Coach** (`imai-coach`, `imai_app::coach`): finds the animal (`imai_id::detector::Finder`)
-  and measures it (`imai_vision::clarity`) in at most 400 decided photos, spread over the
+  and measures it (`imai_vision::clarity`) in at most 400 decided photos, drawn by lot from the
   session; `coach::report` turns that into charts and lessons with plain arithmetic.
   `imai-coach-pictures` decodes the example pictures. Stop ends it after the photo in hand.
 - **RAW render** (`imai-raw-render`): R renders the current frame from its raw data (rawler's

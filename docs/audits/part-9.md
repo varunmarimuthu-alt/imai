@@ -16,7 +16,7 @@ after culling, as charts, and act as a trainer. Built on Part 7 (#32).
 | Sharpness, exposure, settings, framing | `coach::assess` measures on a worker; `coach::report` groups | `coach::assess::tests`, `coach::report::tests` |
 | A trainer: few lessons, with evidence | Eight rules, each with a least number of photos, sorted by photos lost, three shown | One test a rule or more, on made-up sessions with known answers; none given for a good or a small session |
 | Charts once culled | `app/coach.rs`, after the save summary or Ctrl+T | `tests/coach.rs`: 40 spoiled photos through the app; screenshots |
-| Progress | `coach/history.json`, a line a session | page shown in the screenshots |
+| Progress | `coach/history.json`, a line a session | `coach::tests`; not yet seen on real sessions |
 
 ### How often the verdict is right
 
@@ -48,10 +48,30 @@ claimed on the page: grain and a blurred background hide it too often.
 
 ## Risks and what was not tested
 
+- The map of focus points and the progress chart have not been looked at on real photos: the
+  sample photos carry no focus point, and were one session.
 - The owner's NEFs. The limits come from web photos blurred by computer, not from real misses.
 - Nikon High Efficiency RAWs cannot be decoded, so exposure is read from the camera's JPEG for
   them, and the page says so.
 - Advice follows from what goes together in one session, not from an experiment: the light may
-  have changed with the setting. The wording says "try".
+  have changed with the setting.
 - Without the models the coach looks around the focus point instead of at the animal, and says
   so.
+
+## The audit after it was built
+
+The coach and learning (Part 7d) were read again line by line, and the whole app was driven by
+random keys and buttons (`tests/random_use.rs`: 36 different orders of 700 steps with naming,
+sorting, undoing and measuring going on). In every one the card stayed byte-identical, the output
+held exactly the picks, and reopening found the same marks. Reading found these, all fixed:
+
+| Fault | Fixed by | Test |
+| --- | --- | --- |
+| P or X while the Coach or the save summary covers the photo decided on a photo not seen | Keys that move or decide wait until the page is closed | `a_photo_behind_the_page_is_not_decided_on` |
+| Above 400 photos, half kept and half rejected ones were measured, so the first chart always showed about 50 % kept | Drawn by lot from all decided photos | `a_large_session_is_drawn_from_fairly_and_a_small_one_looked_at_whole` |
+| Measured without the models, a photo was never measured again once they were there | Not kept | `what_was_measured_without_the_models_does_not_stand_in_the_way_later` |
+| A second shoot from the same card replaced the first in the progress chart | One line a folder and day | `a_card_culled_on_two_days_counts_as_two_sessions` |
+| Opening another folder while measuring lost the measurements | Kept | `opening_another_folder_keeps_what_was_measured_so_far` |
+| Example pictures could show the wrong photo when the page was opened while the folder was still being read | Waits for the sorting; pictures made again after it | none: found by reading |
+| Photos not readable because the card was out were left out for good | Tried again when the card is back | none: found by reading |
+| A settings file that is there but could not be read (locked by another program) was later written over, also what was learned | Left alone; a damaged `learned.json` is set aside as `learned-damaged.json` | `writes_only_imai_names_and_round_trips`, `a_damaged_file_is_set_aside_not_written_over` |
