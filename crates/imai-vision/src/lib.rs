@@ -10,6 +10,7 @@
 
 pub mod assist;
 pub mod bursts;
+pub mod clarity;
 pub mod overlay;
 pub mod sharpness;
 

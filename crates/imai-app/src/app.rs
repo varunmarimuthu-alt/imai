@@ -10,6 +10,7 @@
 //! `storage`).
 
 mod ai;
+mod coach;
 mod learning;
 mod names;
 mod quit;
@@ -92,6 +93,8 @@ const ZOOM_50: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key:
 const FIRST_PASS: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::A);
 const LAST_PASS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
+/// The coach.
+const COACH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::T);
 /// Name the picks.
 const NAMES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
 const FILTERS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
@@ -227,6 +230,11 @@ pub struct ImaiApp {
     /// What was learned from confirmed names, for every folder.
     learning: crate::learning::Learning,
     learning_settings: learning::LearningSettings,
+    /// The Coach page is open.
+    coach_open: bool,
+    /// The user stopped the coach's measuring.
+    coach_stopped: bool,
+    history: crate::coach::History,
     /// Quit is asking first (see `quit.rs`).
     asking_to_quit: bool,
     /// The user has answered: let the window close.
@@ -288,6 +296,9 @@ impl ImaiApp {
             ai_settings: ai::AiSettings::default(),
             learning,
             learning_settings: learning::LearningSettings::default(),
+            coach_open: false,
+            coach_stopped: false,
+            history: crate::coach::History::default(),
             asking_to_quit: false,
             quit_agreed: false,
         };
@@ -325,6 +336,7 @@ impl ImaiApp {
             self.store.save(Some("analysis"), &name, bytes);
         }
         self.viewer = None;
+        self.coach_open = false;
         self.names_window = None;
         self.summary = None;
         self.scorecard = None;
@@ -599,6 +611,8 @@ impl ImaiApp {
                 self.close_summary();
             } else if self.scorecard.is_some() {
                 self.scorecard = None;
+            } else if self.coach_open {
+                self.coach_open = false;
             } else if self.names_window.is_some() {
                 self.names_window = None;
             } else if self.last_pass.is_some() {
@@ -650,6 +664,13 @@ impl ImaiApp {
         }
         if first {
             self.apply_first_pass();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&COACH)) && self.viewer.is_some() {
+            if self.coach_open {
+                self.coach_open = false;
+            } else {
+                self.open_coach();
+            }
         }
         if ctx.input_mut(|i| i.consume_shortcut(&NAMES)) && self.viewer.is_some() {
             if self.names_window.is_some() {
@@ -990,6 +1011,12 @@ impl ImaiApp {
             .clicked()
         {
             self.start_save_dialog();
+        }
+        if ui
+            .add_enabled(has, menu_item(ctx, "Coach…", Some(&COACH)))
+            .clicked()
+        {
+            self.open_coach();
         }
         if ui
             .add_enabled(has, Button::new("Session scorecard"))
@@ -1899,6 +1926,7 @@ impl ImaiApp {
             (shortcut_text(ctx, &FIRST_PASS), "Confirm suggested rejects"),
             (shortcut_text(ctx, &LAST_PASS), "Last pass"),
             (shortcut_text(ctx, &NAMES), "Name the picks"),
+            (shortcut_text(ctx, &COACH), "Coach"),
             (shortcut_text(ctx, &OPEN), "Open folder"),
             (
                 shortcut_text(ctx, &CHANGE_OUTPUT),
@@ -2751,7 +2779,7 @@ impl ImaiApp {
     fn close_summary(&mut self) {
         let finished = self.summary.take().is_some_and(|s| !s.stopped && !s.sorted);
         if finished {
-            self.open_scorecard();
+            self.open_coach();
         }
     }
 
@@ -3391,6 +3419,8 @@ impl eframe::App for ImaiApp {
             self.last_pass_window(&ctx);
         }
         self.draw_names_window(&ctx);
+        self.poll_coach(&ctx);
+        self.draw_coach(&ctx);
         if self.show_filters {
             self.filters_window(&ctx);
         }
@@ -3420,6 +3450,9 @@ impl ImaiApp {
         if let Some(v) = &mut self.viewer {
             v.cull.finish();
             v.names.finish(Duration::from_secs(10));
+            v.coach.finish(Duration::from_secs(10));
+            let root = v.lib.root.clone();
+            v.coach.save(&root, &self.store);
             if let Some((name, bytes)) = v.analysis_to_save(true) {
                 self.store.save(Some("analysis"), &name, bytes);
             }

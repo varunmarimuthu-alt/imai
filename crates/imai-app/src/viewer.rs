@@ -23,6 +23,7 @@ use crate::session::{self, Cull, Decision, Filter, Pointer};
 use crate::theme::{self, UNIT, tokens};
 use imai_cull::book::Edit;
 
+pub mod coach;
 mod develop;
 pub mod names;
 mod overlays;
@@ -273,6 +274,9 @@ pub struct Viewer {
     /// The names of the picks, and the run that finds them.
     pub names: crate::naming::Names,
     rows: names::CachedRows,
+    /// What the coach measured.
+    pub coach: crate::coach::Coach,
+    coach_report: Option<([u64; 4], Arc<crate::coach::report::Report>)>,
     /// The longest gap between frames of a burst, in seconds (a setting).
     pub burst_gap: f64,
     /// When the analysis was last saved to Imai's data folder.
@@ -443,6 +447,8 @@ impl Viewer {
             analysis: crate::analysis::Analysis::new(scorer, saved_analysis.as_deref()),
             names,
             rows: None,
+            coach: crate::coach::Coach::default(),
+            coach_report: None,
             burst_gap: imai_vision::BURST_GAP_DEFAULT,
             analysis_saved: Instant::now(),
             paths,
@@ -1574,12 +1580,16 @@ impl Viewer {
     /// The facts for the session scorecard: every shown photo, its decision, settings, burst
     /// and sharpness.
     pub fn scorecard(&self) -> imai_cull::scorecard::Scorecard {
+        imai_cull::scorecard::build(&self.shots(), self.lib.skipped.len())
+    }
+
+    /// Every shown photo's facts, for the scorecard and the coach.
+    pub(crate) fn shots(&self) -> Vec<imai_cull::scorecard::Shot> {
         let mut sizes: HashMap<usize, usize> = HashMap::new();
         for b in self.analysis.places().iter().filter_map(|pl| pl.burst) {
             *sizes.entry(b).or_default() += 1;
         }
-        let shots: Vec<imai_cull::scorecard::Shot> = self
-            .lib
+        self.lib
             .photos
             .iter()
             .enumerate()
@@ -1613,8 +1623,7 @@ impl Viewer {
                 }
                 s
             })
-            .collect();
-        imai_cull::scorecard::build(&shots, self.lib.skipped.len())
+            .collect()
     }
 
     /// The Info panel's rows.

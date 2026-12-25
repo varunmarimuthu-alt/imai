@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
+use imai_id::detector::Finder;
 use imai_id::engine::{Engine, Identification, Status, Subject};
 use imai_id::learned::{LOOKS_THE_SAME, Learned, Look, Reference};
 use imai_id::locality::Locality;
@@ -322,6 +323,12 @@ pub trait Models: Send + Sync {
     /// # Errors
     /// Why it cannot, in words for the user.
     fn species(&self) -> Result<SpeciesList, String>;
+
+    /// Loads only what finds the animal, for the coach.
+    ///
+    /// # Errors
+    /// Why it cannot, in words for the user.
+    fn finder(&self) -> Result<Finder, String>;
 }
 
 /// The models installed with Imai, or downloaded to its model folder.
@@ -342,9 +349,7 @@ fn installed_pack() -> Result<Pack, String> {
 impl Models for Installed {
     fn engine(&self) -> Result<(Engine, Locality), String> {
         let pack = installed_pack()?;
-        // One processor stays free, so the window answers while the picks are named.
-        let threads =
-            std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1));
+        let threads = spare_threads();
         let engine = Engine::load(
             &pack,
             &imai_id::onnx::OnnxLoader {
@@ -377,6 +382,22 @@ impl Models for Installed {
         }
         Ok(SpeciesList::new(out))
     }
+
+    fn finder(&self) -> Result<Finder, String> {
+        Finder::load(
+            &installed_pack()?,
+            &imai_id::onnx::OnnxLoader {
+                threads: spare_threads(),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| format!("The model that finds animals could not be started: {e}"))
+    }
+}
+
+/// One processor stays free, so the window answers while the models work.
+fn spare_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1))
 }
 
 /// The models to use, as an option of the app.

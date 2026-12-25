@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use imai_app::naming::{Models, ModelsFrom, SpeciesList};
+use imai_id::detector::Finder;
 use imai_id::engine::{Engine, EngineConfig, GroupModel};
 use imai_id::locality::Locality;
 use imai_id::model::{FnModel, Tensor};
@@ -35,6 +36,15 @@ impl Models for Fake {
 
     fn species(&self) -> Result<SpeciesList, String> {
         Ok(SpeciesList::new(vec![(Group::Birds, species())]))
+    }
+
+    /// Always finds an animal in the middle of the frame.
+    fn finder(&self) -> Result<Finder, String> {
+        let model = FnModel(|_: &Tensor| {
+            let found = vec![16.0, 16.0, 48.0, 48.0, 0.9, 0.0];
+            vec![("out".into(), Tensor::new(vec![1, 1, 6], found).unwrap())]
+        });
+        Ok(Finder::new(Box::new(model), detector_spec()))
     }
 }
 
@@ -105,20 +115,21 @@ pub(crate) fn engine() -> Engine {
             logit_scale: 20.0,
             int8: true,
         },
-        Some((
-            Box::new(detector),
-            DetectorSpec {
-                file: "d".into(),
-                input: "i".into(),
-                size: 64,
-                layout: "e2e".into(),
-                channels: "RGB".into(),
-                pad: 114,
-                animal_class: 0,
-            },
-        )),
+        Some((Box::new(detector), detector_spec())),
         None,
         groups,
         BTreeMap::new(),
     )
+}
+
+fn detector_spec() -> DetectorSpec {
+    DetectorSpec {
+        file: "d".into(),
+        input: "i".into(),
+        size: 64,
+        layout: "e2e".into(),
+        channels: "RGB".into(),
+        pad: 114,
+        animal_class: 0,
+    }
 }

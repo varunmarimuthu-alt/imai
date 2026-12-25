@@ -539,3 +539,81 @@ fn screenshots_of_naming() {
         save(&mut h, &format!("{name}-names-sort.png"));
     }
 }
+
+/// Pictures of a folder of the owner's choice with the real models, for the documentation:
+/// `IMAI_SHOWCASE` is the folder, its picks are the files whose names start with `P`.
+#[test]
+#[ignore = "needs a folder, the model pack and ONNX Runtime"]
+fn showcase() {
+    let root = PathBuf::from(std::env::var_os("IMAI_SHOWCASE").unwrap());
+    // Kept between runs when named, so nothing is measured twice.
+    let temporary = tempfile::tempdir().unwrap();
+    let settings = std::env::var_os("IMAI_SHOWCASE_SETTINGS")
+        .map_or_else(|| temporary.path().to_path_buf(), PathBuf::from);
+    let out = tempfile::tempdir().unwrap();
+    let options = AppOptions {
+        reduced_motion: true,
+        settings_dir: Some(settings),
+        available_memory: 2 << 30,
+        open: Some(root),
+        ..AppOptions::default()
+    };
+    let mut h = Harness::builder()
+        .with_size([1360.0, 860.0])
+        .with_pixels_per_point(1.5)
+        .with_theme(egui::Theme::Dark)
+        .wgpu()
+        .build_eframe(move |cc| {
+            imai_app::gpu::install(cc);
+            ImaiApp::new(&cc.egui_ctx, options.clone())
+        });
+    wait(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().start_save(&ctx, &out.path().join("Keepers"));
+    let long = std::time::Duration::from_mins(5);
+    h.state_mut().wait_writes(long);
+    let photos = h.state().viewer.as_ref().unwrap().len();
+    for i in 0..photos {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        v.go(i);
+        let d = if v.current().unwrap().name.starts_with('P') {
+            imai_app::session::Decision::Pick
+        } else {
+            imai_app::session::Decision::Reject
+        };
+        v.decide(Some(d), false);
+    }
+    h.state_mut().wait_writes(long);
+    let settle = |h: &mut Harness<'_, ImaiApp>| {
+        for _ in 0..60 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    h.state_mut().viewer.as_mut().unwrap().go_end(false);
+    settle(&mut h);
+    save(&mut h, "showcase-1-culling.png");
+    h.state_mut().open_names(&ctx);
+    h.state_mut().name_picks(&ctx, false);
+    while h.state().viewer.as_ref().unwrap().names.is_running() {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    settle(&mut h);
+    save(&mut h, "showcase-2-names.png");
+    h.key_press(egui::Key::Escape);
+    h.step();
+    h.state_mut().open_coach();
+    loop {
+        settle(&mut h);
+        let v = h.state().viewer.as_ref().unwrap();
+        if v.coach.is_ready() && v.coach.progress().is_none() && v.coach_jobs().is_empty() {
+            break;
+        }
+    }
+    settle(&mut h);
+    save(&mut h, "showcase-3-coach.png");
+    h.set_size(egui::vec2(1360.0, 1900.0));
+    settle(&mut h);
+    save(&mut h, "showcase-4-coach-whole.png");
+}

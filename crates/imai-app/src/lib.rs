@@ -8,6 +8,7 @@
 pub mod ai;
 pub mod analysis;
 pub mod app;
+pub mod coach;
 pub mod decoder;
 pub mod gpu;
 pub mod import;

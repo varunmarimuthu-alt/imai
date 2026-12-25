@@ -8,9 +8,10 @@
 //! outputs `boxes` `[1, K, 4]` and `scores` `[1, K, C]`, suppressed here.
 
 use crate::IdError;
+use crate::engine::ModelLoader;
 use crate::image::{Box4, Rgb, letterbox};
 use crate::model::{Model, Tensor, output};
-use crate::pack::DetectorSpec;
+use crate::pack::{DetectorSpec, Pack};
 
 /// One animal.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -176,6 +177,46 @@ pub fn detect(
         .collect();
     let person = animals.is_empty() && sees_person(&outs, spec);
     Ok(Seen { animals, person })
+}
+
+/// Only the detector, for finding the animal without naming it.
+pub struct Finder {
+    model: Box<dyn Model>,
+    spec: DetectorSpec,
+}
+
+impl Finder {
+    /// From parts (tests, and [`Finder::load`]).
+    pub fn new(model: Box<dyn Model>, spec: DetectorSpec) -> Self {
+        Self { model, spec }
+    }
+
+    /// Loads the installed pack's detector.
+    ///
+    /// # Errors
+    /// If the pack has none or it cannot be read.
+    pub fn load(pack: &Pack, loader: &dyn ModelLoader) -> Result<Self, IdError> {
+        let spec = pack
+            .manifest
+            .detector
+            .clone()
+            .ok_or_else(|| IdError::Pack("the pack has no detector".into()))?;
+        let model = loader.load(&pack.path(&spec.file), &spec.input, false)?;
+        Ok(Self { model, spec })
+    }
+
+    /// The animal the photographer meant, in the photo's pixels. `focus` as fractions of the
+    /// photo's width and height.
+    ///
+    /// # Errors
+    /// If the model fails.
+    pub fn find(&mut self, img: &Rgb, focus: Option<(f64, f64)>) -> Result<Option<Box4>, IdError> {
+        let threshold = crate::EngineConfig::default().detector_threshold;
+        let seen = detect(self.model.as_mut(), img, &self.spec, threshold, 0.5)?;
+        #[allow(clippy::cast_precision_loss)] // image sizes
+        let at = focus.map(|(x, y)| (x * img.width as f64, y * img.height as f64));
+        Ok(choose_subject(&seen.animals, at).map(|d| d.bbox))
+    }
 }
 
 /// The animal the photographer meant: the most confident one under the focus point, else the

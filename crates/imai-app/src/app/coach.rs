@@ -1,0 +1,510 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Coach page (Ctrl+T, and after a save): where photos were lost, at most three lessons
+//! with the user's own photos, the charts behind them, and progress from session to session.
+
+use egui::{
+    Align2, Button, Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+    pos2, vec2,
+};
+use imai_cull::xmp::Label;
+
+use super::{ImaiApp, UNIT, floating, section, state_dot};
+use crate::coach::EXAMPLE_PX;
+use crate::coach::report::{Chart, ENOUGH, Kind, Lesson, Report, Summary};
+use crate::session::thousands;
+use crate::theme::{self, Palette, tokens};
+use crate::viewer::Viewer;
+
+/// The page's width.
+const WIDE: f32 = 104.0 * UNIT;
+/// Sessions in the progress chart.
+const SESSIONS: usize = 12;
+
+enum Act {
+    Go(usize),
+    Stop,
+    Resume,
+    Scorecard,
+}
+
+impl ImaiApp {
+    /// Opens the Coach page and starts measuring what was not measured yet.
+    pub fn open_coach(&mut self) {
+        let Some(v) = &mut self.viewer else { return };
+        let root = v.lib.root.clone();
+        v.coach.read(&root, &self.store);
+        self.history.read(&self.store);
+        self.coach_open = true;
+        self.coach_stopped = false;
+    }
+
+    /// Whether the Coach page is open.
+    pub fn is_coach_open(&self) -> bool {
+        self.coach_open
+    }
+
+    /// Takes in measurements, starts what is wanted, and keeps the results.
+    pub(super) fn poll_coach(&mut self, ctx: &egui::Context) {
+        self.history.poll();
+        let Some(v) = &mut self.viewer else { return };
+        v.coach.poll(ctx);
+        if !self.coach_open {
+            return;
+        }
+        let bytes = std::sync::Arc::clone(&v.card_bytes);
+        let mode = v.mode;
+        if v.coach.progress().is_some() {
+            return;
+        }
+        // Moments, settings and sharpness come from every photo's details.
+        if v.ready && v.coach.is_ready() && !self.coach_stopped {
+            let jobs = v.coach_jobs();
+            if !jobs.is_empty() {
+                v.coach
+                    .start(jobs, &self.models, bytes, mode, super::repaint_fn(ctx));
+                return;
+            }
+        }
+        let root = v.lib.root.clone();
+        v.coach.save(&root, &self.store);
+        let report = v.coach_report();
+        self.history
+            .keep(&root, report.summary.clone(), &self.store);
+        let want = v.coach_pictures(&report);
+        v.coach.show(want, bytes, mode, super::repaint_fn(ctx));
+    }
+
+    pub(super) fn draw_coach(&mut self, ctx: &egui::Context) {
+        if !self.coach_open {
+            return;
+        }
+        let Some(v) = &mut self.viewer else {
+            self.coach_open = false;
+            return;
+        };
+        let report = v.coach_report();
+        let decided = v.decided();
+        let v = &*v;
+        let sessions = self.history.last(SESSIONS);
+        let icon = self.icons.histogram.clone();
+        let mut act = None;
+        let stopped = self.coach_stopped;
+        let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
+        let open = floating(ctx, "Coach", &icon, anchor, |ui| {
+            let screen = ui.ctx().content_rect();
+            let wide = (screen.width() - 8.0 * UNIT).min(WIDE);
+            ui.set_width(wide);
+            status(ui, v, &report, decided, stopped, &mut act);
+            if report.looked == 0 {
+                return;
+            }
+            let high = (screen.height() - 24.0 * UNIT).max(30.0 * UNIT);
+            egui::ScrollArea::vertical()
+                .min_scrolled_height(high)
+                .max_height(high)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    // Room for the scroll bar; fixed, so the window never grows by itself.
+                    ui.set_width(wide - 2.0 * UNIT);
+                    page(ui, v, &report, &sessions, &mut act);
+                });
+        });
+        match act {
+            Some(Act::Go(i)) => {
+                if let Some(v) = &mut self.viewer {
+                    v.go(i);
+                }
+                self.coach_open = false;
+            }
+            Some(Act::Stop) => {
+                if let Some(v) = &mut self.viewer {
+                    v.coach.stop();
+                }
+                self.coach_stopped = true;
+            }
+            Some(Act::Resume) => self.coach_stopped = false,
+            Some(Act::Scorecard) => {
+                self.coach_open = false;
+                self.open_scorecard();
+            }
+            None => {}
+        }
+        if !open {
+            self.coach_open = false;
+        }
+    }
+}
+
+/// The line on top: how many photos, or how far it is.
+fn status(
+    ui: &mut Ui,
+    v: &Viewer,
+    r: &Report,
+    decided: usize,
+    stopped: bool,
+    act: &mut Option<Act>,
+) {
+    let p = theme::current(ui.ctx());
+    if let Some((done, total)) = v.coach.progress() {
+        ui.horizontal(|ui| {
+            if ui.button("Stop").clicked() {
+                *act = Some(Act::Stop);
+            }
+            #[allow(clippy::cast_precision_loss)] // a bar
+            let part = done as f32 / total.max(1) as f32;
+            let text = format!("Looking at photo {} of {}", done + 1, thousands(total));
+            ui.add(egui::ProgressBar::new(part).text(text));
+        });
+    } else if decided == 0 {
+        ui.label("Pick or reject some photos first. The coach learns from both.");
+        return;
+    } else if !v.ready || !v.coach.is_ready() {
+        ui.label("Reading the photos…");
+    }
+    let mut words = vec![if r.looked < decided {
+        format!(
+            "{} of your {} decided photos, spread over the session",
+            thousands(r.looked),
+            thousands(decided)
+        )
+    } else {
+        format!("All {} decided photos", thousands(decided))
+    }];
+    if stopped {
+        words.push("stopped".into());
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(words.join("  ·  ")).small().color(p.text2));
+        if stopped && v.coach.progress().is_none() && ui.link("Go on").clicked() {
+            *act = Some(Act::Resume);
+        }
+        if ui.link("All the numbers").clicked() {
+            *act = Some(Act::Scorecard);
+        }
+    });
+    if let Some(why) = &v.coach.no_finder {
+        ui.horizontal(|ui| {
+            state_dot(ui, Some(tokens::SUGGEST));
+            let text = format!("Looked at the focus point instead of the animal. {why}");
+            ui.add(egui::Label::new(RichText::new(text).small()).wrap());
+        });
+    }
+}
+
+fn page(ui: &mut Ui, v: &Viewer, r: &Report, sessions: &[&Summary], act: &mut Option<Act>) {
+    let p = theme::current(ui.ctx());
+    section(ui, &p, "Where your photos went");
+    kinds(ui, &p, r);
+
+    section(ui, &p, "To work on");
+    if r.lessons.is_empty() {
+        let text = if r.summary.told < ENOUGH {
+            format!("Lessons need at least {ENOUGH} photos.")
+        } else {
+            "Nothing stands out: no setting cost you clearly more than the others.".into()
+        };
+        ui.label(RichText::new(text).color(p.text2));
+    }
+    for (n, l) in r.lessons.iter().enumerate() {
+        lesson(ui, &p, v, n + 1, l, act);
+    }
+    if let Some(good) = &r.good {
+        section(ui, &p, "Going well");
+        ui.label(good);
+    }
+
+    section(ui, &p, "Sharp photos by");
+    let half = ui.available_width() / 2.0 - 3.0 * UNIT;
+    for pair in r.charts.chunks(2) {
+        ui.horizontal_top(|ui| {
+            for c in pair {
+                ui.allocate_ui(vec2(half, 0.0), |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(half);
+                        chart(ui, &p, c);
+                    });
+                });
+                ui.add_space(2.0 * UNIT);
+            }
+        });
+        ui.add_space(UNIT);
+    }
+
+    ui.horizontal_top(|ui| {
+        if !r.focus_points.is_empty() {
+            ui.allocate_ui(vec2(half, 0.0), |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(half);
+                    section(ui, &p, "Where you focused");
+                    focus_map(ui, &p, &r.focus_points);
+                });
+            });
+            ui.add_space(2.0 * UNIT);
+        }
+        ui.vertical(|ui| {
+            if let Some((stops, n, raw)) = r.room {
+                section(ui, &p, "Exposure");
+                exposure(ui, &p, stops, n, raw);
+            }
+            if sessions.len() > 1 {
+                section(ui, &p, "Session by session");
+                progress(ui, &p, sessions);
+            }
+        });
+    });
+    ui.add_space(UNIT);
+    ui.label(
+        RichText::new(
+            "Imai sees sharpness, light and settings. It cannot judge pose, behaviour or beauty: \
+             there your own choice counts.",
+        )
+        .small()
+        .color(p.text2),
+    );
+}
+
+fn colour(k: Kind, p: &Palette) -> Color32 {
+    match k {
+        Kind::Kept => tokens::PICK,
+        Kind::Focus => tokens::SUGGEST,
+        Kind::Movement => tokens::REJECT,
+        Kind::Blown => theme::label_colour(Label::Purple),
+        Kind::Other => p.text2,
+        Kind::Unclear => p.border,
+    }
+}
+
+#[allow(clippy::cast_precision_loss)] // photo counts
+fn share(n: usize, of: usize) -> f32 {
+    if of == 0 { 0.0 } else { n as f32 / of as f32 }
+}
+
+/// One bar in parts, with every part named and counted below it.
+fn kinds(ui: &mut Ui, p: &Palette, r: &Report) {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 3.0 * UNIT), Sense::hover());
+    let shown: Vec<&(Kind, usize)> = r.kinds.iter().filter(|k| k.1 > 0).collect();
+    let words = shown
+        .iter()
+        .map(|(k, n)| format!("{} {n}", k.name()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &words));
+    let mut x = rect.min.x;
+    for (k, n) in &shown {
+        let w = rect.width() * share(*n, r.looked);
+        // A hairline between the parts, so neighbours never run together.
+        let part = Rect::from_min_size(pos2(x, rect.min.y), vec2((w - 2.0).max(1.0), 3.0 * UNIT));
+        ui.painter()
+            .rect_filled(part, CornerRadius::same(2), colour(*k, p));
+        x += w;
+    }
+    ui.add_space(UNIT / 2.0);
+    ui.horizontal_wrapped(|ui| {
+        for (k, n) in shown {
+            // Kept together: a dot is never parted from its words.
+            let text = format!(
+                "{} {} ({:.0} %)",
+                k.name(),
+                thousands(*n),
+                share(*n, r.looked) * 100.0
+            );
+            ui.scope(|ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                ui.horizontal(|ui| {
+                    state_dot(ui, Some(colour(*k, p)));
+                    ui.label(RichText::new(text).small());
+                });
+            });
+        }
+    });
+}
+
+fn lesson(ui: &mut Ui, p: &Palette, v: &Viewer, n: usize, l: &Lesson, act: &mut Option<Act>) {
+    egui::Frame::new()
+        .fill(p.raised)
+        .corner_radius(CornerRadius::same(tokens::RADIUS))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(theme::title(format!("{n}. {}", l.title)));
+            ui.label(&l.evidence);
+            ui.label(RichText::new(format!("Next time: {}", l.try_next)).color(p.accent));
+            if l.examples.is_empty() {
+                return;
+            }
+            ui.add_space(UNIT / 2.0);
+            ui.horizontal(|ui| {
+                #[allow(clippy::cast_precision_loss)] // a few hundred
+                let side = EXAMPLE_PX as f32 * 0.6;
+                for &i in &l.examples {
+                    let name = v.lib.photos.get(i).map_or("", |ph| ph.name.as_str());
+                    ui.vertical(|ui| {
+                        if let Some(Some(t)) = v.coach.pictures.get(&i) {
+                            let img = egui::Image::new((t.id(), Vec2::splat(side)))
+                                .corner_radius(4)
+                                .sense(Sense::click());
+                            if ui.add(img).on_hover_text("Go to this photo").clicked() {
+                                *act = Some(Act::Go(i));
+                            }
+                        }
+                        let link = Button::new(RichText::new(name).small()).frame(false);
+                        if ui.add(link).clicked() {
+                            *act = Some(Act::Go(i));
+                        }
+                    });
+                    ui.add_space(UNIT);
+                }
+            });
+        });
+    ui.add_space(UNIT);
+}
+
+/// Sharp photos as a share of each group, with the counts.
+fn chart(ui: &mut Ui, p: &Palette, c: &Chart) {
+    ui.label(RichText::new(c.by).font(theme::semibold(tokens::SIZE_SMALL)));
+    ui.add_space(UNIT / 2.0);
+    egui::Grid::new(("coach", c.by))
+        .num_columns(3)
+        .spacing([1.5 * UNIT, UNIT / 2.0])
+        .show(ui, |ui| {
+            for b in &c.bars {
+                ui.label(RichText::new(&b.label).small());
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(16.0 * UNIT, 1.5 * UNIT), Sense::hover());
+                let r2 = CornerRadius::same(2);
+                ui.painter().rect_filled(rect, r2, p.border);
+                let s = share(b.sharp, b.total);
+                let filled = Rect::from_min_size(rect.min, vec2(rect.width() * s, rect.height()));
+                // Few photos say little: drawn faint.
+                let ink = if b.total < 10 {
+                    p.accent.gamma_multiply(0.45)
+                } else {
+                    p.accent
+                };
+                ui.painter().rect_filled(filled, r2, ink);
+                ui.label(
+                    RichText::new(format!("{:.0} %  of {}", s * 100.0, thousands(b.total)))
+                        .small()
+                        .color(p.text2),
+                );
+                ui.end_row();
+            }
+        });
+}
+
+/// Every focus point drawn on one animal.
+fn focus_map(ui: &mut Ui, p: &Palette, points: &[(f32, f32, bool)]) {
+    let (rect, response) = ui.allocate_exact_size(vec2(26.0 * UNIT, 20.0 * UNIT), Sense::hover());
+    let on = points
+        .iter()
+        .filter(|(x, y, _)| (0.0..=1.0).contains(x) && (0.0..=1.0).contains(y))
+        .count();
+    let words = format!("{on} of {} focus points on the animal", points.len());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &words));
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, CornerRadius::same(4), p.raised);
+    // The animal's box is the middle half of the map.
+    let animal = Rect::from_center_size(rect.center(), rect.size() / 2.0);
+    painter.rect_stroke(
+        animal,
+        CornerRadius::same(4),
+        Stroke::new(1.5, p.text2),
+        StrokeKind::Middle,
+    );
+    painter.text(
+        animal.center_top() - vec2(0.0, 4.0),
+        Align2::CENTER_BOTTOM,
+        "the animal",
+        egui::FontId::proportional(11.0),
+        p.text2,
+    );
+    for sharp in [true, false] {
+        for (x, y, s) in points.iter().filter(|q| q.2 == sharp) {
+            // Far ones are drawn at the edge.
+            let at = animal.min + vec2(x * animal.width(), y * animal.height());
+            let at = rect.shrink(4.0).clamp(at);
+            let ink = if *s { tokens::PICK } else { tokens::SUGGEST };
+            painter.circle_filled(at, 3.0, ink.gamma_multiply(0.75));
+        }
+    }
+    ui.horizontal(|ui| {
+        state_dot(ui, Some(tokens::PICK));
+        ui.label(RichText::new("sharp").small());
+        state_dot(ui, Some(tokens::SUGGEST));
+        ui.label(RichText::new("not sharp").small());
+    });
+    ui.label(RichText::new(words).small().color(p.text2));
+}
+
+/// How far from blown the photos are, on a scale of three stops.
+fn exposure(ui: &mut Ui, p: &Palette, stops: f32, n: usize, raw: usize) {
+    let (rect, _) = ui.allocate_exact_size(vec2(26.0 * UNIT, 2.0 * UNIT), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(2), p.border);
+    let x = rect.max.x - rect.width() * (stops / 3.0).clamp(0.0, 1.0);
+    let used = Rect::from_min_max(rect.min, pos2(x, rect.max.y));
+    ui.painter()
+        .rect_filled(used, CornerRadius::same(2), p.accent);
+    let half = "Half of your photos could have been";
+    ui.label(if stops < 0.15 {
+        "The brightest parts reach white in most photos.".to_owned()
+    } else {
+        format!("{half} {stops:.1} stops brighter before anything turned white.")
+    });
+    let from = if raw > 0 {
+        format!("From the RAW data of {raw} photos.")
+    } else {
+        format!(
+            "From the camera's JPEG in {n} photos, so only roughly. Imai uses the RAW data where \
+             it can read it."
+        )
+    };
+    ui.label(RichText::new(from).small().color(p.text2));
+}
+
+/// Each session's sharp, out-of-focus and smeared photos.
+fn progress(ui: &mut Ui, p: &Palette, sessions: &[&Summary]) {
+    egui::Grid::new("coach-progress")
+        .num_columns(3)
+        .spacing([1.5 * UNIT, UNIT / 2.0])
+        .show(ui, |ui| {
+            for s in sessions {
+                ui.label(RichText::new(&s.day).small());
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(16.0 * UNIT, 1.5 * UNIT), Sense::hover());
+                let mut x = rect.min.x;
+                for (n, ink) in [
+                    (s.sharp, p.accent),
+                    (s.focus, tokens::SUGGEST),
+                    (s.movement, tokens::REJECT),
+                ] {
+                    let w = rect.width() * share(n, s.told);
+                    let part = Rect::from_min_size(
+                        pos2(x, rect.min.y),
+                        vec2((w - 1.0).max(0.0), rect.height()),
+                    );
+                    ui.painter().rect_filled(part, CornerRadius::same(2), ink);
+                    x += w;
+                }
+                ui.label(
+                    RichText::new(format!("{:.0} % sharp", share(s.sharp, s.told) * 100.0))
+                        .small()
+                        .color(p.text2),
+                );
+                ui.end_row();
+            }
+        });
+    ui.horizontal(|ui| {
+        for (ink, name) in [
+            (p.accent, "sharp"),
+            (tokens::SUGGEST, "out of focus"),
+            (tokens::REJECT, "movement"),
+        ] {
+            state_dot(ui, Some(ink));
+            ui.label(RichText::new(name).small().color(p.text2));
+        }
+    });
+}

@@ -179,6 +179,19 @@ verdicts, and show the counts behind them.
 photos), so a later version can compare sessions: is the keeper rate rising, has the slowest
 safe shutter speed moved? Export to CSV or JSON for anyone who wants their own charts.
 
+## 5b. The coach
+
+Opens after a save, or with Ctrl+T. The scorecard says what was kept; the coach says why the
+rest was lost and what to try next.
+
+- **Focus or movement.** A soft animal is told from a smeared one by its edges: defocus softens
+  opposite directions alike, movement does not.
+- **Lessons** need at least 30 photos, and 12 on each side of any comparison. Each names its
+  numbers, shows up to three of the user's own photos from different bursts, and one thing to
+  try. Three at most.
+- **It cannot** judge pose, behaviour or beauty, find the eye, or see a miss smaller than the
+  1920-pixel image it measures.
+
 ## 6. How the workflow improves
 
 1. **Real sessions are the test.** After each shoot the owner culls with Imai and, if

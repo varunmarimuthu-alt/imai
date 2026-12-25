@@ -272,6 +272,9 @@ fn without_the_models_the_window_says_what_to_do() {
         fn species(&self) -> Result<imai_app::naming::SpeciesList, String> {
             Err("The species models are not installed.".into())
         }
+        fn finder(&self) -> Result<imai_id::detector::Finder, String> {
+            Err("The species models are not installed.".into())
+        }
     }
     let (_tmp, root) = folder(2);
     let mut h = harness_with(

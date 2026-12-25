@@ -63,6 +63,13 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **A coach for your next shoot (Ctrl+T, and after a save).** Once you have culled, Imai looks
+  at what you kept and what you rejected and shows where photos were lost: out of focus,
+  smeared by movement, blown highlights, or sharp but not chosen. It gives at most three
+  lessons, each with its numbers, your own photos and one thing to try, with charts of sharp
+  photos by shutter speed, ISO, focal length and autofocus mode, a map of where you focused on
+  the animal, how much brighter you could have exposed, and progress from session to session.
+  All on your computer; your photos are only read.
 - **Imai learns from you.** Each name you confirm or correct helps with the next photos, at once
   in this folder and later in others: photos that look like it get your name first. It never
   sorts a photo by a look-alike without asking. Everything stays on your computer; Settings

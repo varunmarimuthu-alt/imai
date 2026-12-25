@@ -1,0 +1,369 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The coach: after culling, what the photos say about how they were taken. [`assess`] measures
+//! kept and rejected photos on a worker thread, [`report`] turns that into charts and lessons.
+//! Everything stays on this computer; photos are only read.
+//!
+//! What was measured is kept in Imai's settings folder (`coach/coach-<hash>.json`), and a line
+//! per session in `coach/history.json`, to show progress.
+
+pub mod assess;
+pub mod report;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+use assess::Job;
+use imai_id::image::Rgb;
+use imai_raw::ReadMode;
+use report::{Assessed, Summary};
+use serde::{Deserialize, Serialize};
+
+use crate::decoder::CardBytes;
+use crate::naming::ModelsFrom;
+use crate::storage::Store;
+
+/// Photos measured at most: enough for every lesson, and done while the kettle boils.
+pub const MOST: usize = 400;
+/// Of those, how many have their RAW data read for the exposure.
+pub const MOST_RAW: usize = 60;
+/// The side of an example picture.
+pub const EXAMPLE_PX: usize = 220;
+
+const FOLDER: &str = "coach";
+const HISTORY: &str = "history.json";
+/// Changed when the measurements would come out differently.
+const VERSION: u32 = 1;
+
+#[derive(Default, Serialize, Deserialize)]
+struct Record {
+    version: u32,
+    root: String,
+    photos: BTreeMap<String, Assessed>,
+}
+
+enum Msg {
+    /// The animal cannot be looked for: why.
+    NoFinder(String),
+    One(String, Option<Assessed>),
+}
+
+struct Running {
+    rx: Receiver<Msg>,
+    stop: Arc<AtomicBool>,
+    done: usize,
+    total: usize,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+type Pictures = Receiver<(usize, Option<Rgb>)>;
+
+/// The coach of an open folder.
+#[derive(Default)]
+pub struct Coach {
+    root: String,
+    photos: BTreeMap<String, Assessed>,
+    /// Could not be read, so not tried again while the folder is open.
+    unreadable: std::collections::BTreeSet<String>,
+    reading: Option<Receiver<Option<Vec<u8>>>>,
+    running: Option<Running>,
+    /// Counts changes, to work the report out again.
+    pub generation: u64,
+    dirty: bool,
+    /// Why animals were not looked for, if they were not.
+    pub no_finder: Option<String>,
+    /// Example pictures, once decoded.
+    pub pictures: HashMap<usize, Option<egui::TextureHandle>>,
+    picture_rx: Option<Pictures>,
+}
+
+impl Coach {
+    fn file(root: &Path) -> String {
+        crate::session::record_name(root).replacen("session-", "coach-", 1)
+    }
+
+    /// Starts reading what was measured before, once.
+    pub fn read(&mut self, root: &Path, store: &Store) {
+        if self.root.is_empty() {
+            self.root = root.to_string_lossy().into_owned();
+            self.reading = Some(store.read_later(Some(FOLDER), &Self::file(root)));
+        }
+    }
+
+    /// The record has been read, so it is known what is still to measure.
+    pub fn is_ready(&self) -> bool {
+        !self.root.is_empty() && self.reading.is_none()
+    }
+
+    /// What was measured in a photo.
+    pub fn get(&self, id: &str) -> Option<&Assessed> {
+        self.photos.get(id)
+    }
+
+    /// Whether a photo still has to be measured.
+    pub fn wants(&self, id: &str) -> bool {
+        !self.photos.contains_key(id) && !self.unreadable.contains(id)
+    }
+
+    /// Photos done and to do, while measuring.
+    pub fn progress(&self) -> Option<(usize, usize)> {
+        self.running.as_ref().map(|r| (r.done, r.total))
+    }
+
+    /// Measures `jobs` on a worker thread.
+    pub fn start(
+        &mut self,
+        jobs: Vec<Job>,
+        models: &ModelsFrom,
+        bytes: Arc<CardBytes>,
+        mode: ReadMode,
+        repaint: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        if self.running.is_some() || jobs.is_empty() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (s, m, total) = (Arc::clone(&stop), Arc::clone(&models.0), jobs.len());
+        let spawned = std::thread::Builder::new()
+            .name("imai-coach".into())
+            .spawn(move || {
+                let mut finder = match m.finder() {
+                    Ok(f) => Some(f),
+                    Err(e) => {
+                        let _ = tx.send(Msg::NoFinder(e));
+                        None
+                    }
+                };
+                for job in jobs {
+                    if s.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let seen = assess::assess(&bytes, mode, &job, finder.as_mut());
+                    if tx.send(Msg::One(job.id, seen)).is_err() {
+                        return;
+                    }
+                    repaint();
+                }
+                drop(tx);
+                repaint();
+            });
+        match spawned {
+            Ok(_) => {
+                tracing::info!(op = "coach", photos = total, "measuring started");
+                self.running = Some(Running {
+                    rx,
+                    stop,
+                    done: 0,
+                    total,
+                });
+            }
+            Err(e) => tracing::error!(op = "coach", error = %e, "worker not started"),
+        }
+    }
+
+    /// Stops after the photo in hand; what is measured is kept.
+    pub fn stop(&mut self) {
+        if let Some(r) = &self.running {
+            r.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Takes in what the workers have done.
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.reading {
+            let bytes = match rx.try_recv() {
+                Ok(b) => Some(b),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(None),
+            };
+            if let Some(b) = bytes {
+                self.reading = None;
+                self.generation += 1;
+                self.photos = b
+                    .and_then(|b| serde_json::from_slice::<Record>(&b).ok())
+                    .filter(|r| r.version == VERSION && r.root == self.root)
+                    .map(|r| r.photos)
+                    .unwrap_or_default();
+            }
+        }
+        if let Some(r) = &mut self.running {
+            loop {
+                match r.rx.try_recv() {
+                    Ok(Msg::NoFinder(why)) => self.no_finder = Some(why),
+                    Ok(Msg::One(id, seen)) => {
+                        r.done += 1;
+                        self.generation += 1;
+                        match seen {
+                            Some(a) => {
+                                self.photos.insert(id, a);
+                                self.dirty = true;
+                            }
+                            None => {
+                                self.unreadable.insert(id);
+                            }
+                        }
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        tracing::info!(op = "coach", done = r.done, "measuring ended");
+                        self.running = None;
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(rx) = &self.picture_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok((i, img)) => {
+                        let t = img.map(|img| {
+                            ctx.load_texture(
+                                format!("coach-{i}"),
+                                egui::ColorImage::from_rgb([img.width, img.height], &img.pixels),
+                                egui::TextureOptions::LINEAR,
+                            )
+                        });
+                        self.pictures.insert(i, t);
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        self.picture_rx = None;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Decodes example pictures on a worker thread.
+    pub fn show(
+        &mut self,
+        want: Vec<(usize, Job, Option<[f32; 4]>)>,
+        bytes: Arc<CardBytes>,
+        mode: ReadMode,
+        repaint: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        if self.picture_rx.is_some() || want.is_empty() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("imai-coach-pictures".into())
+            .spawn(move || {
+                for (i, job, animal) in want {
+                    let img = assess::example(&bytes, mode, &job, animal, EXAMPLE_PX);
+                    if tx.send((i, img)).is_err() {
+                        return;
+                    }
+                    repaint();
+                }
+            });
+        if spawned.is_ok() {
+            self.picture_rx = Some(rx);
+        }
+    }
+
+    /// Writes what was measured, if it changed.
+    pub fn save(&mut self, root: &Path, store: &Store) {
+        if !self.dirty {
+            return;
+        }
+        let record = Record {
+            version: VERSION,
+            root: self.root.clone(),
+            photos: self.photos.clone(),
+        };
+        store.save(
+            Some(FOLDER),
+            &Self::file(root),
+            serde_json::to_vec(&record).unwrap_or_default(),
+        );
+        self.dirty = false;
+    }
+
+    /// Stops and lets go of the models (on exit).
+    pub fn finish(&mut self, most: std::time::Duration) {
+        self.stop();
+        let end = std::time::Instant::now() + most;
+        while let Some(r) = &self.running {
+            match r.rx.try_recv() {
+                Err(TryRecvError::Disconnected) => self.running = None,
+                Err(TryRecvError::Empty) if std::time::Instant::now() >= end => return,
+                Err(TryRecvError::Empty) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Ok(Msg::One(id, Some(a))) => {
+                    self.photos.insert(id, a);
+                    self.dirty = true;
+                }
+                Ok(_) => {}
+            }
+        }
+    }
+}
+
+/// Every session's summary, by its folder's hash.
+#[derive(Default)]
+pub struct History {
+    sessions: BTreeMap<String, Summary>,
+    reading: Option<Receiver<Option<Vec<u8>>>>,
+    asked: bool,
+}
+
+impl History {
+    /// Starts reading, once.
+    pub fn read(&mut self, store: &Store) {
+        if !self.asked {
+            self.asked = true;
+            self.reading = Some(store.read_later(Some(FOLDER), HISTORY));
+        }
+    }
+
+    /// Takes in the file.
+    pub fn poll(&mut self) {
+        let Some(rx) = &self.reading else { return };
+        let bytes = match rx.try_recv() {
+            Ok(b) => b,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => None,
+        };
+        self.reading = None;
+        self.sessions = bytes
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+    }
+
+    /// Keeps a session's summary, in place of an earlier one of the same folder.
+    pub fn keep(&mut self, root: &Path, s: Summary, store: &Store) {
+        if self.reading.is_some() || !self.asked || s.told < report::ENOUGH || s.day.is_empty() {
+            return;
+        }
+        let key = Coach::file(root);
+        if self.sessions.get(&key) == Some(&s) {
+            return;
+        }
+        self.sessions.insert(key, s);
+        store.save(
+            Some(FOLDER),
+            HISTORY,
+            serde_json::to_vec(&self.sessions).unwrap_or_default(),
+        );
+    }
+
+    /// The last `n` sessions, oldest first.
+    pub fn last(&self, n: usize) -> Vec<&Summary> {
+        let mut v: Vec<&Summary> = self.sessions.values().collect();
+        v.sort_by(|a, b| a.day.cmp(&b.day));
+        v.split_off(v.len().saturating_sub(n))
+    }
+}
