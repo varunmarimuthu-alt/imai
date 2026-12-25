@@ -29,7 +29,7 @@ const KEY: &str = "sk-test-0123456789";
 /// One bright photo (sure) and one dark one (unsure), both picked.
 fn app(settings: Option<&std::path::Path>) -> (tempfile::TempDir, Harness<'static, ImaiApp>) {
     let tmp = tempfile::tempdir().unwrap();
-    let root: PathBuf = tmp.path().join("Secret place");
+    let root: PathBuf = tmp.path().join("Private folder");
     std::fs::create_dir_all(&root).unwrap();
     for (name, grey) in [("DSC_0001.JPG", 230), ("DSC_0002.JPG", 20)] {
         std::fs::write(
@@ -120,8 +120,9 @@ fn the_ai_is_asked_only_when_on_and_only_about_the_unsure_pick() {
     let asked = ai.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1, "the sure one is not sent");
     assert!(asked[0].contains("data:image/jpeg;base64,"));
-    for secret in ["DSC_0002", "Secret place"] {
-        assert!(!asked[0].contains(secret), "{secret} was sent");
+    // Neither the photo's name nor its folder's.
+    for part in ["DSC_0002", "Private folder"] {
+        assert!(!asked[0].contains(part), "{part} was sent");
     }
 
     // The key is in no file of Imai's.
