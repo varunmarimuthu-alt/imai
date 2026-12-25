@@ -241,6 +241,8 @@ pub struct Summary {
     pub cache_verified: Vec<String>,
     /// Imai's earlier copies removed (photos moved or unmarked).
     pub removed: usize,
+    /// Imai's copies moved into other folders.
+    pub moved: usize,
     /// XMP sidecars written.
     pub xmp: usize,
     /// Failures, with why.
@@ -259,6 +261,21 @@ impl Summary {
     /// The headline.
     pub fn headline(&self) -> String {
         let n = self.copied + self.already;
+        if self.sorted && n == 0 {
+            let mut s = format!(
+                "{} {} moved in {}.",
+                thousands(self.moved),
+                if self.moved == 1 { "file" } else { "files" },
+                self.output.display()
+            );
+            if !self.failed.is_empty() {
+                let _ = write!(s, " {} could not be moved.", thousands(self.failed.len()));
+            }
+            if self.stopped {
+                s.push_str(" Stopped before the end.");
+            }
+            return s;
+        }
         let mut s = format!(
             "{} {} copied and verified to {}",
             thousands(n),
@@ -288,6 +305,7 @@ impl Summary {
             }
             Event::AlreadyThere { .. } => self.already += 1,
             Event::Removed { .. } => self.removed += 1,
+            Event::Moved { .. } => self.moved += 1,
             Event::Xmp { .. } => self.xmp += 1,
             Event::Left { dest, why } => self.left.push((dest.clone(), why.clone())),
             Event::Failed { what, error } => self.failed.push((what.clone(), error.clone())),
@@ -331,6 +349,10 @@ pub fn describe(e: &Event) -> StatusLine {
             format!("{} is already in {}, identical", name(dest), folder(dest)),
             false,
         ),
+        Event::Moved { dest } => {
+            let folder = dest.rsplit_once('/').map_or("", |d| d.0);
+            (format!("Moved {} to {folder}", name(dest)), false)
+        }
         Event::Xmp { dest } => (format!("Wrote rating and label to {}", name(dest)), false),
         Event::Removed { dest } => (
             format!(
@@ -750,7 +772,7 @@ impl Cull {
     /// Puts picks into their species folders in the output (`None`: back to the usual place),
     /// with the same progress, Stop and summary as a save. Returns false without an output
     /// folder, or while another save runs.
-    pub fn sort(&mut self, items: Vec<(Source, Marks, Option<String>)>, card: bool) -> bool {
+    pub fn sort(&mut self, items: Vec<(Source, Marks, Option<String>)>) -> bool {
         let Some(w) = &self.worker else { return false };
         if self.saving.is_some() || items.is_empty() {
             return false;
@@ -758,7 +780,6 @@ impl Cull {
         w.progress.stop.store(false, Ordering::Relaxed);
         self.saving = Some(Summary {
             output: w.output().to_path_buf(),
-            card,
             sorted: true,
             ..Summary::default()
         });

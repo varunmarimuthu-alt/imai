@@ -91,7 +91,7 @@ Auto, Canon Auto / Face + Tracking / Whole Area, Sony Wide), not for Canon compa
 Ctrl+N opens the Names window. **Name my picks** names them on this computer, one name for the
 picks of a moment. Then: **Confirm the sure**, and for the rest 1, 2 or 3 for a guess, Enter for
 the first, or search another name. Each choice goes on to the next moment that needs a look.
-**Sort into folders** then puts the copies into `Picks/<group>/<species>` (`Picks/Insects`,
+**Sort into folders** then moves Imai's copies into `Picks/<group>/<species>` (`Picks/Insects`,
 `Picks/Other/<your name>`, and `Picks/To name` for those still to check); **Undo sorting** puts
 them back.
 

@@ -211,14 +211,20 @@ impl Viewer {
                 r.frames
                     .iter()
                     .zip(&r.ids)
-                    .filter(|(_, id)| self.cull.folders.get(*id) != Some(&folder))
+                    // Another spelling is the same folder.
+                    .filter(|(_, id)| {
+                        self.cull
+                            .folders
+                            .get(*id)
+                            .is_none_or(|now| now.to_lowercase() != folder.to_lowercase())
+                    })
                     .map(|(&i, _)| (i, folder.clone()))
                     .collect::<Vec<_>>()
             })
             .collect()
     }
 
-    /// Copies the named picks into their species folders in the output.
+    /// Puts the copies of the named picks into their species folders in the output.
     pub fn sort_named(&mut self) -> bool {
         let items: Vec<_> = self
             .to_sort()
@@ -231,7 +237,7 @@ impl Viewer {
             photos = items.len(),
             "sorting into species folders"
         );
-        self.cull.sort(items, self.removable)
+        self.cull.sort(items)
     }
 
     /// Takes every sorted pick out of the species folders again.
@@ -243,6 +249,6 @@ impl Viewer {
             .filter(|p| self.cull.folders.contains_key(&session::photo_id(p)))
             .map(|p| (session::source(p), self.cull.marks(p), None))
             .collect();
-        self.cull.sort(items, self.removable)
+        self.cull.sort(items)
     }
 }
