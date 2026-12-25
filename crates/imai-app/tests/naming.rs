@@ -4,7 +4,7 @@
 //! Naming the picks from the Names window, with pretend models: bright photos are surely a
 //! Magpie-Robin, dark ones could be that or a Drongo.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::many_single_char_names)]
 
 mod common;
 
@@ -285,6 +285,114 @@ fn without_the_models_the_window_says_what_to_do() {
     open_and_name(&mut h);
     h.step();
     h.get_by_label_contains("models are not installed");
+}
+
+/// Audit: photos of one moment the user has given different names keep them. (Raising the
+/// burst gap in Settings merges moments that were named apart.)
+#[test]
+fn different_names_in_one_moment_are_kept_apart() {
+    let f = common::make_folder(6);
+    let mut h = harness_with(
+        egui::Theme::Dark,
+        Some(&f.root),
+        None,
+        from(&Arc::new(Fake::default())),
+    );
+    wait_ready(&mut h);
+    pump(&mut h, |h| {
+        let v = h.state().viewer.as_ref().unwrap();
+        v.analysis.complete()
+    });
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    let moment = v.analysis.moment_frames(0);
+    assert!(moment.len() >= 3, "the fixture is one burst: {moment:?}");
+    for &i in &moment[..3] {
+        v.go(i);
+        v.decide(Some(Decision::Pick), false);
+    }
+    let name = |t: &str| imai_app::naming::Name::typed(t);
+    let id = |i: usize| photo_id(&h.state().viewer.as_ref().unwrap().lib.photos[i]);
+    let (a, b) = (id(moment[0]), id(moment[1]));
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    v.names.confirm(&[a], name("Frog"));
+    v.names.confirm(&[b], name("Heron"));
+    let rows = v.name_rows();
+    let named = |i: usize| {
+        let r = rows.iter().find(|r| r.frames.contains(&i)).unwrap();
+        v.names
+            .of_moment(&r.ids)?
+            .confirmed
+            .clone()
+            .map(|n| n.common)
+    };
+    assert_eq!(named(moment[0]).as_deref(), Some("Frog"));
+    assert_eq!(named(moment[1]).as_deref(), Some("Heron"));
+    // The third could be either: the user decides.
+    assert_eq!(named(moment[2]), None);
+}
+
+/// Audit: on a photo that is not a pick, 2 is still two stars.
+#[test]
+fn the_number_keys_rate_a_photo_that_has_nothing_to_choose_from() {
+    let (_tmp, root) = folder(4);
+    let mut h = harness_with(
+        egui::Theme::Dark,
+        Some(&root),
+        None,
+        from(&Arc::new(Fake::default())),
+    );
+    wait_ready(&mut h);
+    pick(&mut h, &[0]);
+    open_and_name(&mut h);
+    h.state_mut().viewer.as_mut().unwrap().go(2);
+    h.step();
+    h.key_press(Key::Num2);
+    h.step();
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(v.cull.marks(&v.lib.photos[2]).rating, 2);
+}
+
+/// Audit: the window must not slow down with the size of the cull.
+#[test]
+#[ignore = "a stopwatch: run by hand"]
+fn how_long_a_frame_takes_with_three_thousand_picks() {
+    let (_tmp, root) = folder(3000);
+    let mut h = harness_with(
+        egui::Theme::Dark,
+        Some(&root),
+        None,
+        from(&Arc::new(Fake::default())),
+    );
+    wait_ready(&mut h);
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    v.mark_shown(imai_cull::book::Edit::Decide(Some(Decision::Pick)));
+    let rows = v.name_rows();
+    for r in rows.iter() {
+        v.names
+            .confirm(&r.ids, imai_app::naming::Name::typed("Frog"));
+    }
+    let time = |h: &mut Harness<'_, ImaiApp>| {
+        let mut t: Vec<Duration> = (0..21)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                h.step();
+                t.elapsed()
+            })
+            .collect();
+        t.sort();
+        t[10]
+    };
+    h.step();
+    h.key_press(Key::Escape);
+    h.step();
+    let closed = time(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_names(&ctx);
+    let open = time(&mut h);
+    println!(
+        "FRAME closed {closed:?}, open {open:?}, rows {}",
+        rows.len()
+    );
 }
 
 /// With the real models and real photos: set `IMAI_NAMING_PHOTOS` to a folder of photos, and
