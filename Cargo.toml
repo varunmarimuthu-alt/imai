@@ -29,7 +29,7 @@ publish = false
 imai-raw = { path = "crates/imai-raw" }
 imai-cull = { path = "crates/imai-cull" }
 imai-vision = { path = "crates/imai-vision" }
-# imai-id joins here when a crate first depends on it.
+imai-id = { path = "crates/imai-id" }
 
 anyhow = "1.0.100"
 thiserror = "2.0.17"
@@ -50,6 +50,13 @@ eframe = { version = "0.38.1", default-features = false, features = ["accesskit"
 egui = "0.38.1"
 egui_extras = { version = "0.38.1", default-features = false, features = ["svg"] }
 egui_kittest = { version = "0.38.1", features = ["wgpu", "eframe"] }
+# ONNX Runtime, loaded at run time from the library shipped with Imai (no download at build time).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24"] }
+sha2 = "0.10.9"
+# HTTPS for the opt-in features only (GBIF nearby records, model downloads): rustls on ring,
+# the system's certificate store. No bundled root list.
+ureq = { version = "3.1.2", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
+base64 = "0.23.1"
 image = { version = "0.25.8", default-features = false, features = ["png"] }
 
 [workspace.lints.rust]

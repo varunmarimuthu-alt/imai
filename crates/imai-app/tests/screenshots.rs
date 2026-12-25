@@ -28,9 +28,9 @@
     clippy::too_many_lines
 )]
 
+use std::io::Cursor;
 mod common;
 
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -58,6 +58,7 @@ fn build(
         settings_dir: settings.map(Path::to_path_buf),
         available_memory: 2 << 30,
         open: open.map(Path::to_path_buf),
+        ..AppOptions::default()
     };
     Harness::builder()
         .with_size([1280.0, 800.0])
@@ -448,5 +449,76 @@ fn screenshots_of_quit_and_both_windows() {
             h.step();
         }
         save(&mut h, &format!("{name}-quit.png"));
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU or Mesa lavapipe"]
+fn screenshots_of_naming() {
+    use std::sync::Arc;
+
+    use common::models;
+    for (theme, name) in [(egui::Theme::Dark, "dark"), (egui::Theme::Light, "light")] {
+        let (_tmp, root) = bird_folder(12);
+        // Pretend models tell bright photos from dark ones.
+        for i in 0..5u8 {
+            let grey = if i % 2 == 0 { 225 } else { 35 };
+            std::fs::write(
+                root.join(format!("ZZZ_000{i}.JPG")),
+                imai_raw::fixtures::plain_jpeg(1200, 800, [grey, 150, 120]),
+            )
+            .unwrap();
+        }
+        let fake = Arc::new(models::Fake::default());
+        let options = AppOptions {
+            reduced_motion: true,
+            available_memory: 2 << 30,
+            open: Some(root),
+            models: models::from(&fake),
+            ..AppOptions::default()
+        };
+        let mut h = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .with_pixels_per_point(1.0)
+            .with_theme(theme)
+            .wgpu()
+            .build_eframe(move |cc| {
+                imai_app::gpu::install(cc);
+                ImaiApp::new(&cc.egui_ctx, options.clone())
+            });
+        wait(&mut h);
+        let n = h.state().viewer.as_ref().unwrap().len();
+        for i in (0..n).filter(|i| *i < 3 || *i + 5 >= n) {
+            let v = h.state_mut().viewer.as_mut().unwrap();
+            v.go(i);
+            v.decide(Some(imai_app::session::Decision::Pick), false);
+        }
+        h.step();
+        h.key_press(egui::Key::Escape);
+        h.step();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+        for _ in 0..4 {
+            h.step();
+        }
+        save(&mut h, &format!("{name}-names-start.png"));
+        let ctx = h.ctx.clone();
+        h.state_mut().name_picks(&ctx, false);
+        while h.state().viewer.as_ref().unwrap().names.is_running() {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        h.state_mut().viewer.as_mut().unwrap().go(n - 5);
+        h.key_press(egui::Key::Enter);
+        h.step();
+        h.step();
+        save(&mut h, &format!("{name}-names.png"));
+        let out = tempfile::tempdir().unwrap();
+        h.state_mut().start_save(&ctx, &out.path().join("Keepers"));
+        h.state_mut()
+            .wait_writes(std::time::Duration::from_secs(20));
+        for _ in 0..4 {
+            h.step();
+        }
+        save(&mut h, &format!("{name}-names-sort.png"));
     }
 }

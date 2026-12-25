@@ -4,7 +4,8 @@
 //! Imai's own files: settings and session records. The one helper outside `GuardedWriter`
 //! allowed to write (CLAUDE.md rule 2), reviewed and listed in SECURITY.md.
 //!
-//! - Writes only inside Imai's settings folder and its `sessions` subfolder, to file names it
+//! - Writes only inside Imai's settings folder and its subfolders for each folder's records (`sessions`, `analysis`,
+//!   `scorecards`, `names`), to file names it
 //!   builds itself (plain ASCII, no separators).
 //! - Each write goes to a temporary name in the same folder, is flushed with `fsync`, then
 //!   renamed over the previous version of the same file. Replacing is allowed here, and only
