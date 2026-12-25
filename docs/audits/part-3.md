@@ -149,3 +149,13 @@ milestone 2.0.0-alpha.3. The Project board cannot be updated from here (no Graph
 - **Windows:** the folder chooser lists drives through `sysinfo`; not tried on a Windows desktop.
 - **Session records** are named by a hash of the folder path, so a card mounted at a different
   path starts a new record.
+
+## Follow-ups from issue #15 (2026-12-25)
+
+- Quit asks first (File → Quit, Ctrl+Q and the window's close button) while keepers are being
+  copied or imported, and when picks have not reached an output folder. Marks are kept either
+  way. Stopping an import waits for the file in hand, so no half-written copy is left.
+- Settings and About open side by side. Wrong keys in the Options menu and toolbar fixed.
+- Checked in the code and already done: folders and cards open, the skipped-files pop-up, one
+  read mode per folder from `is_removable`, the card warning, and no shortcuts under a menu.
+- Not tested: quitting during an import from a real card.
