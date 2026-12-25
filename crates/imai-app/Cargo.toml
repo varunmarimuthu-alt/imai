@@ -29,6 +29,9 @@ egui_extras.workspace = true
 imai-raw = { workspace = true, features = ["full-decode"] }
 imai-cull.workspace = true
 imai-vision.workspace = true
+# Names the picks offline. ONNX Runtime is loaded from beside the program when it is used; no
+# network feature is on.
+imai-id = { workspace = true, features = ["onnx"] }
 serde.workspace = true
 serde_json.workspace = true
 # Free memory (to size the image cache) and the list of drives and cards (the folder chooser).

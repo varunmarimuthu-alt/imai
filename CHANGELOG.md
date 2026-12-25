@@ -4,10 +4,65 @@
 
 All notable changes. Versions follow `major.minor.patch`.
 
+## Unreleased — 2.0.0-alpha.6 wildlife identification (engine)
+
+The identification engine and its test tool; the app shows its suggestions in Part 7.
+
+- **More than birds.** Suggestions name the species of birds, mammals, reptiles and butterflies;
+  every other insect is named to its order ("Dragonflies and damselflies"). Amphibians are
+  ready but off until you turn them on. There is no cap on the number of species in a group.
+- **One look, two questions.** Each photo's subject is found (the animal under the camera's
+  focus point; for small insects the detector misses, two crops around the focus point), and
+  one look at it decides the group and then the top 3 species. When the group is unclear,
+  both are tried and the better kept.
+- **Places help, never forbid.** With a place (the photo's GPS, or a town you type), species
+  recorded in that country count for more; with the online option (off unless you choose it),
+  species recorded within 100 km. A species is never ruled out, and an unusual first guess is
+  always left for you to check.
+- **Honest results.** Each photo is *identified* (sure enough to sort without asking),
+  *check*, or *no animal*, and a moment's answer is shared by all its frames; standalone JPEGs, pre-capture frames included, are identified like RAWs.
+- **The same answers as Imai 1.6.** On the same photo the new engine agrees with the old one
+  well within 1% in probability (0.001% on the photos tested so far).
+- **Model packs, checked.** The groups you choose are read from Imai's model folder, every file
+  checked against its checksum; a missing or damaged group is named, with the command to
+  download it again.
+- **`imai-cli accuracy <folder>`** scores the installed packs on folders named by species (or
+  group/species, `insects/<order>`, `no animal`): first guess, top 3, sorted without asking and
+  how often that was right, check, missed, no animal and speed, per group and overall, with
+  and without the place list. `imai-cli identify` and `imai-cli models` are new too.
+- **A complete offline package.** One folder with the program and every model: no installer, no
+  download, no network. Drag a folder of sorted photos onto `Check my photos` for the report.
+- **Finds more animals.** The detector is now MegaDetector v5a, the one Vaanam uses: it found the
+  animal in 57 of 73 test photos where the one before found 36.
+- **Birds from AviList**, the checklist eBird, IOC and BirdLife now share, with an open licence.
+  eBird names and codes still work. Birds that lately moved genus (Shikra, Besra, the bitterns) are
+  no longer called unusual where they are common.
+- **Picks of a moment decide together.** A very sure sharpest frame settles its moment; otherwise
+  up to three frames are weighed as one, and frames that surely disagree are left to you.
+- **An optional second opinion, from the AI you choose.** Gemini, Claude, ChatGPT's models, Mistral,
+  Grok, OpenRouter and others with your own key, or an open model on your own computer (Ollama, LM
+  Studio, llama.cpp), where nothing leaves it. Only photos Imai is unsure of are asked about, with a
+  small crop, the region and the month. An answer counts when it agrees with one of Imai's guesses
+  or is very sure, and is usual for the place. If the AI fails, the offline answers stand.
+- **Picks are never brushed off.** When the detector finds nothing and there is no focus point, the
+  whole frame is looked at, and the photo is left for you to check instead of called empty.
+- **Proper English names** for mammals, reptiles, butterflies and amphibians: the name most lists agree
+  on, not the first one found; the others are understood too.
+- **Fixes from a whole-code audit.** Cleaning up leftover temporary files no longer looks
+  inside a folder mounted within the output folder (it could have removed a file from the
+  card if the card was mounted there). When an import has to number a copy because the name
+  is taken, the backup copy gets the same number.
+
 ## Unreleased — 2.0.0-alpha.5 photographer's aids
 
 Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
 
+- **Name your picks (Ctrl+N).** After culling, one button names the picks on your computer,
+  nothing sent anywhere. The picks of a moment get one name. Sure names can be confirmed all at
+  once; for the others choose from up to three guesses (1, 2, 3; Enter takes the first), search
+  another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
+  empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
+  you can stop at any time. Needs the full package with the species models inside.
 - **Quit asks first** when keepers are still being copied or imported, or when your picks have
   not been copied to an output folder yet, whether you use the menu, Ctrl+Q or the window's own
   close button. Your marks are always kept.

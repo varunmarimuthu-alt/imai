@@ -86,6 +86,13 @@ Bursts, compare and survey views, focus peaking and the like come in later parts
 Focus boxes are shown only where Imai is sure of them: not in automatic AF-area modes (Nikon
 Auto, Canon Auto / Face + Tracking / Whole Area, Sony Wide), not for Canon compacts.
 
+## 3b. Name the picks (Part 7)
+
+Ctrl+N opens the Names window. **Name my picks** names them on this computer, one name for the
+picks of a moment. Then: **Confirm the sure**, and for the rest 1, 2 or 3 for a guess, Enter for
+the first, or search another name. Each choice goes on to the next moment that needs a look.
+Copying picks into species folders comes next.
+
 ## 4. Save (Parts 3–4)
 
 The first decision asks for the output folder (closing the chooser keeps the marks and shows a

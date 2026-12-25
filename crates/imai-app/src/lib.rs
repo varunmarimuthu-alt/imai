@@ -14,6 +14,7 @@ pub mod library;
 pub mod licences;
 pub mod logging;
 pub mod motion;
+pub mod naming;
 pub mod picker;
 pub mod pipeline;
 pub mod session;
