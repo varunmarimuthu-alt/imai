@@ -416,7 +416,7 @@ impl ImaiApp {
                 self.summary = Some(s);
             }
             // The first mark without an output folder asks for one, once per folder.
-            if v.cull.needs_output && !self.output_offered && self.picker.is_none() {
+            if v.cull.asks_for_output() && !self.output_offered && self.picker.is_none() {
                 self.output_offered = true;
                 self.choose(Purpose::Save);
             }

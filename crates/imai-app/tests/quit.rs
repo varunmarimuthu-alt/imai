@@ -166,3 +166,25 @@ fn copied_marks_stay_copied_when_the_saving_mode_changes() {
     v.cull.set_mode(SaveMode::Batch, false, &[]);
     assert_eq!(h.state().quit_reason(), None);
 }
+
+/// Audit: a pick made while the chosen output folder is still opening does not ask for one
+/// again (a slow drive; seen on Windows in CI).
+#[test]
+fn an_output_folder_being_opened_is_not_asked_for_again() {
+    let f = make_folder(6);
+    let out = tempfile::tempdir().unwrap();
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().start_save(&ctx, &out.path().join("Out"));
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    assert!(v.cull.is_attaching());
+    v.decide(Some(imai_app::session::Decision::Pick), true);
+    // What the next frame decides, before the folder has opened.
+    assert!(v.cull.needs_output && !v.cull.asks_for_output());
+    h.step();
+    h.state_mut().wait_writes(Duration::from_secs(20));
+    h.step();
+    assert_eq!(h.state().picker_purpose(), None);
+    assert_eq!(h.state().viewer.as_ref().unwrap().cull.pending(), 0);
+}

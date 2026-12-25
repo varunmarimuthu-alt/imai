@@ -499,6 +499,11 @@ impl Cull {
         Ok(())
     }
 
+    /// A mark needs an output folder, and none is open or on its way.
+    pub fn asks_for_output(&self) -> bool {
+        self.needs_output && !self.is_attaching()
+    }
+
     /// An output folder is being opened.
     pub fn is_attaching(&self) -> bool {
         self.attaching.is_some()
