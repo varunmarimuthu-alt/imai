@@ -57,6 +57,12 @@ The identification engine and its test tool; the app shows its suggestions in Pa
 
 Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
 
+- **Name your picks (Ctrl+N).** After culling, one button names the picks on your computer,
+  nothing sent anywhere. The picks of a moment get one name. Sure names can be confirmed all at
+  once; for the others choose from up to three guesses (1, 2, 3; Enter takes the first), search
+  another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
+  empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
+  you can stop at any time. Needs the full package with the species models inside.
 - **Quit asks first** when keepers are still being copied or imported, or when your picks have
   not been copied to an output folder yet, whether you use the menu, Ctrl+Q or the window's own
   close button. Your marks are always kept.

@@ -29,6 +29,7 @@ fn main() -> anyhow::Result<()> {
             .map(std::path::PathBuf::from)
             .filter(|p| p.is_absolute() || p.exists())
             .map(|p| std::path::absolute(&p).unwrap_or(p)),
+        models: imai_app::naming::ModelsFrom::default(),
     };
 
     let mut viewport = egui::ViewportBuilder::default()

@@ -104,6 +104,11 @@ and `remove_own` (Imai's recorded files only, refused if changed since), `append
   ranks and the first pass's marks, and keeps the measurements in Imai's data folder
   (`analysis/`, keyed by path within the folder, size and capture time; failures are tried
   again next time), saved every few seconds and when the folder closes.
+- **Naming** (`imai-naming`, `imai_app::naming`): loads the species models, runs
+  `imai_id::workflow::run` over the picks, a moment at a time, and sends each result to the
+  Names window; Stop ends it after the moment in hand. The models are let go when it ends.
+  Names are kept in Imai's settings folder (`names/`). `imai-species` reads the species lists
+  for the search field.
 - **RAW render** (`imai-raw-render`): R renders the current frame from its raw data (rawler's
   develop), one at a time.
 - **File manager** (`imai-show-output`): Ctrl+E starts the system's file manager on the output

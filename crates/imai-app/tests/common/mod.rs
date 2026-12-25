@@ -5,6 +5,8 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::missing_panics_doc)]
 
+pub(crate) mod models;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -61,11 +63,27 @@ pub(crate) fn harness(
     open: Option<&Path>,
     settings: Option<&Path>,
 ) -> Harness<'static, ImaiApp> {
+    harness_with(
+        theme,
+        open,
+        settings,
+        imai_app::naming::ModelsFrom::default(),
+    )
+}
+
+/// The same with the species models to use.
+pub(crate) fn harness_with(
+    theme: egui::Theme,
+    open: Option<&Path>,
+    settings: Option<&Path>,
+    models: imai_app::naming::ModelsFrom,
+) -> Harness<'static, ImaiApp> {
     let options = AppOptions {
         reduced_motion: true,
         settings_dir: settings.map(Path::to_path_buf),
         available_memory: 2 << 30,
         open: open.map(Path::to_path_buf),
+        models,
     };
     Harness::builder()
         .with_size([1280.0, 800.0])
