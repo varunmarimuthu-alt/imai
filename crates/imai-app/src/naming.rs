@@ -741,6 +741,6 @@ mod tests {
         assert_eq!(found("kingfisher")[0], "Kingfisher Test");
         assert_eq!(found("river king"), ["Common Kingfisher"]);
         assert_eq!(found("white throated"), ["White-throated Kingfisher"]);
-        assert!(found(" ").is_empty());
+        assert_eq!(found(" "), Vec::<String>::new());
     }
 }
