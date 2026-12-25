@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [package]
 name = "imai-id"
-description = "Offline species identification (bird and other groups), suggestions only"
+description = "Offline wildlife identification (birds, mammals, reptiles, butterflies; insects to order), suggestions only"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,38 @@ repository.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+# Runs the models with ONNX Runtime (loaded at run time). Without it, only fake models (tests).
+onnx = ["dep:ort"]
+# The opt-in network features: GBIF records near a place, re-downloading model packs, and the
+# second opinion (a small JPEG of the subject, sent to the AI the user chose).
+online = ["dep:ureq", "dep:base64", "dep:image", "image/jpeg"]
+
 [dependencies]
+imai-raw.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+base64 = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+ort = { workspace = true, optional = true }
+ureq = { workspace = true, optional = true }
+
+# GPU first where the runtime has it: DirectML on Windows, CUDA on Linux; CPU always.
+[target.'cfg(windows)'.dependencies]
+ort = { workspace = true, optional = true, features = ["directml"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ort = { workspace = true, optional = true, features = ["cuda"] }
+
+[dev-dependencies]
+imai-raw = { workspace = true, features = ["fixtures"] }
+tempfile.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true
