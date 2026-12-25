@@ -17,11 +17,14 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use imai_id::engine::{Engine, Identification, Status, Subject};
+use imai_id::learned::{LOOKS_THE_SAME, Learned, Look, Reference};
 use imai_id::locality::Locality;
 use imai_id::pack::{Group, GroupState, Pack};
 use imai_id::taxonomy::{Species, Taxonomy, normalise};
 use imai_id::workflow::{self, Options, Step};
 use serde::{Deserialize, Serialize};
+
+use crate::learning::{Heard, from_text, to_text};
 
 /// The group key of insects named to their order.
 pub const INSECTS: &str = "insects";
@@ -95,6 +98,9 @@ pub struct Guess {
     pub name: Name,
     /// 0–100.
     pub percent: u8,
+    /// Not from the models: the photo looks like one the user gave this name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub yours: bool,
 }
 
 /// How a suggestion came out.
@@ -168,6 +174,33 @@ impl Entry {
             .unwrap_or_else(|| TO_NAME.to_owned())
     }
 
+    /// Puts a name the user has given a photo like this one first.
+    fn put_first(&mut self, r: &Reference) {
+        let name = Name {
+            group: r.group.clone(),
+            common: r.common.clone(),
+            scientific: r.scientific.clone(),
+            shared_name: self
+                .guesses
+                .iter()
+                .any(|g| g.name.shared_name && g.name.scientific == r.scientific),
+        };
+        let at = |g: &Guess| g.name.group == name.group && g.name.common == name.common;
+        let first = match self.guesses.iter().position(at) {
+            Some(0) => return,
+            Some(i) => self.guesses.remove(i),
+            None => Guess {
+                name,
+                percent: 0,
+                yours: true,
+            },
+        };
+        self.guesses.insert(0, first);
+        self.guesses.truncate(3);
+        self.outcome = Outcome::Check;
+        self.note = format!("looks like the {} you confirmed", r.common);
+    }
+
     /// The user should look at it.
     pub fn to_check(&self) -> bool {
         self.name().is_none()
@@ -177,6 +210,7 @@ impl Entry {
     pub fn info(&self) -> String {
         match (&self.confirmed, self.guesses.first()) {
             (Some(n), _) => n.text(),
+            (None, Some(g)) if g.yours => format!("{}?", g.name.text()),
             (None, Some(g)) => format!("{}? {} %", g.name.text(), g.percent),
             (None, None) => "not named".into(),
         }
@@ -199,6 +233,7 @@ fn guesses(id: &Identification) -> Vec<Guess> {
             .map(|x| Guess {
                 name: Name::of(*g, &x.species),
                 percent: percent(x.probability),
+                yours: false,
             })
             .collect(),
         Subject::Insect {
@@ -213,6 +248,7 @@ fn guesses(id: &Identification) -> Vec<Guess> {
                 shared_name: false,
             },
             percent: percent(*probability),
+            yours: false,
         }],
         _ => Vec::new(),
     }
@@ -368,17 +404,40 @@ pub struct Task {
     pub paths: Vec<PathBuf>,
 }
 
+/// What a run may use besides the models.
+#[derive(Default)]
+pub struct Knowing {
+    /// A town typed by the user; empty for each photo's GPS.
+    pub place: String,
+    /// The AI asked about what stays unsure, if the user turned it on.
+    pub second: Option<crate::ai::Second>,
+    /// What the user has confirmed before, unless learning is off.
+    pub learned: Option<Arc<Learned>>,
+}
+
 enum Msg {
     Ready {
         place_unknown: bool,
+        /// The image encoder that makes the looks.
+        model: String,
     },
-    One(usize, Entry),
+    /// A moment's result, and what it looks like.
+    One(usize, Entry, Option<Look>),
     /// Weighed again with the second opinion; the last two: how many are done, of how many.
     Second(usize, Entry, usize, usize),
     Done(Result<(), String>),
 }
 
+/// What a named moment looks like, so its name can be learned from later.
+#[derive(Clone, Serialize, Deserialize)]
+struct Seen {
+    ids: Vec<String>,
+    model: String,
+    look: String,
+}
+
 struct Running {
+    model: String,
     rx: Receiver<Msg>,
     stop: Arc<AtomicBool>,
     ids: Vec<Vec<String>>,
@@ -392,6 +451,9 @@ struct Running {
 pub struct Names {
     root: String,
     photos: BTreeMap<String, Entry>,
+    looks: Vec<Seen>,
+    /// What the user confirmed or took back, not yet learned from.
+    heard: Vec<Heard>,
     /// Changed since the record was last written.
     pub dirty: bool,
     /// Counts every change, to work the rows out again.
@@ -408,6 +470,8 @@ pub struct Names {
 struct Record {
     root: String,
     photos: BTreeMap<String, Entry>,
+    #[serde(default)]
+    looks: Vec<Seen>,
 }
 
 impl Names {
@@ -420,14 +484,15 @@ impl Names {
     /// folder, is ignored.
     pub fn new(root: &Path, saved: Option<&[u8]>) -> Self {
         let root = root.to_string_lossy().into_owned();
-        let photos = saved
+        let (photos, looks) = saved
             .and_then(|b| serde_json::from_slice::<Record>(b).ok())
             .filter(|r| r.root == root)
-            .map(|r| r.photos)
+            .map(|r| (r.photos, r.looks))
             .unwrap_or_default();
         Self {
             root,
             photos,
+            looks,
             ..Self::default()
         }
     }
@@ -437,6 +502,7 @@ impl Names {
         serde_json::to_vec(&Record {
             root: self.root.clone(),
             photos: self.photos.clone(),
+            looks: self.looks.clone(),
         })
         .unwrap_or_default()
     }
@@ -463,11 +529,64 @@ impl Names {
             note: String::new(),
             confirmed: None,
         });
+        let sure_of = (e.outcome == Outcome::Sure)
+            .then(|| e.guesses.first().map(|g| g.name.scientific.clone()))
+            .flatten();
+        for s in self
+            .looks
+            .iter()
+            .filter(|s| s.ids.iter().any(|i| ids.contains(i)))
+        {
+            let Some(first) = s.ids.first() else { continue };
+            let key = format!("{} {first}", Self::record_name(Path::new(&self.root)));
+            self.heard.push(match (&name, from_text(&s.look)) {
+                (Some(n), Some(look)) => Heard::Confirmed(Reference {
+                    key,
+                    model: s.model.clone(),
+                    group: n.group.clone(),
+                    scientific: n.scientific.clone(),
+                    common: n.common.clone(),
+                    look,
+                    sure_of: sure_of.clone(),
+                }),
+                _ => Heard::TakenBack(key),
+            });
+        }
         e.confirmed = name;
         for id in ids {
             self.photos.insert(id.clone(), e.clone());
         }
         self.changed();
+    }
+
+    /// What was confirmed or taken back since the last call.
+    pub fn take_heard(&mut self) -> Vec<Heard> {
+        std::mem::take(&mut self.heard)
+    }
+
+    /// The user has just confirmed a moment: those like it that still need a look get its name
+    /// first.
+    pub fn liken(&mut self, r: &Reference) {
+        let mut changed = false;
+        for s in &self.looks {
+            let alike = s.model == r.model
+                && s.ids
+                    .iter()
+                    .any(|id| self.photos.get(id).is_some_and(Entry::to_check))
+                && from_text(&s.look).is_some_and(|l| l.likeness(&r.look) >= LOOKS_THE_SAME);
+            if !alike {
+                continue;
+            }
+            for id in &s.ids {
+                if let Some(e) = self.photos.get_mut(id).filter(|e| e.to_check()) {
+                    e.put_first(r);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.changed();
+        }
     }
 
     fn changed(&mut self) {
@@ -506,14 +625,12 @@ impl Names {
         }
     }
 
-    /// Names `tasks` on a worker thread. `place`: a town typed by the user, else each photo's
-    /// GPS is used. `second`: the AI asked about what stays unsure, if the user turned it on.
+    /// Names `tasks` on a worker thread.
     pub fn start(
         &mut self,
         models: &ModelsFrom,
         tasks: Vec<Task>,
-        place: &str,
-        second: Option<crate::ai::Second>,
+        knowing: Knowing,
         repaint: Arc<dyn Fn() + Send + Sync>,
     ) {
         if self.is_running() || tasks.is_empty() {
@@ -523,20 +640,11 @@ impl Names {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let (s, m) = (Arc::clone(&stop), Arc::clone(&models.0));
-        let place = place.trim().to_owned();
         let (ids, moments): (Vec<_>, Vec<_>) = tasks.into_iter().map(|t| (t.ids, t.paths)).unzip();
         let spawned = std::thread::Builder::new()
             .name("imai-naming".into())
             .spawn(move || {
-                let result = name_all(
-                    m.as_ref(),
-                    &moments,
-                    &place,
-                    second.as_ref(),
-                    &s,
-                    &tx,
-                    repaint.as_ref(),
-                );
+                let result = name_all(m.as_ref(), &moments, &knowing, &s, &tx, repaint.as_ref());
                 let _ = tx.send(Msg::Done(result));
                 repaint();
             });
@@ -544,6 +652,7 @@ impl Names {
             Ok(_) => {
                 tracing::info!(op = "naming", moments = ids.len(), "naming started");
                 self.running = Some(Running {
+                    model: String::new(),
                     rx,
                     stop,
                     ids,
@@ -597,8 +706,12 @@ impl Names {
     fn take(&mut self, msg: Msg) {
         let Some(r) = &mut self.running else { return };
         match msg {
-            Msg::Ready { place_unknown } => {
+            Msg::Ready {
+                place_unknown,
+                model,
+            } => {
                 r.started = true;
+                r.model = model;
                 if place_unknown {
                     self.problem = Some(
                         "That place was not found, so names were not checked against the species \
@@ -607,8 +720,19 @@ impl Names {
                     );
                 }
             }
-            Msg::One(i, entry) => {
+            Msg::One(i, entry, look) => {
                 r.done += 1;
+                if let Some(ids) = r.ids.get(i) {
+                    self.looks
+                        .retain(|s| !s.ids.iter().any(|id| ids.contains(id)));
+                    if let Some(l) = look {
+                        self.looks.push(Seen {
+                            ids: ids.clone(),
+                            model: r.model.clone(),
+                            look: to_text(&l),
+                        });
+                    }
+                }
                 self.found(i, &entry);
             }
             Msg::Second(i, entry, done, total) => {
@@ -674,8 +798,7 @@ impl Drop for Running {
 fn name_all(
     models: &dyn Models,
     moments: &[Vec<PathBuf>],
-    place: &str,
-    second: Option<&crate::ai::Second>,
+    knowing: &Knowing,
     stop: &AtomicBool,
     tx: &mpsc::Sender<Msg>,
     repaint: &(dyn Fn() + Send + Sync),
@@ -684,12 +807,17 @@ fn name_all(
     if stop.load(Ordering::Relaxed) {
         return Ok(());
     }
-    let typed = (!place.is_empty()).then_some(place);
+    let typed = Some(knowing.place.trim()).filter(|p| !p.is_empty());
+    let learned = knowing.learned.as_deref();
     let place_unknown = typed.is_some() && places.place(None, typed).is_none();
-    let _ = tx.send(Msg::Ready { place_unknown });
+    let model = engine.encoder_id.clone();
+    let _ = tx.send(Msg::Ready {
+        place_unknown,
+        model: model.clone(),
+    });
     repaint();
     // An AI that cannot be asked costs nothing but its opinion.
-    let (ai, no_ai) = match second.map(crate::ai::Second::connect) {
+    let (ai, no_ai) = match knowing.second.as_ref().map(crate::ai::Second::connect) {
         None => (None, None),
         Some(Ok(ai)) => (Some(ai), None),
         Some(Err(e)) => (None, Some(e)),
@@ -699,6 +827,7 @@ fn name_all(
     };
     let options = Options {
         typed_place: typed,
+        learned,
         second: ai
             .as_ref()
             .map(|a| (a as &dyn imai_id::second::SecondOpinion, &picture as _)),
@@ -706,7 +835,20 @@ fn name_all(
     };
     workflow::run(&mut engine, &places, moments, &options, &mut |step| {
         let _ = tx.send(match step {
-            Step::Offline { index, moment, .. } => Msg::One(index, Entry::of(moment)),
+            Step::Offline { index, moment, .. } => {
+                let mut entry = Entry::of(moment);
+                let look = Look::new(&moment.id.embedding);
+                // Names in no list cannot be weighed by the engine: a frog, or a typed name.
+                if entry.outcome != Outcome::Sure
+                    && let Some(r) = learned
+                        .zip(look.as_ref())
+                        .and_then(|(l, look)| l.same_as(&model, look))
+                    && Group::from_key(&r.group).is_none()
+                {
+                    entry.put_first(r);
+                }
+                Msg::One(index, entry, look)
+            }
             Step::Second {
                 index,
                 moment,
@@ -746,6 +888,7 @@ mod tests {
             guesses: vec![Guess {
                 name: name(common),
                 percent: 72,
+                yours: false,
             }],
             note: String::new(),
             confirmed: None,

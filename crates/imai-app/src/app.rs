@@ -10,6 +10,7 @@
 //! `storage`).
 
 mod ai;
+mod learning;
 mod names;
 mod quit;
 
@@ -223,6 +224,9 @@ pub struct ImaiApp {
     keys: crate::ai::KeysFrom,
     /// The second opinion's part of Settings.
     ai_settings: ai::AiSettings,
+    /// What was learned from confirmed names, for every folder.
+    learning: crate::learning::Learning,
+    learning_settings: learning::LearningSettings,
     /// Quit is asking first (see `quit.rs`).
     asking_to_quit: bool,
     /// The user has answered: let the window close.
@@ -245,6 +249,7 @@ impl ImaiApp {
             .map(|b| Settings::from_json(&b))
             .unwrap_or_default();
         ctx.set_theme(settings.theme.pref());
+        let learning = crate::learning::Learning::new(&store);
         let mut app = Self {
             icons: Icons::load(),
             motion_pref: MotionPref::System,
@@ -281,6 +286,8 @@ impl ImaiApp {
             models: options.models,
             keys: options.keys,
             ai_settings: ai::AiSettings::default(),
+            learning,
+            learning_settings: learning::LearningSettings::default(),
             asking_to_quit: false,
             quit_agreed: false,
         };
@@ -466,8 +473,25 @@ impl ImaiApp {
         self.viewer.is_some() && self.settings.panel(name).open
     }
 
+    /// Learns from the names confirmed or taken back since the last frame, if that is on.
+    fn hear_names(&mut self) {
+        self.learning.poll();
+        let Some(v) = &mut self.viewer else { return };
+        for h in v.names.take_heard() {
+            if !self.settings.learn {
+                continue;
+            }
+            if let crate::learning::Heard::Confirmed(r) = &h {
+                v.names.liken(r);
+            }
+            self.learning.hear(h);
+        }
+    }
+
     /// Writes the session record if it changed (throttled unless `now`), on the store's thread.
     fn save_session(&mut self, now: bool) {
+        self.hear_names();
+        self.learning.save(&self.store, now);
         let Some(v) = &mut self.viewer else { return };
         let due = now || self.last_names_save.elapsed() > Duration::from_secs(2);
         if v.names.dirty && due {
@@ -2061,6 +2085,8 @@ impl ImaiApp {
                             .color(p.text2),
                     );
                     self.ai_settings.ui(ui, &mut s.ai, &self.keys);
+                    self.learning_settings
+                        .ui(ui, &mut s.learn, &mut self.learning);
                     section(ui, &p, "Bursts and suggestions");
                     ui.horizontal(|ui| {
                         ui.label("Frames up to");
@@ -2189,6 +2215,7 @@ impl ImaiApp {
         if !self.show_settings {
             // A key typed and not saved is not kept.
             self.ai_settings = ai::AiSettings::default();
+            self.learning_settings = learning::LearningSettings::default();
         }
         if reset_panels {
             s.panels.clear();

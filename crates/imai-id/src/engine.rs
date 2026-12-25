@@ -253,7 +253,7 @@ fn best_per_label<'a>(labels: &'a [String], logits: &[f32]) -> Vec<(&'a str, f32
 }
 
 /// Indices of the `k` largest values, largest first (ties: lower index first).
-fn top(p: &[f32], k: usize) -> Vec<usize> {
+pub(crate) fn top(p: &[f32], k: usize) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..p.len()).collect();
     idx.sort_by(|&a, &b| p[b].total_cmp(&p[a]).then(a.cmp(&b)));
     idx.truncate(k);
@@ -326,6 +326,9 @@ pub trait ModelLoader {
 pub struct Engine {
     /// Thresholds.
     pub config: EngineConfig,
+    /// Which image encoder this is (its file's SHA-256): embeddings of another cannot be
+    /// compared with its own.
+    pub encoder_id: String,
     encoder: Box<dyn Model>,
     encoder_spec: EncoderSpec,
     detector: Option<(Box<dyn Model>, DetectorSpec)>,
@@ -358,6 +361,7 @@ impl Engine {
     ) -> Self {
         Self {
             config,
+            encoder_id: encoder_spec.file.clone(),
             encoder,
             encoder_spec,
             detector,
@@ -441,7 +445,7 @@ impl Engine {
                 None => {}
             }
         }
-        Ok(Self::new(
+        let mut engine = Self::new(
             config,
             encoder,
             m.encoder.clone(),
@@ -449,7 +453,16 @@ impl Engine {
             router,
             groups,
             unavailable,
-        ))
+        );
+        if let Some(f) = m.shared_files.get(&m.encoder.file) {
+            engine.encoder_id.clone_from(&f.sha256);
+        }
+        Ok(engine)
+    }
+
+    /// What the encoder's likeness to a name is multiplied by before the softmax.
+    pub fn logit_scale(&self) -> f32 {
+        self.encoder_spec.logit_scale
     }
 
     /// Groups that can name species.

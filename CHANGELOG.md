@@ -63,6 +63,10 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **Imai learns from you.** Each name you confirm or correct helps with the next photos, at once
+  in this folder and later in others: photos that look like it get your name first. It never
+  sorts a photo by a look-alike without asking. Everything stays on your computer; Settings
+  shows what was learned and can forget it.
 - **A second opinion, if you want one** (Settings, off at first). Imai can ask an AI of your
   choice about the picks it is not sure of: Claude, Gemini, ChatGPT and others with your own
   key, or an open model on your own computer. Settings says exactly what is sent. Your key is

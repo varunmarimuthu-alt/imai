@@ -11,6 +11,7 @@ pub mod app;
 pub mod decoder;
 pub mod gpu;
 pub mod import;
+pub mod learning;
 pub mod library;
 pub mod licences;
 pub mod logging;

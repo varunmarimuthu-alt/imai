@@ -59,16 +59,19 @@ impl ImaiApp {
     pub fn name_picks(&mut self, ctx: &egui::Context, again: bool) {
         let Some(v) = &mut self.viewer else { return };
         let tasks = v.name_tasks(again);
-        v.names.start(
-            &self.models,
-            tasks,
-            &self.settings.naming_place,
-            self.settings.ai.on.then(|| crate::ai::Second {
+        let knowing = crate::naming::Knowing {
+            place: self.settings.naming_place.clone(),
+            second: self.settings.ai.on.then(|| crate::ai::Second {
                 choice: self.settings.ai.clone(),
                 keys: self.keys.clone(),
             }),
-            super::repaint_fn(ctx),
-        );
+            learned: self
+                .settings
+                .learn
+                .then(|| std::sync::Arc::clone(self.learning.learned())),
+        };
+        v.names
+            .start(&self.models, tasks, knowing, super::repaint_fn(ctx));
     }
 
     /// The window's keys, before the viewer's: 1–3 choose a guess, Enter accepts the first,
@@ -401,7 +404,7 @@ fn choice_section(ui: &mut Ui, v: &Viewer, row: &Row, w: &mut NamesWindow, act: 
     }
     for (i, g) in e.guesses.iter().enumerate() {
         // The first is always shown; the others only when there is anything to them.
-        if i > 0 && g.percent == 0 {
+        if i > 0 && g.percent == 0 && !g.yours {
             continue;
         }
         let chosen = e.confirmed.as_ref() == Some(&g.name);
@@ -410,9 +413,12 @@ fn choice_section(ui: &mut Ui, v: &Viewer, row: &Row, w: &mut NamesWindow, act: 
                 ui.set_width(3.0 * UNIT);
                 keycap(ui, &(i + 1).to_string(), &p);
             });
-            let percent = RichText::new(format!("{} %", g.percent))
-                .small()
-                .color(p.text2);
+            let percent = if g.yours {
+                "like yours".to_owned()
+            } else {
+                format!("{} %", g.percent)
+            };
+            let percent = RichText::new(percent).small().color(p.text2);
             let b = Button::new(g.name.text())
                 .right_text(percent)
                 .selected(chosen)

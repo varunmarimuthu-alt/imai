@@ -72,8 +72,8 @@ Risks and what was not tested:
 
 # 7c: the second opinion in Settings
 
-Its own PR, on top of 7b. The place came with 7a. **Tamil names are left out for now:** the
-species lists have none, and a free, checked source and a font are needed first.
+Its own PR, on top of 7b. The place came with 7a. Names are
+in English only: the owner dropped Tamil names on 25 December 2026.
 
 | Requirement | How | Tests |
 | --- | --- | --- |
@@ -93,6 +93,27 @@ Risks and what was not tested:
 - No real AI was asked from the app (no key yet); a pretend one on this computer was.
 - A crop around an animal can hold a person standing close to it. Only photos with a person and
   no animal are held back.
+
+# 7d: learning from confirmed names
+
+Its own PR, on top of 7c. `imai_id::learned` compares a photo with the moments the user has
+confirmed (their embeddings) as well as with the species lists; the models never change.
+
+| Requirement | How | Tests |
+| --- | --- | --- |
+| Confirmed names improve later guesses, measured | Closest reference per species adds to its score (the published Tip-Adapter form) | `how_much_learning_helps` (ignored: needs the pack): on 38 labelled photos, each named knowing the others, the first guess was right for 36 instead of 29, and photos sure but wrong went from 3 to 0 |
+| A look-alike never sorts itself | A name learning put first against the models is always left to check; an unsure name becomes sure only when every species in the running has references | `a_confirmed_look_alike_never_…`, `a_sure_name_against_…` |
+| At once in the same folder, later in others, typed names too | `Names::liken`; `learned.json` | `tests/learning.rs` |
+| Nothing silent, all local, can be undone | Take back forgets; Settings lists what was learned; off switch | `a_typed_name_is_learned_and_taken_back`, `settings_shows_…` |
+
+Risks and what was not tested:
+
+- Those 38 photos have only two of each species, and clear pictures: the owner's own gain is
+  not known yet.
+- At most 30 moments of a species are kept, the newest.
+- A new model pack with another image encoder cannot use what was learned with this one: it is
+  kept but not compared.
+- Learned places and seasons (issue #10) are left out: the place lists already do most of it.
 
 ## Audit of 7a to 7c, 25 December 2026
 

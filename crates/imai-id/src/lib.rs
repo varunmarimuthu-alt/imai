@@ -14,7 +14,7 @@
 //! SHA-256), [`image`] (crops and model inputs, matching Pillow), [`detector`] (`MegaDetector`),
 //! [`engine`] (subject, route, species, status), [`places`] and [`lists`] (where, and what is
 //! expected there), [`moments`] (frames of a moment decide together), [`second`] (what an opt-in
-//! second opinion is worth), [`workflow`] (a culled list in, names out) and [`embeddings`] (kept
+//! second opinion is worth), [`learned`] (what the user has confirmed before), [`workflow`] (a culled list in, names out) and [`embeddings`] (kept
 //! for search).
 
 #![forbid(unsafe_code)]
@@ -28,6 +28,7 @@ pub mod download;
 pub mod embeddings;
 pub mod engine;
 pub mod image;
+pub mod learned;
 pub mod lists;
 pub mod locality;
 pub mod model;

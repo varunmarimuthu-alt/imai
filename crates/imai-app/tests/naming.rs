@@ -127,10 +127,10 @@ fn picks_are_named_checked_with_the_keyboard_and_remembered() {
         0,
         "2 is not a rating here"
     );
-    // Enter accepts the first guess.
+    // Enter accepts the first guess: by now the name just given to a photo like it.
     h.key_press(Key::Enter);
     h.step();
-    assert_eq!(confirmed(&h, 3), Some(ROBIN.into()));
+    assert_eq!(confirmed(&h, 3), Some(DRONGO.into()));
     // The sure one, all at once.
     h.step();
     h.get_by_role_and_label(Role::Button, "Confirm the 1 sure")

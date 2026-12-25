@@ -18,6 +18,7 @@ use std::sync::mpsc;
 
 use crate::IdError;
 use crate::engine::{Engine, Identification, Status, Subject};
+use crate::learned::Learned;
 use crate::lists::Fetch;
 use crate::locality::{Locality, PlacePriors};
 use crate::pack::Group;
@@ -43,6 +44,8 @@ pub struct Options<'a> {
     pub nearby: Option<(&'a dyn Fetch, &'a Path)>,
     /// Opt-in second opinion, and how its picture is made.
     pub second: Option<(&'a dyn SecondOpinion, MakeJpeg<'a>)>,
+    /// What the user has confirmed before.
+    pub learned: Option<&'a Learned>,
     /// Most moments sent for a second opinion in one run (0: no limit).
     pub second_limit: usize,
     /// Most frames of a moment looked at.
@@ -55,6 +58,7 @@ impl Default for Options<'_> {
             typed_place: None,
             nearby: None,
             second: None,
+            learned: None,
             second_limit: 0,
             frames: 3,
         }
@@ -299,6 +303,10 @@ fn one_moment(
     let id = eng
         .together(&looks, places.priors(pi))
         .unwrap_or_else(|| Identification::nothing("the photo could not be read"));
+    let id = match o.learned {
+        Some(l) => l.apply(eng, &id, places.priors(pi)),
+        None => id,
+    };
     let place = places.known[pi].1.place.clone();
     let question = match (&o.second, &best) {
         (Some((_, make)), Some((photo, shown))) if worth_asking(&id) => {

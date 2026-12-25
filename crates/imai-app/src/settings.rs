@@ -115,6 +115,8 @@ pub struct Settings {
     pub naming_place: String,
     /// The second opinion on picks the offline engine is unsure of: off unless turned on.
     pub ai: crate::ai::AiChoice,
+    /// Learn from the names the user confirms.
+    pub learn: bool,
 }
 
 /// An image editor the culled photos go to next. Each reads XMP sidecars its own way.
@@ -213,6 +215,7 @@ impl Default for Settings {
             first_pass_rejects: false,
             naming_place: String::new(),
             ai: crate::ai::AiChoice::default(),
+            learn: true,
         }
     }
 }
