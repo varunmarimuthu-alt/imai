@@ -74,6 +74,21 @@ impl AiChoice {
         }
     }
 
+    /// Whether nothing leaves this computer, for the words in Settings. Cheap enough for every
+    /// frame; the same answer as [`Ai::stays_here`].
+    pub fn stays_here(&self) -> bool {
+        let base = self.known().map_or(self.address.trim(), |s| s.base);
+        let rest = base
+            .strip_prefix("http://")
+            .or_else(|| base.strip_prefix("https://"))
+            .unwrap_or_default();
+        let here = ["localhost", "127.0.0.1", "[::1]"].iter().any(|h| {
+            rest.strip_prefix(h)
+                .is_some_and(|r| r.is_empty() || r.starts_with([':', '/']))
+        });
+        here && !self.model_used().ends_with("cloud")
+    }
+
     /// The AI, ready to ask.
     ///
     /// # Errors
@@ -273,6 +288,56 @@ mod tests {
         };
         assert!(own("https://ai.example.org/v1").connect(None).is_ok());
         assert!(own("http://ai.example.org/v1").connect(None).is_err());
+    }
+
+    #[test]
+    fn what_settings_says_about_leaving_the_computer_is_true() {
+        let of = |service: &str, address: &str, model: &str| AiChoice {
+            service: service.into(),
+            address: address.into(),
+            model: model.into(),
+            ..AiChoice::default()
+        };
+        let mut all: Vec<AiChoice> = SERVICES.iter().map(|s| of(s.key, "", "")).collect();
+        all.push(of("ollama", "", "qwen3-vl:235b-cloud"));
+        for a in [
+            "http://localhost:1/v1",
+            "https://127.0.0.1/v1",
+            "http://[::1]:8080",
+            "https://localhost.example.org/v1",
+            "https://ai.example.org/v1",
+        ] {
+            all.push(of(OWN_ADDRESS, a, "m"));
+        }
+        for c in all {
+            let ai = c.connect(Some("k")).unwrap();
+            assert_eq!(c.stays_here(), ai.stays_here(), "{c:?}");
+        }
+        assert!(!of(OWN_ADDRESS, "", "").stays_here());
+    }
+
+    /// The real password store, where there is one to try: Windows in CI, or a Linux session
+    /// with GNOME Keyring or `KWallet`. Leaves nothing behind.
+    #[test]
+    fn the_systems_own_store_keeps_and_forgets_a_key() {
+        let wanted = std::env::var_os("IMAI_TEST_KEYSTORE").is_some()
+            || (cfg!(windows) && std::env::var_os("CI").is_some());
+        if !wanted {
+            return;
+        }
+        let id = format!("test {}", std::process::id());
+        let keys = SystemKeys::default();
+        assert_eq!(keys.get(&id).unwrap(), None);
+        assert!(keys.set(&id, Some("sk-one")).unwrap(), "kept by the system");
+        keys.set(&id, Some("sk-two")).unwrap();
+        // Another run of Imai: nothing in memory.
+        assert_eq!(
+            SystemKeys::default().get(&id).unwrap().as_deref(),
+            Some("sk-two")
+        );
+        assert!(keys.set(&id, None).unwrap());
+        assert_eq!(SystemKeys::default().get(&id).unwrap(), None);
+        assert!(keys.set(&id, None).unwrap(), "removing nothing is fine");
     }
 
     #[test]

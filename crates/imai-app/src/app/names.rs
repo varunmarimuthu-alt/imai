@@ -85,6 +85,8 @@ impl ImaiApp {
         if k(Key::ArrowUp) {
             v.step_name_row(false);
         }
+        // On a photo with nothing to choose from, the numbers are stars as always.
+        let Some(e) = entry_here(v) else { return };
         let mut choice = None;
         for (key, n) in [
             (Key::Enter, 0),
@@ -92,13 +94,11 @@ impl ImaiApp {
             (Key::Num2, 1),
             (Key::Num3, 2),
         ] {
-            if k(key) {
+            if (e.guesses.len() > n || (key == Key::Enter && e.confirmed.is_some())) && k(key) {
                 choice = Some((n, key == Key::Enter));
             }
         }
-        if let Some((n, enter)) = choice
-            && let Some(e) = entry_here(v)
-        {
+        if let Some((n, enter)) = choice {
             // Enter keeps a name already chosen.
             let kept = enter.then(|| e.confirmed.clone()).flatten();
             if let Some(name) = kept.or_else(|| e.guesses.get(n).map(|g| g.name.clone())) {
@@ -317,7 +317,7 @@ fn sort_section(ui: &mut Ui, v: &Viewer, to_sort: &[(usize, String)], act: &mut 
     if let Some((done, total)) = v.cull.save_progress() {
         #[allow(clippy::cast_precision_loss)] // a bar
         let part = done as f32 / total.max(1) as f32;
-        let text = format!("Copying {} of {}", thousands(done), thousands(total));
+        let text = format!("Sorting {} of {}", thousands(done), thousands(total));
         ui.add(egui::ProgressBar::new(part).text(text));
         return;
     }
@@ -334,12 +334,7 @@ fn sort_section(ui: &mut Ui, v: &Viewer, to_sort: &[(usize, String)], act: &mut 
         let n = to_sort.len();
         if n > 0 {
             let text = format!("Sort {} into folders", thousands(n));
-            // The photos are copied from where they were taken, so they must be there.
-            let hint = "Put the card back first.";
-            let b = ui
-                .add_enabled(!v.card_gone, Button::new(text))
-                .on_disabled_hover_text(hint)
-                .on_hover_text(folders_in_words(to_sort));
+            let b = ui.button(text).on_hover_text(folders_in_words(to_sort));
             if b.clicked() {
                 *act = Some(Act::Sort);
             }
@@ -348,7 +343,7 @@ fn sort_section(ui: &mut Ui, v: &Viewer, to_sort: &[(usize, String)], act: &mut 
         }
         if sorted
             && ui
-                .add_enabled(!v.card_gone, Button::new("Undo sorting").frame(false))
+                .add(Button::new("Undo sorting").frame(false))
                 .on_hover_text("Puts the copies back where they were, inside Picks.")
                 .clicked()
         {

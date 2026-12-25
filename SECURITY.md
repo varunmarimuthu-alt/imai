@@ -87,10 +87,14 @@ incomplete by an interrupted write is ended before new rows are added.
   `-3`, …), and the photo's sidecars follow the same number;
 - before a copy, the photo is checked against the size it had when the folder was listed, so a
   second card with the same file names is not copied in its place;
-- sorting into species folders is a new verified copy from the original followed by the removal
-  of Imai's earlier copy, never a rename; if the copy fails, or the earlier copy's sidecar was
-  edited since, the earlier copy stays. Folder names keep only letters, digits, spaces and
-  `'()-`, and pass the same checks as every destination;
+- sorting into species folders moves Imai's own copies inside the output folder
+  (`GuardedWriter::move_own`): the new name is made with a hard link, which fails if the name
+  exists, before the old one goes (check-then-rename without hard links). Only a plain file of
+  the recorded size with no other name is moved. A photo stays where it is if its sidecar was
+  edited or another program's file lies beside it. A move cut short by a crash is recognised by
+  its contents the next time. Where moving is not possible, a new verified copy is made first and
+  the earlier one is then removed, unless both names turn out to be one file. Folder names keep
+  only letters, digits, spaces and `'()-`, and pass the same checks as every destination;
 - removals are confined to Imai's own copies under `Picks/` and `Rejects/` (and its own
   sidecars there), whatever the session file says;
 - an output folder that is the mount point of a drive (on Linux, read from

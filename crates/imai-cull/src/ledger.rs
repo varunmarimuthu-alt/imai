@@ -346,6 +346,11 @@ pub enum Event {
         /// Output-relative path.
         dest: String,
     },
+    /// Imai's own copy was moved into another folder (sorting).
+    Moved {
+        /// Output-relative path, where it is now.
+        dest: String,
+    },
     /// A file was left as it was: changed since Imai wrote it, or found there.
     Left {
         /// Output-relative path.
@@ -486,7 +491,20 @@ impl Ledger {
 
     /// Records the species folder a pick belongs in, or `None` for its usual place (no disk
     /// access). Only for photos with marks.
+    ///
+    /// A folder already used under another spelling ("tree frog", "Tree frog") keeps that one:
+    /// they are the same folder on Windows and on most cards.
     pub fn set_folder(&mut self, id: &str, folder: Option<String>) {
+        let folder = folder.map(|f| {
+            let key = f.to_lowercase();
+            self.doc
+                .photos
+                .values()
+                .flat_map(|p| p.files.iter().filter_map(|f| f.folder.as_ref()))
+                .find(|used| used.to_lowercase() == key)
+                .cloned()
+                .unwrap_or(f)
+        });
         if let Some(p) = self.doc.photos.get_mut(id) {
             p.folder = folder;
         }
@@ -530,27 +548,8 @@ impl Ledger {
                 .find(|f| at.holds(f) && f.kind == Kind::Original)
                 .map(|f| PathBuf::from(&f.dest))
         };
-        // Moving between folders of one bin: a photo the user has worked on since (its sidecar
-        // edited by Lightroom, or the copy moved by hand) stays where it is, with its edits.
-        if let Some(at) = &want
-            && original_in(&files, at).is_none()
-            && let Some(now) = files
-                .iter()
-                .find(|f| f.bin == at.bin && f.kind == Kind::Original)
-                .map(|f| Place {
-                    bin: f.bin,
-                    folder: f.folder.clone(),
-                })
-            && let Some(dest) = worked_on(w, &now, &files)
-        {
-            events.push(Event::Left {
-                dest,
-                why: "it was changed since Imai wrote it, so the photo stays where it is".into(),
-            });
-            if let Some(p) = self.doc.photos.get_mut(&id) {
-                p.folder.clone_from(&now.folder);
-            }
-            want = Some(now);
+        if let Some(at) = want.take() {
+            want = Some(self.settle(w, src, at, &mut files, &mut receipts, &mut events));
         }
         if let Some(at) = &want {
             match original_in(&files, at) {
@@ -589,10 +588,19 @@ impl Ledger {
         let placed = want
             .as_ref()
             .is_none_or(|at| original_in(&files, at).is_some());
-        let mut kept = Vec::with_capacity(files.len());
+        let mut kept: Vec<OwnFile> = Vec::with_capacity(files.len());
+        // Those that stay first, so the others can be compared with them.
+        files.sort_by_key(|f| !want.as_ref().is_some_and(|at| at.holds(f)));
         for f in files {
             if want.as_ref().is_some_and(|at| at.holds(&f)) || !placed {
                 kept.push(f);
+            } else if let Some(k) = kept
+                .iter_mut()
+                .find(|k| w.is_same_file(Path::new(&k.dest), Path::new(&f.dest)))
+            {
+                // The same file under another spelling of its folder: never removed, and still
+                // Imai's if it was.
+                k.found &= f.found;
             } else if !remove(w, &f, &mut events) {
                 self.doc.orphans.push(f);
             }
@@ -612,6 +620,52 @@ impl Ledger {
             });
         }
         events
+    }
+
+    /// Before a photo goes to another folder of its bin: moves Imai's copies there, unless the
+    /// user has worked on them, for example edited the sidecar in Lightroom: then the photo stays
+    /// with its edits. Returns where it belongs after that.
+    fn settle(
+        &mut self,
+        w: &GuardedWriter,
+        src: &Source,
+        at: Place,
+        files: &mut [OwnFile],
+        receipts: &mut Vec<CopyReceipt>,
+        events: &mut Vec<Event>,
+    ) -> Place {
+        let original = |f: &&OwnFile| f.bin == at.bin && f.kind == Kind::Original;
+        if files.iter().any(|f| at.holds(f) && original(&f)) {
+            return at;
+        }
+        let Some(now) = files.iter().find(original).map(|f| Place {
+            bin: f.bin,
+            folder: f.folder.clone(),
+        }) else {
+            return at;
+        };
+        if adopt_moved(w, src, &now, &at, files) {
+            return at;
+        }
+        let recorded = |dest: &str| {
+            self.doc
+                .photos
+                .values()
+                .flat_map(|p| &p.files)
+                .chain(&self.doc.orphans)
+                .chain(files.iter())
+                .any(|f| f.dest == dest)
+        };
+        if let Some((dest, why)) = worked_on(w, &now, files, &recorded) {
+            events.push(Event::Left { dest, why });
+            if let Some(p) = self.doc.photos.get_mut(&src.id()) {
+                p.folder.clone_from(&now.folder);
+            }
+            return now;
+        }
+        // Imai's own copies, as they were made: moved, not copied again.
+        move_in(w, src, &now, &at, files, receipts, events);
+        at
     }
 
     /// Tries again to remove orphaned files (Imai's, whose photo is no longer marked).
@@ -657,24 +711,195 @@ impl Ledger {
     }
 }
 
-/// The first of Imai's files at `at` that is no longer as Imai wrote it: a sidecar with other
-/// bytes, or the photo gone or of another size (its bytes are checked before it is removed).
-fn worked_on(w: &GuardedWriter, at: &Place, files: &[OwnFile]) -> Option<String> {
-    files
-        .iter()
-        .filter(|f| at.holds(f))
-        .find(|f| {
-            let path = w.output_root().join(&f.dest);
-            match f.kind {
-                Kind::Xmp | Kind::XmpCopy => {
-                    f.found || crate::writer::hash_file(&path).ok() != f.hash()
-                }
-                Kind::Original | Kind::Sidecar => {
-                    std::fs::metadata(&path).map_or(true, |m| m.len() != f.bytes)
-                }
+/// Why a photo's copy at `at` should stay there, if it should: the file, and why. The user has
+/// worked on it: a sidecar holds other bytes, the photo is gone or of another size, or another
+/// program has put its own file beside it (Lightroom's XMP, darktable's or `RawTherapee`'s
+/// sidecar), which would be left behind.
+fn worked_on(
+    w: &GuardedWriter,
+    at: &Place,
+    files: &[OwnFile],
+    recorded: &dyn Fn(&str) -> bool,
+) -> Option<(String, String)> {
+    let changed = files.iter().filter(|f| at.holds(f)).find(|f| {
+        let path = w.output_root().join(&f.dest);
+        match f.kind {
+            Kind::Xmp | Kind::XmpCopy => {
+                f.found || crate::writer::hash_file(&path).ok() != f.hash()
             }
+            Kind::Original | Kind::Sidecar => {
+                std::fs::metadata(&path).map_or(true, |m| m.len() != f.bytes)
+            }
+        }
+    });
+    if let Some(f) = changed {
+        let why = "it was changed since Imai wrote it, so the photo stays where it is";
+        return Some((f.dest.clone(), why.into()));
+    }
+    let original = files
+        .iter()
+        .find(|f| at.holds(f) && f.kind == Kind::Original)?;
+    let (dir, name) = original.dest.rsplit_once('/')?;
+    let stem = Path::new(name)
+        .file_stem()?
+        .to_string_lossy()
+        .to_lowercase()
+        + ".";
+    std::fs::read_dir(w.output_root().join(dir))
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.to_lowercase().starts_with(&stem))
+        .map(|n| format!("{dir}/{n}"))
+        .find(|dest| !recorded(dest))
+        .map(|dest| {
+            let why = "it belongs to a photo Imai was to move, so both stay where they are";
+            (dest, why.into())
         })
-        .map(|f| f.dest.clone())
+}
+
+/// Finds copies that were moved to `at` just before a crash, so the session still names their
+/// earlier place: gone from there, and here with the same contents. Records them here.
+fn adopt_moved(
+    w: &GuardedWriter,
+    src: &Source,
+    now: &Place,
+    at: &Place,
+    files: &mut [OwnFile],
+) -> bool {
+    let on_disk = |dest: &Path| w.output_root().join(dest);
+    let Some(original) = files
+        .iter()
+        .find(|f| now.holds(f) && f.kind == Kind::Original && !f.found)
+        .cloned()
+    else {
+        return false;
+    };
+    if std::fs::symlink_metadata(on_disk(Path::new(&original.dest))).is_ok() {
+        return false;
+    }
+    let base = dest_in(at, &src.rel, &file_name(&src.path));
+    let Some(found) = std::iter::once(base.clone())
+        .chain((2..10_000).map(|n| numbered(&base, n)))
+        .take_while(|d| on_disk(d).is_file())
+        .find(|d| {
+            std::fs::metadata(on_disk(d)).is_ok_and(|m| m.len() == original.bytes)
+                && crate::writer::hash_file(&on_disk(d)).ok() == original.hash()
+        })
+    else {
+        return false;
+    };
+    let (old_stem, new_stem) = (stem_of(&original.dest), stem_of(&slash(&found)));
+    for f in files.iter_mut().filter(|f| now.holds(f) && !f.found) {
+        let name = f.dest.rsplit('/').next().unwrap_or_default();
+        let Some(rest) = name.strip_prefix(old_stem.as_str()) else {
+            continue;
+        };
+        let to = found.with_file_name(format!("{new_stem}{rest}"));
+        if crate::writer::hash_file(&on_disk(&to)).ok() == f.hash() {
+            f.dest = slash(&to);
+            f.folder.clone_from(&at.folder);
+        }
+    }
+    tracing::info!(
+        op = "cull_move",
+        "found a copy moved before Imai last stopped"
+    );
+    true
+}
+
+/// Moves Imai's own copies of a photo from one folder of its bin to another: the original first,
+/// then its sidecars under the same name. What cannot be moved is left for the caller, which
+/// copies it afresh and then removes the earlier one.
+fn move_in(
+    w: &GuardedWriter,
+    src: &Source,
+    now: &Place,
+    at: &Place,
+    files: &mut [OwnFile],
+    receipts: &mut Vec<CopyReceipt>,
+    events: &mut Vec<Event>,
+) {
+    let Some(i) = files
+        .iter()
+        .position(|f| now.holds(f) && f.kind == Kind::Original && !f.found)
+    else {
+        return;
+    };
+    let old_stem = stem_of(&files[i].dest);
+    // The card's own name again: a number was only for the folder it leaves.
+    let base = dest_in(at, &src.rel, &file_name(&src.path));
+    let mut dest = base.clone();
+    let mut n = 1;
+    loop {
+        match put(w, &mut files[i], at, &dest, receipts, events) {
+            Ok(()) => break,
+            Err(CullError::Exists(_)) if n < 10_000 => {
+                n += 1;
+                dest = numbered(&base, n);
+            }
+            Err(e) => {
+                tracing::warn!(op = "cull_move", file = %file_name(&src.path), error = %e.log_text(), "copying instead");
+                return;
+            }
+        }
+    }
+    let new_stem = stem_of(&slash(&dest));
+    for f in files.iter_mut().filter(|f| now.holds(f) && !f.found) {
+        let name = f.dest.rsplit('/').next().unwrap_or_default();
+        let Some(rest) = name.strip_prefix(old_stem.as_str()) else {
+            continue;
+        };
+        let to = dest.with_file_name(format!("{new_stem}{rest}"));
+        if let Err(e) = put(w, f, at, &to, receipts, events) {
+            tracing::warn!(op = "cull_move", error = %e.log_text(), "a sidecar is copied instead");
+        }
+    }
+}
+
+fn stem_of(dest: &str) -> String {
+    Path::new(dest)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Moves one of Imai's files and its record.
+fn put(
+    w: &GuardedWriter,
+    f: &mut OwnFile,
+    at: &Place,
+    to: &Path,
+    receipts: &mut Vec<CopyReceipt>,
+    events: &mut Vec<Event>,
+) -> Result<(), CullError> {
+    if !in_bins(&f.dest) {
+        return Err(CullError::NotOwn(w.output_root().join(&f.dest)));
+    }
+    w.move_own(Path::new(&f.dest), to, f.bytes)?;
+    f.dest = slash(to);
+    f.folder.clone_from(&at.folder);
+    events.push(Event::Moved {
+        dest: f.dest.clone(),
+    });
+    if let Some(hash) = f.hash() {
+        // The checksum list names where each copy is now.
+        receipts.push(CopyReceipt {
+            final_path: w.output_root().join(&f.dest),
+            bytes: f.bytes,
+            xxh3_128: hash,
+            verified: crate::writer::Verified::Moved,
+            status: CopyStatus::Copied,
+        });
+    }
+    Ok(())
+}
+
+/// Only ever inside `Picks/` or `Rejects/`: a hand-edited session cannot point elsewhere.
+fn in_bins(dest: &str) -> bool {
+    [Bin::Picks, Bin::Rejects]
+        .iter()
+        .any(|b| dest.starts_with(&format!("{}/", b.dir())))
 }
 
 /// Copies the original and its sidecars into place. On a name taken by a different file, the
@@ -999,11 +1224,7 @@ fn write_one(
 /// Removes one of Imai's files. Returns `true` if it is gone or was never Imai's (nothing left
 /// to track), `false` if it should be kept as an orphan and tried again.
 fn remove(w: &GuardedWriter, f: &OwnFile, events: &mut Vec<Event>) -> bool {
-    // Only ever inside Picks/ or Rejects/ (a hand-edited session cannot point elsewhere).
-    let in_bins = [Bin::Picks, Bin::Rejects]
-        .iter()
-        .any(|b| f.dest.starts_with(&format!("{}/", b.dir())));
-    if !in_bins {
+    if !in_bins(&f.dest) {
         events.push(Event::Left {
             dest: f.dest.clone(),
             why: "it is outside Picks and Rejects".into(),

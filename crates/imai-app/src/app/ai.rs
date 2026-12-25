@@ -146,7 +146,7 @@ impl AiSettings {
                 .labelled_by(label.id);
         });
         self.follow(ui.ctx(), choice, keys);
-        let here = choice.connect(Some("k")).is_ok_and(|ai| ai.stays_here());
+        let here = choice.stays_here();
         small(
             ui,
             &if here {

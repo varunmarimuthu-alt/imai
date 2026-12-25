@@ -12,7 +12,8 @@ use super::Viewer;
 use crate::naming::{Entry, Name, Outcome, Task};
 use crate::session;
 
-/// The picks of one moment. They get one name.
+/// The picks of one moment. They get one name, unless the user has given some of them another:
+/// then each name is a row, and those without one are a row of their own.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Row {
     /// The picks (indexes), sharpest first.
@@ -22,17 +23,18 @@ pub struct Row {
 }
 
 /// The rows and what they were worked out from.
-pub(super) type CachedRows = Option<((u64, u64, u64), Arc<Vec<Row>>)>;
+pub(super) type CachedRows = Option<([u64; 4], Arc<Vec<Row>>)>;
 
 impl Viewer {
     /// The picks by moment, in the filmstrip's order of time. Photos hidden by a setting are
     /// not picks the user can see, so they are left out.
     pub fn name_rows(&mut self) -> Arc<Vec<Row>> {
-        let key = (
+        let key = [
             self.cull.generation,
             self.analysis.generation,
             self.sort_generation,
-        );
+            self.names.generation,
+        ];
         if let Some((k, rows)) = &self.rows
             && *k == key
         {
@@ -54,6 +56,7 @@ impl Viewer {
             }
             rows[at].frames.push(i);
         }
+        let mut rows: Vec<Row> = rows.into_iter().flat_map(|r| self.by_name(r)).collect();
         for r in &mut rows {
             r.frames.sort_by_key(|&i| {
                 self.analysis
@@ -71,6 +74,34 @@ impl Viewer {
         let rows = Arc::new(rows);
         self.rows = Some((key, Arc::clone(&rows)));
         rows
+    }
+
+    /// Splits a moment whose photos the user has given different names (a larger burst gap can
+    /// join two moments that were named apart).
+    fn by_name(&self, row: Row) -> Vec<Row> {
+        let mut parts: Vec<(Option<&Name>, Row)> = Vec::new();
+        for &i in &row.frames {
+            let name = self
+                .lib
+                .photos
+                .get(i)
+                .and_then(|p| self.names.get(&session::photo_id(p)))
+                .and_then(|e| e.confirmed.as_ref());
+            match parts.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, r)) => r.frames.push(i),
+                None => parts.push((
+                    name,
+                    Row {
+                        frames: vec![i],
+                        ids: Vec::new(),
+                    },
+                )),
+            }
+        }
+        if parts.iter().filter(|(n, _)| n.is_some()).count() < 2 {
+            return vec![row];
+        }
+        parts.into_iter().map(|(_, r)| r).collect()
     }
 
     /// The moments not named yet, those that could not be read last time included (or all,
@@ -143,9 +174,10 @@ impl Viewer {
             .skip(at + 1)
             .take(rows.len())
             .find(|(_, r)| needs(r))
-            .map(|(i, _)| i);
+            .and_then(|(_, r)| r.frames.first().copied());
+        // By photo: naming may have joined two rows.
         if let Some(i) = next {
-            self.go_to_name_row(i);
+            self.go(i);
         }
     }
 
@@ -179,14 +211,20 @@ impl Viewer {
                 r.frames
                     .iter()
                     .zip(&r.ids)
-                    .filter(|(_, id)| self.cull.folders.get(*id) != Some(&folder))
+                    // Another spelling is the same folder.
+                    .filter(|(_, id)| {
+                        self.cull
+                            .folders
+                            .get(*id)
+                            .is_none_or(|now| now.to_lowercase() != folder.to_lowercase())
+                    })
                     .map(|(&i, _)| (i, folder.clone()))
                     .collect::<Vec<_>>()
             })
             .collect()
     }
 
-    /// Copies the named picks into their species folders in the output.
+    /// Puts the copies of the named picks into their species folders in the output.
     pub fn sort_named(&mut self) -> bool {
         let items: Vec<_> = self
             .to_sort()
@@ -199,7 +237,7 @@ impl Viewer {
             photos = items.len(),
             "sorting into species folders"
         );
-        self.cull.sort(items, self.removable)
+        self.cull.sort(items)
     }
 
     /// Takes every sorted pick out of the species folders again.
@@ -211,6 +249,6 @@ impl Viewer {
             .filter(|p| self.cull.folders.contains_key(&session::photo_id(p)))
             .map(|p| (session::source(p), self.cull.marks(p), None))
             .collect();
-        self.cull.sort(items, self.removable)
+        self.cull.sort(items)
     }
 }

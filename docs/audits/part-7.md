@@ -52,7 +52,7 @@ Its own PR, on top of 7a.
 | Requirement | How | Tests |
 | --- | --- | --- |
 | Named picks into species folders inside Picks, unsure ones into one folder | `Command::Sort` on the writer thread; `Ledger` records each photo's folder and reconciles as for any other move | `tests/naming.rs`, `named_picks_are_sorted_…` |
-| Originals never touched; nothing overwritten; no copy lost | New verified copy first, then the earlier one removed through `remove_own`; only through `GuardedWriter` | `tests/input_untouched.rs`, `sorting_into_species_folders_…`: move, move again, bad folder names, card out, edited sidecar, unpick |
+| Originals never touched; nothing overwritten; no copy lost | Imai's own copies are moved with `GuardedWriter::move_own` (approved by the owner on 2026-12-25; CLAUDE.md rule 4), or copied and verified first where that is not possible | `tests/input_untouched.rs`, `sorting_into_species_folders_…`; `tests/audit_sorting.rs` |
 | Can be undone, stopped, resumed | Undo sorting; the save's own progress and Stop; the folder is in `imai-session.json` | same |
 
 Checklist: the same as 7a, and:
@@ -64,8 +64,8 @@ Checklist: the same as 7a, and:
 
 Risks and what was not tested:
 
-- Each sorted photo is copied from the card again (rule 4: copy, never move), so sorting 200
-  large RAWs takes as long as saving them did. Sorting with the card out is not offered.
+- A pick not copied yet needs the card when it is sorted; the others do not.
+- On Windows a move cut short between its two steps can leave a second copy under the old name.
 - An emptied folder (say, `To name`) is left behind: Imai removes files, never folders.
 - Two picks with the same file name in one species folder get `-2`, as elsewhere.
 - Sorting on Windows and on exFAT drives: only through CI's tests, not by hand.
@@ -87,8 +87,27 @@ New libraries: `keyring-core`, and per system `windows-native-keyring-store` or
 
 Risks and what was not tested:
 
-- The real password stores: neither Windows Credential Manager nor GNOME Keyring was exercised
-  (no desktop here); tests use a store in memory. **To try by hand on Windows.**
+- The real password stores are tried by `the_systems_own_store_keeps_and_forgets_a_key`: GNOME
+  Keyring here on 25 December, Windows Credential Manager in CI. `KWallet` was not tried.
+- A locked password store may ask the user to unlock it, and naming waits for the answer.
 - No real AI was asked from the app (no key yet); a pretend one on this computer was.
 - A crop around an animal can hold a person standing close to it. Only photos with a person and
   no animal are held back.
+
+## Audit of 7a to 7c, 25 December 2026
+
+Every suspicion was first written as a failing test, then fixed.
+
+| Found | Harm | Now |
+| --- | --- | --- |
+| "Tree frog" and "tree frog" are one folder on Windows and cards: the copy was found under its new name, then removed as the earlier one | **The copy in the output was lost** (the original was not) | One spelling is kept; and no file is removed that is another name of one that stays (`audit_sorting.rs`) |
+| Lightroom's sidecar beside an unrated pick is unknown to Imai: sorting took the photo and left the edits behind | **Edits separated from the photo** | The photo stays with them |
+| Two moments named differently and then joined by a larger burst gap got one name | Photos sorted into the wrong folder | Each name keeps its photos |
+| After a crash in the middle of sorting, moved photos were taken for changed ones | They could never be sorted again | Recognised by their contents |
+| 1 to 3 did nothing on photos without guesses while the Names window was open | A lost rating | They are stars |
+| Quit warned about picks already copied, after a change to saving on request | A false warning | Fixed (#28) |
+
+Also looked at, and sound: 3,000 picks cost 2 ms a frame in the open Names window (release
+build); nothing is sent while the second opinion is off. Settings worked out an AI connection on every frame only to say
+whether anything leaves the computer; it now reads that from the address, with a test that both
+agree.

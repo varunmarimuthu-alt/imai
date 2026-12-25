@@ -69,9 +69,9 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   kept in your system's password store, never in Imai's files.
 - **Sort into species folders.** In the Names window, one button puts the copies of your named
   picks into `Picks/Birds/Indian Pitta` and so on; those still to check go to `Picks/To name`.
-  Every copy is checked before the earlier one is removed, a photo you have already edited stays
-  where it is, and Undo sorting puts everything back. The originals are never touched. A
-  session with sorted photos cannot be opened by an older Imai 2 alpha.
+  Imai moves its own copies, so it takes a moment even for large RAWs and the card need not be
+  in. A photo you have already edited stays where it is with its edits, and Undo sorting puts
+  everything back. The originals are never touched. A session with sorted photos cannot be opened by an older Imai 2 alpha.
 - **Quit asks first** when keepers are still being copied or imported, or when your picks have
   not been copied to an output folder yet, whether you use the menu, Ctrl+Q or the window's own
   close button. Your marks are always kept.

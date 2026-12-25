@@ -779,15 +779,15 @@ fn sorting_into_species_folders_leaves_the_card_byte_identical() {
         assert!(events.iter().any(Event::is_failure), "{bad}: {events:?}");
         assert_eq!(there("Birds/Indian Roller"), [true; 3], "{bad}");
     }
-    // The card is out: the copy stays too.
+    // Imai's own copy is moved, so the card need not be there.
     let gone = Source {
-        path: dcim.join("missing.NEF"),
+        path: f.input.join("no such folder/DSC_0000.NEF"),
         ..src.clone()
     };
     ledger.set_folder(&id, Some("Birds/Indian Pitta".into()));
     let events = ledger.reconcile(&w, &gone);
-    assert!(events.iter().any(Event::is_failure));
-    assert_eq!(there("Birds/Indian Roller"), [true; 3]);
+    assert!(!events.iter().any(Event::is_failure), "{events:?}");
+    assert_eq!(there("Birds/Indian Pitta"), [true; 3]);
 
     // Back to the usual place, then unpicked: nothing of Imai's is left.
     put(&mut ledger, None);
