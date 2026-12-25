@@ -81,6 +81,8 @@ impl ImaiApp {
         if k(Key::ArrowUp) {
             v.step_name_row(false);
         }
+        // On a photo with nothing to choose from, the numbers are stars as always.
+        let Some(e) = entry_here(v) else { return };
         let mut choice = None;
         for (key, n) in [
             (Key::Enter, 0),
@@ -88,13 +90,11 @@ impl ImaiApp {
             (Key::Num2, 1),
             (Key::Num3, 2),
         ] {
-            if k(key) {
+            if (e.guesses.len() > n || (key == Key::Enter && e.confirmed.is_some())) && k(key) {
                 choice = Some((n, key == Key::Enter));
             }
         }
-        if let Some((n, enter)) = choice
-            && let Some(e) = entry_here(v)
-        {
+        if let Some((n, enter)) = choice {
             // Enter keeps a name already chosen.
             let kept = enter.then(|| e.confirmed.clone()).flatten();
             if let Some(name) = kept.or_else(|| e.guesses.get(n).map(|g| g.name.clone())) {
