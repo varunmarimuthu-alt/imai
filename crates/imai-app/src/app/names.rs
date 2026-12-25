@@ -63,6 +63,10 @@ impl ImaiApp {
             &self.models,
             tasks,
             &self.settings.naming_place,
+            self.settings.ai.on.then(|| crate::ai::Second {
+                choice: self.settings.ai.clone(),
+                keys: self.keys.clone(),
+            }),
             super::repaint_fn(ctx),
         );
     }
@@ -115,6 +119,7 @@ impl ImaiApp {
         let rows = v.name_rows();
         let here = v.name_row_here();
         let to_sort = v.to_sort();
+        let asks = self.settings.ai.on.then(|| self.settings.ai.name());
         let mut act = None;
         let mut place = self.settings.naming_place.clone();
         let icon = self.icons.names.clone();
@@ -125,7 +130,7 @@ impl ImaiApp {
                 ui.label("Pick some photos first (P), then come back to name them.");
                 return;
             }
-            run_section(ui, v, &rows, &mut place, &mut act);
+            run_section(ui, v, &rows, &mut place, asks, &mut act);
             if let Some(at) = here {
                 ui.separator();
                 choice_section(ui, v, &rows[at], &mut w, &mut act);
@@ -178,7 +183,15 @@ fn entry_here(v: &mut Viewer) -> Option<Entry> {
 }
 
 /// The top: how many are named, the place, and the button or the progress.
-fn run_section(ui: &mut Ui, v: &Viewer, rows: &[Row], place: &mut String, act: &mut Option<Act>) {
+#[allow(clippy::too_many_lines)] // one section, top to bottom
+fn run_section(
+    ui: &mut Ui,
+    v: &Viewer,
+    rows: &[Row],
+    place: &mut String,
+    asks: Option<&str>,
+    act: &mut Option<Act>,
+) {
     let p = theme::current(ui.ctx());
     let (mut new, mut check, mut sure, mut confirmed) = (0, 0, 0, 0);
     for r in rows {
@@ -216,8 +229,16 @@ fn run_section(ui: &mut Ui, v: &Viewer, rows: &[Row], place: &mut String, act: &
                     *act = Some(Act::Stop);
                 }
                 #[allow(clippy::cast_precision_loss)] // a bar
-                let part = done as f32 / total.max(1) as f32;
-                let text = if started {
+                let part = |(done, total): (usize, usize)| done as f32 / total.max(1) as f32;
+                let second = v.names.second_progress();
+                let part = part(second.unwrap_or((done, total)));
+                let text = if let Some((done, total)) = second {
+                    format!(
+                        "Second opinion: {} of {}",
+                        thousands(done),
+                        thousands(total)
+                    )
+                } else if started {
                     format!("{} of {}", thousands(done), thousands(total))
                 } else {
                     "Starting…".into()
@@ -271,6 +292,12 @@ fn run_section(ui: &mut Ui, v: &Viewer, rows: &[Row], place: &mut String, act: &
             *act = Some(Act::Start { again: true });
         }
     });
+    if let Some(who) = asks
+        && (new > 0 || check > 0)
+    {
+        let text = format!("{who} is asked about those Imai is unsure of (Settings).");
+        ui.label(RichText::new(text).small().color(p.text2));
+    }
     if let Some(e) = &v.names.problem {
         ui.horizontal(|ui| {
             state_dot(ui, Some(tokens::SUGGEST));

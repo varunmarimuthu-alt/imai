@@ -6,6 +6,7 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::missing_panics_doc)]
 
 pub(crate) mod models;
+pub(crate) mod pretend_ai;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -84,6 +85,7 @@ pub(crate) fn harness_with(
         available_memory: 2 << 30,
         open: open.map(Path::to_path_buf),
         models,
+        keys: imai_app::ai::KeysFrom(std::sync::Arc::new(imai_app::ai::SessionKeys::default())),
     };
     Harness::builder()
         .with_size([1280.0, 800.0])

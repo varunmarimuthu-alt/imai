@@ -9,6 +9,7 @@
 //! keepers saved and settings written on worker threads (see `viewer`, `pipeline`, `session`,
 //! `storage`).
 
+mod ai;
 mod names;
 mod quit;
 
@@ -56,6 +57,8 @@ pub struct AppOptions {
     pub open: Option<PathBuf>,
     /// Where the species models come from (tests use pretend ones).
     pub models: crate::naming::ModelsFrom,
+    /// Where the user's AI keys are kept (tests use a pretend store).
+    pub keys: crate::ai::KeysFrom,
 }
 
 /// Whether animations play.
@@ -217,6 +220,9 @@ pub struct ImaiApp {
     /// The Names window, when open.
     names_window: Option<names::NamesWindow>,
     models: crate::naming::ModelsFrom,
+    keys: crate::ai::KeysFrom,
+    /// The second opinion's part of Settings.
+    ai_settings: ai::AiSettings,
     /// Quit is asking first (see `quit.rs`).
     asking_to_quit: bool,
     /// The user has answered: let the window close.
@@ -273,6 +279,8 @@ impl ImaiApp {
             last_names_save: Instant::now(),
             names_window: None,
             models: options.models,
+            keys: options.keys,
+            ai_settings: ai::AiSettings::default(),
             asking_to_quit: false,
             quit_agreed: false,
         };
@@ -2052,6 +2060,7 @@ impl ImaiApp {
                             .small()
                             .color(p.text2),
                     );
+                    self.ai_settings.ui(ui, &mut s.ai, &self.keys);
                     section(ui, &p, "Bursts and suggestions");
                     ui.horizontal(|ui| {
                         ui.label("Frames up to");
@@ -2177,6 +2186,10 @@ impl ImaiApp {
                     );
                 });
         });
+        if !self.show_settings {
+            // A key typed and not saved is not kept.
+            self.ai_settings = ai::AiSettings::default();
+        }
         if reset_panels {
             s.panels.clear();
         }

@@ -369,8 +369,12 @@ pub struct Task {
 }
 
 enum Msg {
-    Ready { place_unknown: bool },
+    Ready {
+        place_unknown: bool,
+    },
     One(usize, Entry),
+    /// Weighed again with the second opinion; the last two: how many are done, of how many.
+    Second(usize, Entry, usize, usize),
     Done(Result<(), String>),
 }
 
@@ -380,6 +384,7 @@ struct Running {
     ids: Vec<Vec<String>>,
     done: usize,
     started: bool,
+    second: Option<(usize, usize)>,
 }
 
 /// A folder's names, and the run in progress.
@@ -502,12 +507,13 @@ impl Names {
     }
 
     /// Names `tasks` on a worker thread. `place`: a town typed by the user, else each photo's
-    /// GPS is used.
+    /// GPS is used. `second`: the AI asked about what stays unsure, if the user turned it on.
     pub fn start(
         &mut self,
         models: &ModelsFrom,
         tasks: Vec<Task>,
         place: &str,
+        second: Option<crate::ai::Second>,
         repaint: Arc<dyn Fn() + Send + Sync>,
     ) {
         if self.is_running() || tasks.is_empty() {
@@ -522,7 +528,15 @@ impl Names {
         let spawned = std::thread::Builder::new()
             .name("imai-naming".into())
             .spawn(move || {
-                let result = name_all(m.as_ref(), &moments, &place, &s, &tx, repaint.as_ref());
+                let result = name_all(
+                    m.as_ref(),
+                    &moments,
+                    &place,
+                    second.as_ref(),
+                    &s,
+                    &tx,
+                    repaint.as_ref(),
+                );
                 let _ = tx.send(Msg::Done(result));
                 repaint();
             });
@@ -535,6 +549,7 @@ impl Names {
                     ids,
                     done: 0,
                     started: false,
+                    second: None,
                 });
             }
             Err(e) => self.problem = Some(format!("Naming could not start: {e}")),
@@ -592,14 +607,13 @@ impl Names {
                     );
                 }
             }
-            Msg::One(i, mut entry) => {
+            Msg::One(i, entry) => {
                 r.done += 1;
-                for id in r.ids.get(i).into_iter().flatten() {
-                    // A name confirmed while this ran is never replaced.
-                    entry.confirmed = self.photos.get(id).and_then(|e| e.confirmed.clone());
-                    self.photos.insert(id.clone(), entry.clone());
-                }
-                self.changed();
+                self.found(i, &entry);
+            }
+            Msg::Second(i, entry, done, total) => {
+                r.second = Some((done, total));
+                self.found(i, &entry);
             }
             Msg::Done(result) => {
                 tracing::info!(
@@ -615,6 +629,26 @@ impl Names {
                 }
             }
         }
+    }
+
+    /// Takes in one moment's result.
+    fn found(&mut self, i: usize, entry: &Entry) {
+        let Some(r) = &self.running else { return };
+        for id in r.ids.get(i).into_iter().flatten() {
+            // A name confirmed while this ran is never replaced.
+            let confirmed = self.photos.get(id).and_then(|e| e.confirmed.clone());
+            let entry = Entry {
+                confirmed,
+                ..entry.clone()
+            };
+            self.photos.insert(id.clone(), entry);
+        }
+        self.changed();
+    }
+
+    /// Second opinions had and how many are asked for, once a run is that far.
+    pub fn second_progress(&self) -> Option<(usize, usize)> {
+        self.running.as_ref()?.second
     }
 
     /// Stops the run and waits for the photo in hand (on exit), so the models are let go
@@ -641,6 +675,7 @@ fn name_all(
     models: &dyn Models,
     moments: &[Vec<PathBuf>],
     place: &str,
+    second: Option<&crate::ai::Second>,
     stop: &AtomicBool,
     tx: &mpsc::Sender<Msg>,
     repaint: &(dyn Fn() + Send + Sync),
@@ -653,18 +688,42 @@ fn name_all(
     let place_unknown = typed.is_some() && places.place(None, typed).is_none();
     let _ = tx.send(Msg::Ready { place_unknown });
     repaint();
+    // An AI that cannot be asked costs nothing but its opinion.
+    let (ai, no_ai) = match second.map(crate::ai::Second::connect) {
+        None => (None, None),
+        Some(Ok(ai)) => (Some(ai), None),
+        Some(Err(e)) => (None, Some(e)),
+    };
+    let picture = |p: &imai_id::photo::Photo, id: &Identification| {
+        imai_id::ai::subject_jpeg(&p.pixels, id.bbox)
+    };
     let options = Options {
         typed_place: typed,
+        second: ai
+            .as_ref()
+            .map(|a| (a as &dyn imai_id::second::SecondOpinion, &picture as _)),
         ..Options::default()
     };
     workflow::run(&mut engine, &places, moments, &options, &mut |step| {
-        let (Step::Offline { index, moment, .. } | Step::Second { index, moment, .. }) = step;
-        let _ = tx.send(Msg::One(index, Entry::of(moment)));
+        let _ = tx.send(match step {
+            Step::Offline { index, moment, .. } => Msg::One(index, Entry::of(moment)),
+            Step::Second {
+                index,
+                moment,
+                done,
+                total,
+            } => Msg::Second(index, Entry::of(moment), done, total),
+        });
         repaint();
         !stop.load(Ordering::Relaxed)
     })
-    .map(|_| ())
     .map_err(|e| format!("Naming stopped: {e}"))
+    .and_then(|r| {
+        // Everything is named as far as it goes; the user should know why no one was asked.
+        no_ai.or(r.second_problem).map_or(Ok(()), |e| {
+            Err(format!("No second opinion for some picks. {e}"))
+        })
+    })
 }
 
 #[cfg(test)]

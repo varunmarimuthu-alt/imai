@@ -475,6 +475,7 @@ fn screenshots_of_naming() {
             available_memory: 2 << 30,
             open: Some(root),
             models: models::from(&fake),
+            keys: imai_app::ai::KeysFrom(Arc::new(imai_app::ai::SessionKeys::default())),
             ..AppOptions::default()
         };
         let mut h = Harness::builder()
@@ -512,6 +513,22 @@ fn screenshots_of_naming() {
         h.step();
         h.step();
         save(&mut h, &format!("{name}-names.png"));
+        h.key_press(egui::Key::Escape);
+        h.step();
+        h.state_mut().settings.ai.on = true;
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+        for _ in 0..4 {
+            h.step();
+        }
+        h.get_by_label("Check that it answers").scroll_to_me();
+        for _ in 0..8 {
+            h.step();
+        }
+        save(&mut h, &format!("{name}-settings-ai.png"));
+        h.key_press(egui::Key::Escape);
+        h.step();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+        h.step();
         let out = tempfile::tempdir().unwrap();
         h.state_mut().start_save(&ctx, &out.path().join("Keepers"));
         h.state_mut()

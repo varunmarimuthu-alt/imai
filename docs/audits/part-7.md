@@ -69,3 +69,26 @@ Risks and what was not tested:
 - An emptied folder (say, `To name`) is left behind: Imai removes files, never folders.
 - Two picks with the same file name in one species folder get `-2`, as elsewhere.
 - Sorting on Windows and on exFAT drives: only through CI's tests, not by hand.
+
+# 7c: the second opinion in Settings
+
+Its own PR, on top of 7b. The place came with 7a. **Tamil names are left out for now:** the
+species lists have none, and a free, checked source and a font are needed first.
+
+| Requirement | How | Tests |
+| --- | --- | --- |
+| Any AI the user wants, open ones included | The services Part 6 knows, or any address that speaks the common form; model chosen or typed; "Check that it answers" lists the models | `ai::tests`, `tests/second_opinion.rs` |
+| Off until turned on | `AiChoice::default().on == false`; the Names window says who will be asked | `the_ai_is_asked_only_when_on_…`: no request while off, one for the one unsure pick when on |
+| The key is safe | System password store through `keyring-core`; on worker threads; emptied from the field when saved or when Settings closes; no key in errors or logs | same test reads every file Imai wrote; `an_error_never_shows_the_key` |
+| A failing AI costs only its opinion | The offline names stay and the window says why | `a_wrong_or_missing_key_…` |
+
+New libraries: `keyring-core`, and per system `windows-native-keyring-store` or
+`zbus-secret-service-keyring-store` (MIT or Apache-2.0, all from the keyring project).
+
+Risks and what was not tested:
+
+- The real password stores: neither Windows Credential Manager nor GNOME Keyring was exercised
+  (no desktop here); tests use a store in memory. **To try by hand on Windows.**
+- No real AI was asked from the app (no key yet); a pretend one on this computer was.
+- A crop around an animal can hold a person standing close to it. Only photos with a person and
+  no animal are held back.

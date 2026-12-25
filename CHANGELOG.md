@@ -63,6 +63,10 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **A second opinion, if you want one** (Settings, off at first). Imai can ask an AI of your
+  choice about the picks it is not sure of: Claude, Gemini, ChatGPT and others with your own
+  key, or an open model on your own computer. Settings says exactly what is sent. Your key is
+  kept in your system's password store, never in Imai's files.
 - **Sort into species folders.** In the Names window, one button puts the copies of your named
   picks into `Picks/Birds/Indian Pitta` and so on; those still to check go to `Picks/To name`.
   Every copy is checked before the earlier one is removed, a photo you have already edited stays
