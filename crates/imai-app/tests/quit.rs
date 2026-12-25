@@ -148,3 +148,21 @@ fn settings_and_about_do_not_cover_each_other() {
     let screen = h.ctx.content_rect();
     assert!(screen.contains_rect(settings) && screen.contains_rect(about));
 }
+
+/// Audit: marks already copied live are not "not copied" after a change to saving on request.
+#[test]
+fn copied_marks_stay_copied_when_the_saving_mode_changes() {
+    let f = make_folder(6);
+    let out = tempfile::tempdir().unwrap();
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().start_save(&ctx, &out.path().join("Out"));
+    h.state_mut().wait_writes(Duration::from_secs(20));
+    h.key_press(Key::P);
+    h.step();
+    h.state_mut().wait_writes(Duration::from_secs(20));
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    v.cull.set_mode(SaveMode::Batch, false, &[]);
+    assert_eq!(h.state().quit_reason(), None);
+}

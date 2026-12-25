@@ -692,7 +692,14 @@ impl Cull {
         if !items.is_empty() {
             self.dirty = true;
         }
-        if !items.is_empty() && !self.send(Command::Marks(items)) {
+        if items.is_empty() {
+            return;
+        }
+        if self.send(Command::Marks(items)) {
+            // Live, the writer copies them as they come.
+            self.unsaved &= self.mode == SaveMode::Batch;
+        } else {
+            self.unsaved = true;
             self.failure("the writer stopped; marks are kept and will be saved next time");
         }
     }
