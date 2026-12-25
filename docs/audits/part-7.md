@@ -105,6 +105,7 @@ Every suspicion was first written as a failing test, then fixed.
 | Two moments named differently and then joined by a larger burst gap got one name | Photos sorted into the wrong folder | Each name keeps its photos |
 | After a crash in the middle of sorting, moved photos were taken for changed ones | They could never be sorted again | Recognised by their contents |
 | 1 to 3 did nothing on photos without guesses while the Names window was open | A lost rating | They are stars |
+| A pick made while the output folder was still opening asked for one again, and the chooser took the next key | A lost key | Fixed (#28) |
 | Quit warned about picks already copied, after a change to saving on request | A false warning | Fixed (#28) |
 
 Also looked at, and sound: 3,000 picks cost 2 ms a frame in the open Names window (release
