@@ -212,7 +212,7 @@ fn the_coach_measures_explains_and_remembers() {
     pump(&mut h, |h| {
         h.state().viewer.as_ref().unwrap().coach.is_ready()
     });
-    assert!(h.state().viewer.as_ref().unwrap().coach_jobs().is_empty());
+    assert_eq!(h.state().viewer.as_ref().unwrap().coach_jobs().len(), 0);
     h.state_mut().finish();
     assert_eq!(bytes_of(&root), before, "the photos are untouched");
 }

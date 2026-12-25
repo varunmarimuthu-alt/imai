@@ -545,7 +545,10 @@ fn screenshots_of_naming() {
 #[test]
 #[ignore = "needs a folder, the model pack and ONNX Runtime"]
 fn showcase() {
-    let root = PathBuf::from(std::env::var_os("IMAI_SHOWCASE").unwrap());
+    let Some(root) = std::env::var_os("IMAI_SHOWCASE").map(PathBuf::from) else {
+        println!("skipped: IMAI_SHOWCASE is not set");
+        return;
+    };
     // Kept between runs when named, so nothing is measured twice.
     let temporary = tempfile::tempdir().unwrap();
     let settings = std::env::var_os("IMAI_SHOWCASE_SETTINGS")

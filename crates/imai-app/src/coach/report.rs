@@ -759,12 +759,12 @@ mod tests {
         let mut m = Made::new();
         m.add(10, Verdict::CameraShake, |s, _| s.shutter_s = Some(0.01));
         m.add(12, Verdict::Sharp, |_, _| {});
-        assert!(m.report().lessons.is_empty());
+        assert_eq!(titles(&m.report()), Vec::<&str>::new());
         let mut m = Made::new();
         m.add(80, Verdict::Sharp, |_, _| {});
         m.add(4, Verdict::Soft, |_, _| {});
         let r = m.report();
-        assert!(r.lessons.is_empty(), "{:?}", titles(&r));
+        assert_eq!(titles(&r), Vec::<&str>::new());
         assert_eq!(r.good.as_deref(), Some("80 of 84 (95 %) are sharp."));
         assert_eq!(
             build(&[]),
