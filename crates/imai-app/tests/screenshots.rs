@@ -405,3 +405,48 @@ fn screenshots_of_both_themes() {
         save(&mut h, &format!("{name}-1000-photos.png"));
     }
 }
+
+#[test]
+#[ignore = "needs a GPU or Mesa lavapipe"]
+fn screenshots_of_quit_and_both_windows() {
+    for (theme, name) in [(egui::Theme::Dark, "dark"), (egui::Theme::Light, "light")] {
+        let (_tmp, root) = bird_folder(12);
+        let mut h = build(theme, Some(&root), None);
+        wait(&mut h);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+        h.step();
+        h.get_by_role_and_label(Role::Button, "About").click();
+        h.step();
+        h.step();
+        h.get_by_label("About Imai").click();
+        for _ in 0..4 {
+            h.step();
+        }
+        save(&mut h, &format!("{name}-settings-and-about.png"));
+        h.key_press(egui::Key::Escape);
+        h.step();
+        h.key_press(egui::Key::Escape);
+        h.step();
+        h.key_press(egui::Key::P);
+        h.step();
+        h.step();
+        h.key_press(egui::Key::Escape);
+        h.step();
+        h.input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events = vec![egui::ViewportEvent::Close];
+        h.step();
+        h.input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .clear();
+        for _ in 0..3 {
+            h.step();
+        }
+        save(&mut h, &format!("{name}-quit.png"));
+    }
+}

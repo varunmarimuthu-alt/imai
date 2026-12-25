@@ -347,6 +347,8 @@ pub fn describe(e: &Event) -> StatusLine {
 }
 
 /// Culling state for an opened folder.
+// The flags are independent facts, not states of one thing.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Cull {
     /// The marks.
     pub book: Book,
@@ -375,6 +377,9 @@ pub struct Cull {
     pub copy_rejects: bool,
     /// The XMP sidecars to write (from Settings → Image editors).
     pub sidecars: Sidecars,
+    /// Marks changed here that no finished save has covered (in live mode the writer covers
+    /// them at once, so this only matters in batch mode or without an output folder).
+    pub unsaved: bool,
     /// A batch save in progress, collecting its summary.
     saving: Option<Summary>,
     /// The summary of the last batch save, to show.
@@ -415,6 +420,7 @@ impl Cull {
             mode,
             copy_rejects,
             sidecars: Sidecars::default(),
+            unsaved: false,
             saving: None,
             summary: None,
             generation: 0,
@@ -636,6 +642,7 @@ impl Cull {
         }
         self.generation += 1;
         self.dirty = true;
+        self.unsaved = true;
         for c in changes {
             let id = c.key.id();
             if c.after.is_empty() {
@@ -715,7 +722,10 @@ impl Cull {
             card,
             ..Summary::default()
         });
+        // Marks made while it runs set this again.
+        self.unsaved = false;
         if !self.send(Command::SaveAll(sources)) {
+            self.unsaved = true;
             self.failure("the writer stopped");
         }
     }
@@ -835,6 +845,9 @@ impl Cull {
             Report::SaveDone { stopped } => {
                 if let Some(mut s) = self.saving.take() {
                     s.stopped = stopped;
+                    if stopped || !s.failed.is_empty() {
+                        self.unsaved = true;
+                    }
                     self.summary = Some(s);
                 }
             }
