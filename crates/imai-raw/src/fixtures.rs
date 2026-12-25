@@ -47,6 +47,17 @@ pub fn jpeg_marked(w: u32, h: u32, mark: Option<(u32, u32)>) -> Vec<u8> {
     out
 }
 
+/// A JPEG of one colour.
+pub fn plain_jpeg(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let img = image::RgbImage::from_pixel(w.max(1), h.max(1), image::Rgb(rgb));
+    let mut out = Vec::new();
+    let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(Cursor::new(&mut out), 90);
+    if img.write_with_encoder(enc).is_err() {
+        out.clear();
+    }
+    out
+}
+
 /// Inserts an EXIF APP1 segment (`tiff` is a complete TIFF block) right after SOI.
 pub fn with_exif(jpeg: &[u8], tiff: &[u8]) -> Vec<u8> {
     let len = u16::try_from(tiff.len() + 8).unwrap_or(u16::MAX);

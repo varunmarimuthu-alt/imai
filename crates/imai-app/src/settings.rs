@@ -111,6 +111,10 @@ pub struct Settings {
     pub first_pass: bool,
     /// …and also reject the soft frames, moved to the end of the filmstrip until confirmed.
     pub first_pass_rejects: bool,
+    /// Naming: the town typed for photos without GPS; empty uses each photo's GPS.
+    pub naming_place: String,
+    /// The second opinion on picks the offline engine is unsure of: off unless turned on.
+    pub ai: crate::ai::AiChoice,
 }
 
 /// An image editor the culled photos go to next. Each reads XMP sidecars its own way.
@@ -207,6 +211,8 @@ impl Default for Settings {
             space_peek: false,
             first_pass: true,
             first_pass_rejects: false,
+            naming_place: String::new(),
+            ai: crate::ai::AiChoice::default(),
         }
     }
 }
