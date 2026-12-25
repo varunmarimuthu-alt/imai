@@ -633,6 +633,7 @@ impl GuardedWriter {
     /// are left. Returns how many were removed.
     pub fn clean_stale_temps(&self, age: std::time::Duration) -> usize {
         let mut removed = 0;
+        let input_id = file_id(&self.input).ok();
         let mut stack = vec![self.output.clone()];
         while let Some(dir) = stack.pop() {
             let Ok(read) = fs::read_dir(&dir) else {
@@ -642,7 +643,13 @@ impl GuardedWriter {
                 let Ok(t) = e.file_type() else { continue };
                 let path = e.path();
                 if t.is_dir() {
-                    stack.push(path);
+                    // Only folders every write would accept: never a mount point (a bind mount
+                    // of the card inside the output) or the input under another name.
+                    let safe = fs::canonicalize(&path)
+                        .is_ok_and(|r| self.check_folder(&r, input_id.as_ref()).is_ok());
+                    if safe {
+                        stack.push(path);
+                    }
                 } else if t.is_file()
                     && e.file_name().to_string_lossy().starts_with(".imai-tmp-")
                     && e.metadata()

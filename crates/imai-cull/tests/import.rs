@@ -255,3 +255,31 @@ fn without_a_capture_date_the_file_date_is_used() {
     assert!(r.all_verified());
     assert!(tree(&plan.working).contains_key("DSC_0001_0001.NEF"));
 }
+
+/// A different file already has the planned name in the working folder: the copy is numbered,
+/// and the backup gets the same name, so the two folders match.
+#[test]
+fn a_numbered_working_copy_is_backed_up_under_the_same_name() {
+    let s = setup(true);
+    let taken = s.plan.working.join("2026-12-01");
+    fs::create_dir_all(&taken).unwrap();
+    fs::write(
+        taken.join("2026-12-01_0002_DSC_0002.NEF"),
+        b"someone else's file",
+    )
+    .unwrap();
+    let stop = AtomicBool::new(false);
+    let r = import(&s.plan, &s.files, &date_of, &mut |_| {}, &stop).unwrap();
+    assert_eq!((r.imported, r.backed_up), (5, 5), "{r:?}");
+    let work = tree(&s.plan.working);
+    let backup = tree(s.plan.backup.as_ref().unwrap());
+    let numbered = "2026-12-01/2026-12-01_0002_DSC_0002-2.NEF";
+    assert!(work.contains_key(numbered), "{:?}", work.keys());
+    assert_eq!(
+        backup.get(numbered),
+        work.get(numbered),
+        "{:?}",
+        backup.keys()
+    );
+    assert!(!backup.contains_key("2026-12-01/2026-12-01_0002_DSC_0002.NEF"));
+}
