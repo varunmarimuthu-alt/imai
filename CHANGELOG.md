@@ -8,6 +8,11 @@ All notable changes. Versions follow `major.minor.patch`.
 
 Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
 
+- **Quit asks first** when keepers are still being copied or imported, or when your picks have
+  not been copied to an output folder yet, whether you use the menu, Ctrl+Q or the window's own
+  close button. Your marks are always kept.
+- Settings and About open side by side instead of one covering the other, and the Options menu
+  and toolbar show the right keys for the focus point (A) and the Histogram (Shift+H) and Close-up (/) panels.
 - **Moments.** A burst (frames from one camera, each within 0.7 s of the last; adjustable in
   Settings) splits into moments where you paused or where the focus point jumped across the
   frame. Info says which moment you are in and why it began ("a 0.40 s pause"). Pre-capture

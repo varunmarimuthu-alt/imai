@@ -9,6 +9,8 @@
 //! keepers saved and settings written on worker threads (see `viewer`, `pipeline`, `session`,
 //! `storage`).
 
+mod quit;
+
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -156,6 +158,10 @@ impl Icons {
     }
 }
 
+/// Window titles used in more than one place.
+const SETTINGS_TITLE: &str = "Settings";
+const ABOUT_TITLE: &str = "About Imai";
+
 /// The app state.
 // Each flag is an independent view toggle shown in the Options menu.
 #[allow(clippy::struct_excessive_bools)]
@@ -200,6 +206,10 @@ pub struct ImaiApp {
     show_status_log: bool,
     banner_dismissed: bool,
     last_session_save: Instant,
+    /// Quit is asking first (see `quit.rs`).
+    asking_to_quit: bool,
+    /// The user has answered: let the window close.
+    quit_agreed: bool,
 }
 
 impl ImaiApp {
@@ -249,6 +259,8 @@ impl ImaiApp {
             show_status_log: false,
             banner_dismissed: false,
             last_session_save: Instant::now(),
+            asking_to_quit: false,
+            quit_agreed: false,
         };
         if let Some(dir) = options.open {
             app.open_path(dir);
@@ -384,7 +396,7 @@ impl ImaiApp {
                 self.summary = Some(s);
             }
             // The first mark without an output folder asks for one, once per folder.
-            if v.cull.needs_output && !self.output_offered && self.picker.is_none() {
+            if v.cull.asks_for_output() && !self.output_offered && self.picker.is_none() {
                 self.output_offered = true;
                 self.choose(Purpose::Save);
             }
@@ -507,7 +519,9 @@ impl ImaiApp {
             self.toggle_fullscreen(ctx);
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            if self.picker.is_some() {
+            if self.asking_to_quit {
+                self.asking_to_quit = false;
+            } else if self.picker.is_some() {
                 self.picker = None;
             } else if self.show_cheatsheet {
                 self.show_cheatsheet = false;
@@ -953,8 +967,8 @@ impl ImaiApp {
         for (name, title) in PANELS {
             let key = match name {
                 "info" => "I",
-                "histogram" => "H",
-                _ => "C",
+                "histogram" => "Shift+H",
+                _ => "/",
             };
             let mut open = self.settings.panel(name).open;
             if ui
@@ -965,7 +979,7 @@ impl ImaiApp {
             }
         }
         if let Some(v) = &mut self.viewer {
-            ui.checkbox(&mut v.show_focus, "Focus point  (F)");
+            ui.checkbox(&mut v.show_focus, "Focus point  (A)");
         }
         ui.separator();
         ui.checkbox(&mut self.show_toolbar, "Toolbar");
@@ -1136,8 +1150,8 @@ impl ImaiApp {
                         for (name, title) in PANELS.iter().rev() {
                             let key = match *name {
                                 "info" => "I",
-                                "histogram" => "H",
-                                _ => "C",
+                                "histogram" => "Shift+H",
+                                _ => "/",
                             };
                             let on = self.settings.panel(name).open;
                             let src = self.icons.panel(name);
@@ -1844,13 +1858,13 @@ impl ImaiApp {
     #[allow(clippy::too_many_lines)] // one form
     fn settings_window(&mut self, ctx: &egui::Context) {
         let p = theme::current(ctx);
-        let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
+        let anchor = self.beside(ctx, SETTINGS_TITLE);
         let icon = self.icons.settings.clone();
         let mut s = self.settings.clone();
         let mut motion = self.motion_pref;
         let mut reset_panels = false;
         let used = self.viewer.as_ref().map(|_| ());
-        self.show_settings = floating(ctx, "Settings", &icon, anchor, |ui| {
+        self.show_settings = floating(ctx, SETTINGS_TITLE, &icon, anchor, |ui| {
             // Taller than a small window: the sections scroll.
             let max_h = (ui.ctx().content_rect().height() - 14.0 * UNIT).max(20.0 * UNIT);
             egui::ScrollArea::vertical()
@@ -2838,12 +2852,39 @@ impl ImaiApp {
                 });
         });
     }
+
+    /// Where Settings and About open: in the middle, or side by side when both are open, so
+    /// neither covers the other. Too narrow a window for that: one a step below the other.
+    fn beside(&self, ctx: &egui::Context, title: &str) -> (Align2, Vec2) {
+        let middle = Align2::CENTER_CENTER;
+        if !(self.show_settings && self.show_about) {
+            return (middle, Vec2::ZERO);
+        }
+        // Last frame's widths; before its first frame a window has the default one.
+        let width = |t: &str| {
+            ctx.memory(|m| m.area_rect(window_id(t)))
+                .map_or(38.0 * UNIT, |r| r.width())
+        };
+        let (settings, about) = (width(SETTINGS_TITLE), width(ABOUT_TITLE));
+        let is_about = title == ABOUT_TITLE;
+        if settings + about + 6.0 * UNIT > ctx.content_rect().width() {
+            let step = if is_about { 3.0 * UNIT } else { 0.0 };
+            return (middle, Vec2::splat(step));
+        }
+        let x = if is_about {
+            settings / 2.0 + UNIT
+        } else {
+            -(about / 2.0 + UNIT)
+        };
+        (middle, Vec2::new(x, 0.0))
+    }
+
     fn about_window(&mut self, ctx: &egui::Context) {
         let p = theme::current(ctx);
         let mut open_licences = false;
-        let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
+        let anchor = self.beside(ctx, ABOUT_TITLE);
         let icon = self.icons.info.clone();
-        self.show_about = floating(ctx, "About Imai", &icon, anchor, |ui| {
+        self.show_about = floating(ctx, ABOUT_TITLE, &icon, anchor, |ui| {
             ui.vertical_centered(|ui| {
                 let logo = if ui.visuals().dark_mode {
                     egui::include_image!("../../../assets/brand/logo/mark-dark-ui.svg")
@@ -2991,6 +3032,11 @@ fn section(ui: &mut Ui, p: &theme::Palette, title: &str) {
     ui.add_space(UNIT / 2.0);
 }
 
+/// A floating window's id, from its title.
+pub fn window_id(title: &str) -> egui::Id {
+    egui::Id::unique(("imai-window", title))
+}
+
 /// A floating window with a flat header (icon, title, close button) instead of egui's filled
 /// title bar. Returns whether it should stay open.
 fn floating(
@@ -3003,6 +3049,7 @@ fn floating(
     let p = theme::current(ctx);
     let mut open = true;
     egui::Window::new(title)
+        .id(window_id(title))
         .title_bar(false)
         .anchor(anchor.0, anchor.1)
         .resizable(false)
@@ -3208,6 +3255,7 @@ impl eframe::App for ImaiApp {
         let ctx = ui.ctx().clone();
         self.sync_fullscreen(&ctx);
         self.poll_work(&ctx);
+        self.guard_close(&ctx);
         self.handle_shortcuts(&ctx);
         self.menu_bar(ui);
         if self.show_toolbar {
@@ -3256,6 +3304,9 @@ impl eframe::App for ImaiApp {
         if self.picker.is_some() {
             self.picker_window(&ctx);
         }
+        if self.asking_to_quit {
+            self.quit_window(&ctx);
+        }
         self.save_session(false);
         self.save_settings(&ctx);
     }
@@ -3274,6 +3325,9 @@ impl ImaiApp {
             if let Some((name, bytes)) = v.analysis_to_save(true) {
                 self.store.save(Some("analysis"), &name, bytes);
             }
+        }
+        if let Some(w) = &mut self.import {
+            w.finish();
         }
         self.save_session(true);
         if self.settings != self.settings_saved {

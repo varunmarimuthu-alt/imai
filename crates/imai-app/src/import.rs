@@ -139,6 +139,27 @@ impl ImportWindow {
         }
     }
 
+    /// Asks a running import to stop after the current file.
+    pub fn stop(&self) {
+        if let State::Running { stop, .. } = &self.state {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Stops a running import and waits for the file in hand, so closing Imai never leaves a
+    /// half-written copy behind.
+    pub fn finish(&mut self) {
+        self.stop();
+        if let State::Running { rx, .. } = &self.state {
+            while let Ok(m) = rx.recv() {
+                if let Msg::Done(r) = m {
+                    self.state = State::Done(r);
+                    return;
+                }
+            }
+        }
+    }
+
     /// Takes in progress from the worker.
     pub fn poll(&mut self) {
         let State::Running { rx, progress, .. } = &mut self.state else {

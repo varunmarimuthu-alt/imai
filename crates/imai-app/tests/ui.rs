@@ -116,8 +116,8 @@ fn toolbar_icon_buttons_have_accessible_names() {
         "Undo (Ctrl+Z)",
         "Zoom to 100 % (Z)",
         "Info (I)",
-        "Histogram (H)",
-        "Close-up (C)",
+        "Histogram (Shift+H)",
+        "Close-up (/)",
         "Settings (Ctrl+,)",
     ] {
         let by = egui_kittest::kittest::by().role(Role::Button).label(name);
