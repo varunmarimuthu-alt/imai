@@ -619,6 +619,16 @@ fn names_in(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// How many of `words` begin a word of the photo's path: "fish" is not in "Kingfisher".
+fn named(rel: &str, words: &[String]) -> usize {
+    let rel = rel.to_lowercase();
+    let has = |w: &&String| {
+        rel.split(|c: char| !c.is_alphanumeric())
+            .any(|r| r.starts_with(w.as_str()))
+    };
+    words.iter().filter(has).count()
+}
+
 fn find(s: &Shared, model: &mut SearchModel, q: &Question) -> Result<Vec<Hit>, imai_id::IdError> {
     let said = model.sentence(&q.text)?;
     let words = names_in(&q.text);
@@ -630,8 +640,7 @@ fn find(s: &Shared, model: &mut SearchModel, q: &Question) -> Result<Vec<Hit>, i
                 continue;
             }
             let shown = said.as_ref().map_or(0.0, |v| likeness(&i.numbers, v));
-            let rel = i.rel.to_lowercase();
-            let named = words.iter().filter(|w| rel.contains(w.as_str())).count();
+            let named = named(&i.rel, &words);
             #[allow(clippy::cast_precision_loss)] // a few words
             hits.push((shown + WORD * named as f32, shelf, i));
         }
@@ -701,6 +710,9 @@ mod tests {
             ["kingfisher", "flight", "fish"]
         );
         assert_eq!(names_in("a bus"), ["bus"]);
+        let of = |text| named("Birds/White-throated Kingfisher/DSC_1.NEF", &names_in(text));
+        assert_eq!(of("kingfishers with white wings"), 2);
+        assert_eq!(of("a bird with a fish"), 1, "the bird, not the fish");
     }
 
     #[test]
