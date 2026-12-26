@@ -81,8 +81,9 @@ def main() -> None:
     for k in KINDS:
         own = kind == k
         fits = fits_best(SAYS[k])
-        # A bird that eats may also fly: photos labelled otherwise that fit this too are neither.
-        both = ~own & (kind != "plain") & (fits > np.median(fits[own]))
+        # A bird that eats may also fly: photos labelled otherwise that fit this too are neither. Only for flight,
+        # the one behaviour the words alone tell well (0.96 of 1; fighting 0.53, no better than a coin).
+        both = ~own & (kind != "plain") & (fits > np.median(fits[own])) & (k == "flight")
         use = ~both
         best = None
         for c in (0.3, 1.0, 3.0, 10.0):

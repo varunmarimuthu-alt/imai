@@ -24,4 +24,3 @@ jobs:
       - run: gh release download models-v3 --pattern detector.onnx --dir pack
         env: { GH_TOKEN: "${{ github.token }}" }
       - run: python tools/train_behaviour.py photos "$(find clip -name open_clip_model.safetensors)" --out /tmp/behaviour.json
-      - run: python tools/research/try_crop.py photos "$(find clip -name open_clip_model.safetensors)" pack
