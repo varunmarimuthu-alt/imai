@@ -165,6 +165,9 @@ impl Viewer {
             };
             rows.push(("Score", format!("{score} / 100{on} · {}", words.join(", "))));
         }
+        if let Some(eye) = self.eye(self.cur).text() {
+            rows.push(("Eye", eye.to_owned()));
+        }
         rows.push(("Sharpness", sharp));
         let frames = self.analysis.moment_frames(self.cur);
         if frames.len() > 1 {

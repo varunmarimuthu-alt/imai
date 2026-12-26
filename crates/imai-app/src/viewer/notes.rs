@@ -16,7 +16,7 @@ use imai_vision::quality::Parts;
 use super::Viewer;
 use crate::library::Photo;
 use crate::notes::assess::{Job, More};
-use crate::notes::report::{self, Assessed, Report};
+use crate::notes::report::{self, Assessed, Eye, Report};
 use crate::notes::{MOST, MOST_RAW};
 use crate::session;
 
@@ -55,7 +55,7 @@ const ALIKE: f32 = 0.05;
 /// …but at most this many.
 const CLOSER: usize = 5;
 
-/// The best frames of a moment in focus, if there is more than one to choose from.
+/// The best frames of a moment in focus, or the only one.
 fn alike<T: Copy>(seen: &[(T, Assessed)]) -> Vec<(T, Assessed)> {
     let mut v: Vec<(f32, T, Assessed)> = seen
         .iter()
@@ -65,9 +65,6 @@ fn alike<T: Copy>(seen: &[(T, Assessed)]) -> Vec<(T, Assessed)> {
     let best = v.first().map_or(0.0, |b| b.0);
     v.retain(|x| x.0 >= best - ALIKE);
     v.truncate(CLOSER);
-    if v.len() < 2 {
-        v.clear();
-    }
     v.into_iter().map(|(_, t, a)| (t, a)).collect()
 }
 
@@ -178,11 +175,19 @@ impl Viewer {
             if out.len() > before {
                 continue;
             }
-            let seen: Vec<(&Job, Assessed)> = jobs
+            let seen: Vec<((usize, &Job), Assessed)> = jobs
                 .iter()
-                .filter_map(|(_, j)| Some((j, *self.notes.get(&j.id)?)))
+                .filter_map(|(i, j)| Some(((*i, j), *self.notes.get(&j.id)?)))
                 .collect();
-            for (j, a) in alike(&seen) {
+            // The picks too, for their eyes.
+            let mut wanted = alike(&seen);
+            for (at, a) in &seen {
+                let pick = self.cull.decision(&self.lib.photos[at.0]) == Some(Decision::Pick);
+                if pick && a.focus.is_some() && !wanted.iter().any(|(k, _)| k.0 == at.0) {
+                    wanted.push((*at, *a));
+                }
+            }
+            for ((_, j), a) in wanted {
                 if !a.closer_tried && !self.notes.is_unreadable(&j.id) {
                     let more = Some((a, More::Closer));
                     out.push(((near, usize::MAX), Job { more, ..j.clone() }));
@@ -247,8 +252,9 @@ impl Viewer {
             // The best ones by full size, once that is known of each.
             let best = alike(&seen);
             if best.iter().all(|(_, a)| a.closer.is_some()) {
+                let by_eye = best.iter().any(|(_, a)| a.eye.is_sharp().is_some());
                 for (id, a) in best {
-                    out.insert(id, 1.0 + a.closer.map_or(0.0, f64::from));
+                    out.insert(id, 1.0 + a.at_full_size(by_eye));
                 }
             }
         }
@@ -265,6 +271,12 @@ impl Viewer {
     /// frame ([`Assessed::head`]).
     pub fn head(&self, i: usize) -> Option<[f32; 3]> {
         self.notes.get(&id(self.lib.photos.get(i)?))?.head
+    }
+
+    /// What is known about the eye in photo `i`.
+    pub fn eye(&self, i: usize) -> Eye {
+        let seen = self.lib.photos.get(i).and_then(|p| self.notes.get(&id(p)));
+        seen.map_or(Eye::Unknown, |a| a.eye)
     }
 
     /// Whether photo `i`'s sharpness was measured on the head.

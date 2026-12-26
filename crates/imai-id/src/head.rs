@@ -9,6 +9,11 @@
 //! 57 wildlife photos whose heads were marked by hand, birds, mammals, reptiles, amphibians,
 //! insects and spiders, each shifted, widened and mirrored, against the rest of the picture and
 //! empty scenes. On photos held back from the fit it pointed at the head in 283 of 284 crops.
+//!
+//! The eye is found the same way in a closer look at the head (`eye_weights.csv`), fitted on 27
+//! heads of birds, mammals, reptiles and amphibians. On animals held back it pointed at an eye in
+//! 377 of 378 crops. An eye that is closed, turned away or under water scores low and is "not
+//! seen".
 
 use crate::IdError;
 use crate::image::{Box4, Rgb, clip_input};
@@ -19,6 +24,11 @@ use crate::pack::EncoderSpec;
 pub const PATCHES: &str = "patches";
 /// Below this, there is no head to speak of.
 const LEAST: f32 = 0.5;
+/// Below this, no eye is seen: nine of ten crops without one stay below, nineteen of twenty with
+/// one are above.
+const LEAST_EYE: f32 = 2.5;
+/// How much of the head's surroundings the look for the eye takes in, as times its size.
+pub const EYE_ROOM: f64 = 1.5;
 
 /// A head, in the photo's pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,14 +44,27 @@ pub struct Head {
 }
 
 /// The bias and the weights.
-fn weights() -> &'static (f32, Vec<f32>) {
-    static W: std::sync::OnceLock<(f32, Vec<f32>)> = std::sync::OnceLock::new();
-    W.get_or_init(|| {
-        let mut v = include_str!("head_weights.csv")
-            .lines()
-            .filter_map(|l| l.trim().parse().ok());
-        (v.next().unwrap_or(0.0), v.collect())
-    })
+type Weights = (f32, Vec<f32>);
+
+fn read(text: &str) -> Weights {
+    let mut v = text.lines().filter_map(|l| l.trim().parse().ok());
+    (v.next().unwrap_or(0.0), v.collect())
+}
+
+/// What is pointed at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum What {
+    Head,
+    Eye,
+}
+
+fn weights(what: What) -> &'static Weights {
+    static HEAD: std::sync::OnceLock<Weights> = std::sync::OnceLock::new();
+    static EYE: std::sync::OnceLock<Weights> = std::sync::OnceLock::new();
+    match what {
+        What::Head => HEAD.get_or_init(|| read(include_str!("head_weights.csv"))),
+        What::Eye => EYE.get_or_init(|| read(include_str!("eye_weights.csv"))),
+    }
 }
 
 /// Points at heads.
@@ -67,6 +90,26 @@ impl HeadFinder {
         (x, y): (f64, f64),
         side: f64,
     ) -> Result<Option<Head>, IdError> {
+        self.look(img, (x, y), side, What::Head)
+    }
+
+    /// The surest eye of `head`: its middle and roughly half its size. `None` if none is seen.
+    ///
+    /// # Errors
+    /// If the model fails.
+    pub fn find_eye(&mut self, img: &Rgb, head: Head) -> Result<Option<Head>, IdError> {
+        let side = head.r * 2.0 * EYE_ROOM;
+        let corner = (head.x - side / 2.0, head.y - side / 2.0);
+        self.look(img, corner, side, What::Eye)
+    }
+
+    fn look(
+        &mut self,
+        img: &Rgb,
+        (x, y): (f64, f64),
+        side: f64,
+        what: What,
+    ) -> Result<Option<Head>, IdError> {
         let Some(crop) = square(img, x, y, side) else {
             return Ok(None);
         };
@@ -79,7 +122,7 @@ impl HeadFinder {
             .iter()
             .find(|(n, _)| n == PATCHES)
             .ok_or_else(|| IdError::Model(format!("the encoder has no output {PATCHES}")))?;
-        Ok(point(&patches.1).map(|p| {
+        Ok(point(&patches.1, what).map(|p| {
             let field = side / f64::from(p.grid);
             Head {
                 x: x + p.x * field,
@@ -126,10 +169,10 @@ struct Point {
     grid: u16,
 }
 
-/// Where the head is in the encoder's fields (`[1, 1 + n × n, features]`).
+/// Where the head or the eye is in the encoder's fields (`[1, 1 + n × n, features]`).
 #[allow(clippy::cast_precision_loss, clippy::many_single_char_names)] // a few hundred fields
-fn point(t: &Tensor) -> Option<Point> {
-    let (bias, w) = weights();
+fn point(t: &Tensor, what: What) -> Option<Point> {
+    let (bias, w) = weights(what);
     let features = t.shape.last().copied()?;
     if features != w.len() || features == 0 {
         return None;
@@ -150,10 +193,14 @@ fn point(t: &Tensor) -> Option<Point> {
             bias + dot / var.sqrt().max(1e-6)
         })
         .collect();
-    let smooth = smoothed(&raw, n);
+    // An eye may be a single field: evening out would lose it.
+    let (smooth, least) = match what {
+        What::Head => (smoothed(&raw, n), LEAST),
+        What::Eye => (raw, LEAST_EYE),
+    };
     let best = (0..fields).max_by(|&a, &b| smooth[a].total_cmp(&smooth[b]))?;
     let score = smooth[best];
-    if !score.is_finite() || score < LEAST {
+    if !score.is_finite() || score < least {
         return None;
     }
     // The fields around it that are at least half as sure.
@@ -219,7 +266,7 @@ pub(crate) mod tests {
     /// Features of 4 × 4 fields that look like a head only in field `at`.
     #[allow(clippy::cast_precision_loss)]
     pub(crate) fn fields(at: Option<usize>, strength: f32) -> Tensor {
-        let w = &weights().1;
+        let w = &weights(What::Head).1;
         let mean = w.iter().sum::<f32>() / w.len() as f32;
         let mut data = Vec::new();
         for f in 0..17 {
@@ -248,9 +295,11 @@ pub(crate) mod tests {
 
     #[test]
     fn the_weights_are_all_there() {
-        let (bias, w) = weights();
-        assert_eq!(w.len(), 1024);
-        assert!(*bias < 0.0 && w.iter().all(|v| v.is_finite()));
+        for what in [What::Head, What::Eye] {
+            let (bias, w) = weights(what);
+            assert_eq!(w.len(), 1024);
+            assert!(*bias < 0.0 && w.iter().all(|v| v.is_finite()));
+        }
     }
 
     #[test]
@@ -272,7 +321,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_empty_scene_has_no_head_and_a_wrong_model_is_an_error() {
-        assert!(point(&fields(None, 1.0)).is_none());
+        assert!(point(&fields(None, 1.0), What::Head).is_none());
         let img = Rgb {
             width: 10,
             height: 10,

@@ -91,6 +91,7 @@ impl Viewer {
                 "score": self.quality(i).map(|q| q.0),
                 "sharpness": self.quality(i).and_then(|q| q.1.sharpness),
                 "verdict": a.map(|a| a.verdict),
+                "eye": a.map(|a| a.eye),
                 "on_face": a.map(|a| a.on_head),
                 "face": a.and_then(|a| a.head).map(|h| h.map(short)),
                 "animal": a.and_then(|a| a.animal).map(|b| b.map(short)),

@@ -172,15 +172,16 @@ impl Viewer {
         let mut undecided = Vec::new();
         for i in order {
             let w = &warnings[i];
-            if w.is_empty() {
+            let eye_missed = picked[i] == Some(true) && self.eye(i).is_missed();
+            if w.is_empty() && !eye_missed {
                 continue;
             }
-            if w.iter().all(|x| *x == Warning::Undecided) {
+            if !eye_missed && w.iter().all(|x| *x == Warning::Undecided) {
                 count("undecided");
                 undecided.push(i);
                 continue;
             }
-            let words: Vec<String> = w
+            let mut words: Vec<String> = w
                 .iter()
                 .map(|x| {
                     let (kind, text) = match x {
@@ -206,6 +207,10 @@ impl Viewer {
                     text
                 })
                 .collect();
+            if eye_missed {
+                count("soft eye");
+                words.push("the eye is soft, while another part of the face is sharper".into());
+            }
             let name = self
                 .lib
                 .photos

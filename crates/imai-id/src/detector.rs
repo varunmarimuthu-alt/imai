@@ -284,6 +284,23 @@ impl Finder {
         Ok(Found { animal: None, head })
     }
 
+    /// The surest eye of a head found by [`Finder::look`], in this or a larger version of the
+    /// photo. `None` if none is seen, or eyes cannot be looked for.
+    ///
+    /// # Errors
+    /// If the model fails.
+    pub fn eye(&mut self, img: &Rgb, head: Head) -> Result<Option<Head>, IdError> {
+        match &mut self.head {
+            Some(f) => f.find_eye(img, head),
+            None => Ok(None),
+        }
+    }
+
+    /// Whether heads and eyes can be looked for.
+    pub fn sees_heads(&self) -> bool {
+        self.head.is_some()
+    }
+
     /// The animal where it was before, moved as its head has moved.
     #[allow(clippy::many_single_char_names)] // places in the photo
     fn still_there(&mut self, img: &Rgb, before: Option<Found>) -> Result<Option<Found>, IdError> {

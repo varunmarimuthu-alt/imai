@@ -193,6 +193,83 @@ pub fn look(grey: &[u8], w: usize, h: usize, subject: Region) -> Look {
     }
 }
 
+/// How clear an eye is, and the clearest parts of the face around it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EyeLook {
+    /// The eye.
+    pub eye: f32,
+    /// The clearest fifth of the face without the eye.
+    pub face: Option<f32>,
+}
+
+/// An eye this clear is sharp. On 26 heads of free photos, sharp eyes read 0.58 to 0.68; the same
+/// eyes blurred by one pixel 0.48 to 0.58, by 1.7 pixels 0.34 to 0.45.
+pub const EYE_SHARP: f32 = 0.50;
+/// The longest side of a head's picture to measure an eye in.
+pub const FACE_PX: usize = 900;
+/// The least radius of an eye that can be measured, in pixels.
+const LEAST_EYE: f32 = 8.0;
+
+/// Measures the eye at (`x`, `y`) with about the radius `r` in a square grey picture of the head,
+/// `n` pixels a side. `None` if the eye is too small or too plain to tell.
+#[allow(clippy::many_single_char_names)] // the usual names for image loops
+pub fn eye(grey: &[u8], n: usize, (x, y): (f32, f32), r: f32) -> Option<EyeLook> {
+    if n < 4 * REACH || grey.len() < n * n || r < LEAST_EYE {
+        return None;
+    }
+    let g = box3(grey, n, n);
+    let edges = edges(&g, n, n);
+    let tile = (n / 8).max(24);
+    let across = n.div_ceil(tile);
+    let mut at = Sums::default();
+    let mut tiles = vec![Sums::default(); across * across];
+    let near = r.max(10.0);
+    for row in REACH..n - REACH {
+        for col in REACH..n - REACH {
+            let i = row * n + col;
+            if edges[i] <= EDGE {
+                continue;
+            }
+            #[allow(clippy::cast_precision_loss)] // a few hundred pixels
+            let away = (col as f32 - x).hypot(row as f32 - y);
+            let sums = if away <= near {
+                &mut at
+            } else if away > near * 1.8 {
+                &mut tiles[row / tile * across + col / tile]
+            } else {
+                // The rim belongs to neither.
+                continue;
+            };
+            sums.n += 1;
+            for (d, step) in [1, n + 1, n, n - 1].into_iter().enumerate() {
+                let change = (g[i] - g[i - step]).abs();
+                #[allow(clippy::cast_precision_loss)] // nine
+                let after = (g[i + step * (REACH / 2)] - g[i - step * (REACH / 2 + 1)]).abs()
+                    / REACH as f32;
+                sums.change[d] += change;
+                sums.lost[d] += (change - after).max(0.0);
+            }
+        }
+    }
+    // Only what is on the head: the corners are background.
+    #[allow(clippy::cast_precision_loss)] // a few hundred pixels
+    let on_head = |t: usize| {
+        let middle = |k: usize| (k as f32 + 0.5) * tile as f32 - n as f32 / 2.0;
+        middle(t % across).hypot(middle(t / across)) <= n as f32 * 0.36
+    };
+    let mut face: Vec<f32> = tiles
+        .iter()
+        .enumerate()
+        .filter(|(t, _)| on_head(*t))
+        .filter_map(|(_, s)| Some(s.clarity(60)?.mean()))
+        .collect();
+    face.sort_by(f32::total_cmp);
+    Some(EyeLook {
+        eye: at.clarity(40)?.mean(),
+        face: face.get(face.len() * 4 / 5).copied(),
+    })
+}
+
 /// A 3 × 3 mean, which tempers noise.
 fn box3(grey: &[u8], w: usize, h: usize) -> Vec<f32> {
     let mut out: Vec<f32> = grey[..w * h].iter().map(|v| f32::from(*v)).collect();
@@ -460,5 +537,53 @@ mod tests {
                 println!("   {:<14} {said:?}", truth.file_name().to_string_lossy());
             }
         }
+    }
+
+    /// A pretend head: slanted blocks of random grey, and a dark eye with a bright rim, blurred by
+    /// `soft` pixels.
+    fn head(soft: usize) -> Vec<u8> {
+        const N: usize = 400;
+        let mut seed = 7u32;
+        let cells: Vec<u8> = (0..60 * 60)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                u8::try_from(seed >> 24).unwrap_or(0) / 2 + 60
+            })
+            .collect();
+        let at = |x: usize, y: usize| {
+            let away = x.abs_diff(200).pow(2) + y.abs_diff(180).pow(2);
+            match away {
+                0..400 => 15,
+                400..625 => 230,
+                _ => cells[(x + y / 2) / 11 % 60 * 60 + (y + N - x / 2) / 11 % 60],
+            }
+        };
+        let mut out = vec![0; N * N];
+        for y in 0..N {
+            for x in 0..N {
+                let near = x.abs_diff(200) < 60 && y.abs_diff(180) < 60;
+                let r = if near { soft } else { 0 };
+                let (mut sum, mut n) = (0u32, 0u32);
+                for v in y.saturating_sub(r)..=(y + r).min(N - 1) {
+                    for u in x.saturating_sub(r)..=(x + r).min(N - 1) {
+                        sum += u32::from(at(u, v));
+                        n += 1;
+                    }
+                }
+                out[y * N + x] = u8::try_from(sum / n).unwrap_or(0);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_soft_eye_in_a_sharp_face_is_told() {
+        let of = |soft| eye(&head(soft), 400, (200.0, 180.0), 28.0).unwrap();
+        let (sharp, soft) = (of(0), of(4));
+        assert!(sharp.eye >= EYE_SHARP, "{sharp:?}");
+        assert!(soft.eye < EYE_SHARP - 0.1, "{soft:?}");
+        assert!(soft.face.unwrap() - soft.eye > 0.1, "{soft:?}");
+        // Too small to tell.
+        assert_eq!(eye(&head(0), 400, (200.0, 180.0), 4.0), None);
     }
 }

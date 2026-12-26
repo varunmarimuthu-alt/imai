@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use super::progress::{self, Cut, Tally};
 use imai_cull::book::Decision;
 use imai_cull::scorecard::{Shot, focal_band, iso_stop, shutter_stop};
-use imai_vision::clarity::Verdict;
+use imai_vision::clarity::{EYE_SHARP, Verdict};
 use imai_vision::quality::{self, Light, Parts};
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +37,9 @@ pub struct Assessed {
     pub closer: Option<f32>,
     /// Whether that was tried.
     pub closer_tried: bool,
+    /// The eye at full size: only for the best frames and the picks.
+    #[serde(default)]
+    pub eye: Eye,
     /// Highlights and shadows.
     pub light: Light,
     /// The head's middle and half its size, as fractions of the frame's width (x, size) and
@@ -55,10 +58,79 @@ pub struct Assessed {
     pub room_tried: bool,
 }
 
+/// What is known about the animal's eye.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Eye {
+    /// Not looked at, or no face was found to look at.
+    #[default]
+    Unknown,
+    /// The face was looked at and shows no eye: closed, turned away, or too soft to be one.
+    NotSeen,
+    /// Seen, but too small to say more.
+    Small([f32; 3]),
+    /// Measured: where it is (middle and half its size, as fractions of the frame's width (x,
+    /// size) and height (y)), how clear it is, and the clearest parts of the face.
+    Seen([f32; 3], f32, Option<f32>),
+}
+
+impl Eye {
+    /// Where it is.
+    pub fn at(&self) -> Option<[f32; 3]> {
+        match self {
+            Self::Small(at) | Self::Seen(at, ..) => Some(*at),
+            Self::Unknown | Self::NotSeen => None,
+        }
+    }
+
+    /// Whether it is sharp, if that could be told.
+    pub fn is_sharp(&self) -> Option<bool> {
+        match self {
+            Self::Seen(_, clear, _) => Some(*clear >= EYE_SHARP),
+            _ => None,
+        }
+    }
+
+    /// The face is clearly sharper: the focus lay on the beak, the brow or the ear.
+    pub fn is_missed(&self) -> bool {
+        matches!(self, Self::Seen(_, clear, Some(face)) if *clear < EYE_SHARP && face - clear >= 0.10)
+    }
+
+    /// In words, for the user.
+    pub fn text(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Unknown => return None,
+            Self::NotSeen => "not seen: closed, turned away or very soft",
+            Self::Small(_) => "too small in the photo to judge",
+            Self::Seen(..) if self.is_sharp() == Some(true) => "sharp",
+            Self::Seen(..) if self.is_missed() => "soft, while the face is sharper",
+            Self::Seen(..) => "soft",
+        })
+    }
+}
+
+/// The most sharpness a photo with a soft eye can have.
+const SOFT_EYE: u8 = 55;
+
 impl Assessed {
     /// The parts of its quality score.
     pub fn parts(&self) -> Parts {
-        Parts::of(self.clear, self.verdict, self.animal, self.light)
+        let mut p = Parts::of(self.clear, self.verdict, self.animal, self.light);
+        if self.eye.is_sharp() == Some(false) {
+            p.sharpness = p.sharpness.map(|s| s.min(SOFT_EYE));
+        }
+        p
+    }
+
+    /// How well it is in focus among the best frames of its moment, 0 to 1: the eye decides if
+    /// `by_eye`, that is if it is seen in one of them; then a frame without one comes after.
+    pub fn at_full_size(&self, by_eye: bool) -> f64 {
+        let face = f64::from(self.closer.unwrap_or(0.0));
+        match self.eye {
+            Eye::Seen(_, clear, _) if by_eye => 0.5 + f64::from(clear) / 2.0,
+            _ if by_eye => face / 2.0,
+            _ => face,
+        }
     }
 }
 
@@ -291,6 +363,7 @@ pub fn build(photos: &[Photo<'_>], weights: [u32; 4]) -> Report {
         faster_shutter(&told),
         focus_mode(&told),
         focus_point(photos),
+        eye(photos),
         darker(photos),
         fill_the_frame(photos),
         cut_off(photos),
@@ -672,6 +745,30 @@ fn focus_point(photos: &[Photo<'_>]) -> Option<Lesson> {
     )
 }
 
+/// The face is sharp and the eye is not.
+fn eye(photos: &[Photo<'_>]) -> Option<Lesson> {
+    let known: Vec<&Photo<'_>> = photos
+        .iter()
+        .filter(|p| p.seen.eye.is_sharp().is_some())
+        .collect();
+    let missed: Vec<&&Photo<'_>> = known.iter().filter(|p| p.seen.eye.is_missed()).collect();
+    (known.len() >= ENOUGH && missed.len() >= 6 && share(missed.len(), known.len()) >= 0.12).then(
+        || Lesson {
+            title: "Focus on the eye".into(),
+            evidence: format!(
+                "In {} of your best frames the eye is soft while another part of the face is \
+                 sharper.",
+                counted(missed.len(), known.len())
+            ),
+            try_next: "Turn on animal or bird eye detection, or put a small focus point on the \
+                       eye. For a face turned to you, close the aperture by a stop."
+                .into(),
+            examples: examples(missed.iter().map(|p| **p)),
+            cost: missed.len(),
+        },
+    )
+}
+
 fn room(photos: &[Photo<'_>]) -> Option<(f32, usize, usize)> {
     let mut v: Vec<(f32, bool)> = photos.iter().filter_map(|p| p.seen.room).collect();
     // One kind only: a JPEG's highlights are already bent by the camera.
@@ -831,6 +928,7 @@ mod tests {
                     focus: None,
                     closer: None,
                     closer_tried: false,
+                    eye: Eye::Unknown,
                     head: None,
                     on_head: false,
                     light: Light {

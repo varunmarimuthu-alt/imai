@@ -6,13 +6,14 @@
 use std::path::PathBuf;
 
 use imai_id::detector::{Finder, Found};
+use imai_id::head::{EYE_ROOM, Head};
 use imai_id::image::{Box4, Filter, Rgb, crop, resize, square_around};
 use imai_raw::{Histogram, RawFile, ReadMode, RgbImage};
-use imai_vision::clarity::{self, Verdict, WORK_PX};
+use imai_vision::clarity::{self, FACE_PX, Verdict, WORK_PX};
 use imai_vision::quality::Light;
 use imai_vision::sharpness::Region;
 
-use super::report::Assessed;
+use super::report::{Assessed, Eye};
 use crate::decoder::CardBytes;
 
 /// One photo to measure.
@@ -70,6 +71,22 @@ impl Seer {
         self.last = Some((job.moment, found, before.map_or(0, |b| b.2 + 1)));
         found
     }
+
+    /// The eye of `head` in the photo at full size.
+    fn eye(&mut self, img: &Rgb, head: Head) -> Eye {
+        if !self.finder.sees_heads() {
+            return Eye::Unknown;
+        }
+        let eye = match self.finder.eye(img, head) {
+            Ok(Some(e)) => e,
+            Ok(None) => return Eye::NotSeen,
+            Err(e) => {
+                tracing::warn!(op = "notes", error = %e, "eye not looked for");
+                return Eye::Unknown;
+            }
+        };
+        measure_eye(img, head, eye)
+    }
 }
 
 /// A head's square, with a little around it, as times its size.
@@ -92,6 +109,43 @@ fn open(bytes: &CardBytes, mode: ReadMode, job: &Job) -> Option<RawFile> {
     bytes.open(&job.path, mode).ok()
 }
 
+/// The width a photo is judged at for its eyes, in pixels: sharper than that cannot be seen on a
+/// large screen or a print.
+const EYE_PX: f64 = 4096.0;
+
+#[allow(clippy::cast_possible_truncation, clippy::many_single_char_names)] // places in the photo
+fn measure_eye(img: &Rgb, head: Head, eye: Head) -> Eye {
+    #[allow(clippy::cast_precision_loss)] // image sizes
+    let (w, h) = (img.width as f64, img.height as f64);
+    let at = [(eye.x / w) as f32, (eye.y / h) as f32, (eye.r / w) as f32];
+    let side = head.r * 2.0 * EYE_ROOM;
+    let half = side / 2.0;
+    // Within the photo, moved inwards rather than cut, so it stays a square.
+    let side = side.min(w).min(h);
+    let x = (head.x - half).clamp(0.0, w - side);
+    let y = (head.y - half).clamp(0.0, h - side);
+    let face = crop(img, (x, y, x + side, y + side));
+    #[allow(clippy::cast_precision_loss)] // image sizes
+    let (have, most) = (face.width.min(face.height) as f64, FACE_PX as f64);
+    let scale = (most / have).min(EYE_PX / w.max(h)).min(1.0);
+    #[allow(clippy::cast_sign_loss)] // positive
+    let n = (have * scale).round() as usize;
+    let small = if n == face.width && n == face.height {
+        face
+    } else if n > 0 {
+        resize(&face, n, n, Filter::Bilinear)
+    } else {
+        return Eye::Small(at);
+    };
+    let grey = imai_vision::grey_from_rgb(&small.pixels);
+    let to = |v: f64, from: f64| ((v - from) * scale) as f32;
+    let place = (to(eye.x, x), to(eye.y, y));
+    match clarity::eye(&grey, n, place, (eye.r * scale) as f32) {
+        Some(l) => Eye::Seen(at, l.eye, l.face),
+        None => Eye::Small(at),
+    }
+}
+
 /// The side of the square looked at in full size, at most and at least.
 const CLOSER_PX: (f64, f64) = (400.0, 1200.0);
 
@@ -100,7 +154,13 @@ const CLOSER_PX: (f64, f64) = (400.0, 1200.0);
 /// best frames of a burst differ by less than the smaller picture shows. `None` if the photo
 /// cannot be read.
 #[allow(clippy::many_single_char_names)] // places in the image
-fn closer(bytes: &CardBytes, mode: ReadMode, job: &Job, before: Assessed) -> Option<Assessed> {
+fn closer(
+    bytes: &CardBytes,
+    mode: ReadMode,
+    job: &Job,
+    before: Assessed,
+    seer: Option<&mut Seer>,
+) -> Option<Assessed> {
     let mut out = Assessed {
         closer_tried: true,
         ..before
@@ -109,6 +169,17 @@ fn closer(bytes: &CardBytes, mode: ReadMode, job: &Job, before: Assessed) -> Opt
         return Some(out);
     };
     let img = rgb(open(bytes, mode, job)?.decode_preview(None).ok()?);
+    if let (Some([x, y, r]), Some(seer)) = (before.head, seer) {
+        #[allow(clippy::cast_precision_loss)] // image sizes
+        let (w, h) = (img.width as f64, img.height as f64);
+        let head = Head {
+            x: f64::from(x) * w,
+            y: f64::from(y) * h,
+            r: f64::from(r) * w,
+            score: 0.0,
+        };
+        out.eye = seer.eye(&img, head);
+    }
     if img.width <= (WORK_PX + WORK_PX / 4) as usize && img.height <= WORK_PX as usize {
         // Seen at full size already.
         out.closer = before.focus;
@@ -159,7 +230,7 @@ pub fn assess(
     seer: Option<&mut Seer>,
 ) -> Option<Assessed> {
     match job.more {
-        Some((before, More::Closer)) => return closer(bytes, mode, job, before),
+        Some((before, More::Closer)) => return closer(bytes, mode, job, before, seer),
         Some((before, More::Room)) => {
             return Some(Assessed {
                 room: room(&open(bytes, mode, job)?),
@@ -211,6 +282,7 @@ pub fn assess(
         focus: look.and_then(|l| Some(l.subject?.mean())),
         closer: None,
         closer_tried: false,
+        eye: Eye::Unknown,
         light: place.map_or_else(Light::default, |r| Light::of(&img.pixels, w, r)),
         animal: animal.map(|b| {
             [

@@ -42,7 +42,7 @@ pub const EXAMPLE_PX: usize = 220;
 const FOLDER: &str = "notes";
 const HISTORY: &str = "history.json";
 /// Changed when the measurements would come out differently.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Record {
@@ -247,7 +247,8 @@ impl Notes {
                 let (mut finds, mut asked) = (None, false);
                 let (mut photos, mut took) = (0u32, Duration::ZERO);
                 while let Some(job) = s.next() {
-                    if job.more.is_none() && !asked {
+                    let needs_finder = job.more.is_none_or(|m| m.1 == assess::More::Closer);
+                    if needs_finder && !asked {
                         asked = true;
                         match m.finder() {
                             Ok(f) => finds = Some(assess::Seer::new(f)),
