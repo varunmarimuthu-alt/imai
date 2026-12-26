@@ -15,7 +15,7 @@ Imai 2 is a rewrite in Rust for Windows and Linux (macOS later), now in beta: it
 [What maps to what from 1.x](docs/PARITY.md).
 
 - **Moments:** bursts split where you paused or the focus point jumped; the sharpest frame of
-  each moment is suggested in amber, never decided for you. J jumps to it, K keeps it and
+  each moment is marked in amber, never decided for you. J jumps to it, K keeps it and
   rejects the rest.
 - **Compare, Survey and Burst views** (C, V, B), with zoom kept in step.
 - **Focus peaking (E) and the clipping view (H)**, drawn on the GPU; a RAW-first histogram.
@@ -23,8 +23,14 @@ Imai 2 is a rewrite in Rust for Windows and Linux (macOS later), now in beta: it
   a review of picks that are soft, blown or beaten by a sharper pick.
 - **Sidecars for your editor** (Lightroom, Capture One, darktable, digiKam and others), a
   session scorecard, card import with a backup, and a layout you resize by dragging edges.
-
-Species identification is not in Imai 2 yet; it comes in the next part.
+- **Names for your picks (Ctrl+N):** species suggested on your computer, confirmed by you, and
+  sorted into folders if you like.
+- **The animal's face** beside every photo, found by Imai, with its sharpness judged there.
+- **A quality score out of 100** for every photo, and **Field Notes (Ctrl+T)**: what cost you
+  photos, and what to try next time. Both are worked out while you cull and never hold you up.
+  ISO is shown, never counted.
+- **Autopick, only if you turn it on:** Imai picks and rejects by the score when you ask, and one
+  Ctrl+Z takes it back.
 
 **Imai 1.x is still the stable version.**
 [⬇ Download the latest 1.x release](https://github.com/varunmarimuthu-alt/imai/releases/latest).

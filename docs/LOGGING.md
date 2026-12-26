@@ -19,9 +19,26 @@ follows this page when it adds code that can fail.
   14 days kept.
 - `errors.YYYY-MM-DD.jsonl`: warnings and errors only, one JSON object per line, and a start line
   for every run (version, OS, architecture). 90 days kept.
+- `culling.YYYY-MM-DD.jsonl`: what Imai thought of each photo next to what the user decided; see
+  below. 90 days kept.
 
 Nothing is sent anywhere. To report a problem, the owner sends the `errors` file (or the lines
-around the problem). Later parts add **About → Open log folder** and **Copy error report**.
+around the problem). **File → Open log folder** shows them.
+
+## The culling log
+
+Written when a folder is closed, and by *Open log folder* for the folder that is open; the last
+lines of a file name are the ones that count. Each line is one JSON object:
+
+| `op` | What |
+| --- | --- |
+| `session` | Version, system, processors, photos, decided and kept, the weights, and how long photos took to be on screen (`half`, `nine_of_ten`, `slowest`, in ms) |
+| `photo` | For each decided photo: file name, `you` (pick or reject), score, sharpness, verdict, whether it was judged on the face, where face and animal are (fractions of the frame), rank in its moment, best in focus, camera and settings, whether a focus point was recorded and the RAW data could be read, the suggested and the confirmed name |
+| `model` | Which model runs where (graphics card or processor) |
+| `scoring` | How many photos were measured, and ms for each |
+
+What to look for: rejects with a high score and picks with a low one; moments in which the user
+picked another frame than the best in focus; names that were corrected.
 
 ## What an error line must say
 

@@ -46,5 +46,9 @@ harness = false
 name = "gen_fixtures"
 required-features = ["fixtures"]
 
+[[example]]
+name = "wrap_photos"
+required-features = ["fixtures"]
+
 [lints]
 workspace = true

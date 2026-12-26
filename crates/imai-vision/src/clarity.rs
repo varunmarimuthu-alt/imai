@@ -1,0 +1,464 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What went wrong with a soft photo: focus, camera shake or the animal moving.
+//!
+//! A sharp edge changes a lot when it is blurred again, a soft one hardly (the idea published by
+//! Crete and others in 2007). Measured along four directions, that gives a number per direction
+//! that does not depend on contrast: near 0.7 for sharp detail, near 0.3 for defocus. Defocus
+//! softens every direction alike; movement softens one and leaves the one across it. Comparing
+//! the animal with the clearest part of its surroundings then tells a focus miss (something
+//! else is sharp) from general softness, and the animal moving from the camera moving.
+//!
+//! The limits were set on 53 real wildlife photos blurred in known ways, at the size named in
+//! [`WORK_PX`].
+
+use crate::sharpness::Region;
+
+/// The long side of the image to measure; the limits below hold near this size.
+pub const WORK_PX: u32 = 1920;
+/// Blurred again over this many pixels.
+const REACH: usize = 9;
+/// Grey levels a pixel an edge must rise, after smoothing, to be looked at.
+const EDGE: f32 = 1.5;
+/// Edge pixels needed for an answer.
+const ENOUGH: u32 = 200;
+/// Tiles across and down for the surroundings.
+const TILES: usize = 8;
+
+/// How clear the edges of a region are along each direction: 0°, 45°, 90° and 135°.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Clarity(pub [f32; 4]);
+
+impl Clarity {
+    /// Along the softest direction, and along the one across it. Defocus leaves the two alike,
+    /// movement does not. (The slanted directions step further, so they always read a little
+    /// higher and are only compared with each other.)
+    fn softest(&self) -> (f32, f32) {
+        let i = (1..4).fold(0, |m, i| if self.0[i] < self.0[m] { i } else { m });
+        (self.0[i], self.0[(i + 2) % 4])
+    }
+
+    /// The mean of the four, 0 to 1.
+    pub fn mean(&self) -> f32 {
+        self.0.iter().sum::<f32>() / 4.0
+    }
+}
+
+/// What a photo's sharpness says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// The subject is sharp.
+    Sharp,
+    /// The subject is soft and something near it is sharp.
+    FocusMiss,
+    /// The subject is smeared and its surroundings are sharp.
+    SubjectMoved,
+    /// Everything is smeared.
+    CameraShake,
+    /// Soft all over, with nothing to say why.
+    Soft,
+    /// Too little detail to tell.
+    Unknown,
+}
+
+/// A photo's subject and the clearest part of its surroundings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    /// The subject.
+    pub subject: Option<Clarity>,
+    /// The clearest tile that does not touch the subject.
+    pub around: Option<Clarity>,
+}
+
+impl Look {
+    /// How clear the subject is along its softest direction, for the quality score.
+    pub fn least(&self) -> Option<f32> {
+        Some(self.subject?.softest().0)
+    }
+
+    /// What it says.
+    pub fn verdict(&self) -> Verdict {
+        let Some(s) = self.subject else {
+            return Verdict::Unknown;
+        };
+        let (along, across) = s.softest();
+        let clear = |least: f32| self.around.is_some_and(|a| a.softest().0 >= least);
+        if along < 0.50 && across - along >= 0.12 && along <= 0.80 * across {
+            return if clear(0.50) {
+                Verdict::SubjectMoved
+            } else {
+                Verdict::CameraShake
+            };
+        }
+        if f32::midpoint(along, across) < 0.45 {
+            return if clear(0.48) {
+                Verdict::FocusMiss
+            } else {
+                Verdict::Soft
+            };
+        }
+        Verdict::Sharp
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Sums {
+    change: [f32; 4],
+    lost: [f32; 4],
+    n: u32,
+}
+
+impl Sums {
+    fn clarity(&self, enough: u32) -> Option<Clarity> {
+        (self.n >= enough).then(|| {
+            Clarity(std::array::from_fn(|i| {
+                self.lost[i] / self.change[i].max(1e-6)
+            }))
+        })
+    }
+}
+
+/// Measures `subject` and its surroundings in an 8-bit grey image, `w` × `h`, row by row.
+pub fn look(grey: &[u8], w: usize, h: usize, subject: Region) -> Look {
+    let none = Look {
+        subject: None,
+        around: None,
+    };
+    if w < 4 * REACH || h < 4 * REACH || grey.len() < w * h {
+        return none;
+    }
+    let g = box3(grey, w, h);
+    let edges = edges(&g, w, h);
+    // A tenth in from the animal's box: its corners are mostly background.
+    let (dx, dy) = (
+        subject.x1.saturating_sub(subject.x0) / 10,
+        subject.y1.saturating_sub(subject.y0) / 10,
+    );
+    let inner = Region {
+        x0: subject.x0 + dx,
+        y0: subject.y0 + dy,
+        x1: subject.x1.saturating_sub(dx),
+        y1: subject.y1.saturating_sub(dy),
+    };
+    let mut at = Sums::default();
+    let mut tiles = [Sums::default(); TILES * TILES];
+    for y in REACH..h - REACH {
+        let row = (y * TILES / h) * TILES;
+        for x in REACH..w - REACH {
+            let i = y * w + x;
+            if edges[i] <= EDGE {
+                continue;
+            }
+            let inside = x >= inner.x0 && x < inner.x1 && y >= inner.y0 && y < inner.y1;
+            let tile = &mut tiles[row + x * TILES / w];
+            tile.n += 1;
+            at.n += u32::from(inside);
+            // Steps along 0°, 45°, 90° and 135°.
+            for (d, step) in [1, w + 1, w, w - 1].into_iter().enumerate() {
+                let change = (g[i] - g[i - step]).abs();
+                // The same difference after a mean of nine along the direction: all but the
+                // two ends cancel out.
+                #[allow(clippy::cast_precision_loss)] // nine
+                let after = (g[i + step * (REACH / 2)] - g[i - step * (REACH / 2 + 1)]).abs()
+                    / REACH as f32;
+                let lost = (change - after).max(0.0);
+                tile.change[d] += change;
+                tile.lost[d] += lost;
+                if inside {
+                    at.change[d] += change;
+                    at.lost[d] += lost;
+                }
+            }
+        }
+    }
+    let enough = u32::try_from(w * h / (TILES * TILES) * 3 / 100)
+        .unwrap_or(u32::MAX)
+        .max(ENOUGH);
+    let around = tiles
+        .iter()
+        .enumerate()
+        .filter(|(t, _)| {
+            let (tx, ty) = (t % TILES, t / TILES);
+            let (x0, x1) = (tx * w / TILES, (tx + 1) * w / TILES);
+            let (y0, y1) = (ty * h / TILES, (ty + 1) * h / TILES);
+            x1 <= subject.x0 || x0 >= subject.x1 || y1 <= subject.y0 || y0 >= subject.y1
+        })
+        .filter_map(|(_, s)| s.clarity(enough))
+        .max_by(|a, b| a.mean().total_cmp(&b.mean()));
+    Look {
+        subject: at.clarity(ENOUGH),
+        around,
+    }
+}
+
+/// A 3 × 3 mean, which tempers noise.
+fn box3(grey: &[u8], w: usize, h: usize) -> Vec<f32> {
+    let mut out: Vec<f32> = grey[..w * h].iter().map(|v| f32::from(*v)).collect();
+    let mut col = vec![0u16; w];
+    for y in 1..h - 1 {
+        for (x, c) in col.iter_mut().enumerate() {
+            *c = u16::from(grey[(y - 1) * w + x])
+                + u16::from(grey[y * w + x])
+                + u16::from(grey[(y + 1) * w + x]);
+        }
+        for x in 1..w - 1 {
+            out[y * w + x] = f32::from(col[x - 1] + col[x] + col[x + 1]) / 9.0;
+        }
+    }
+    out
+}
+
+/// How steep the image is after a wide smoothing (σ 2), so edges count and grain does not.
+#[allow(clippy::many_single_char_names)] // the usual names for image loops
+fn edges(g: &[f32], w: usize, h: usize) -> Vec<f32> {
+    const R: usize = 6;
+    #[allow(clippy::cast_precision_loss)] // up to six
+    let mut k: [f32; R + 1] = std::array::from_fn(|i| (-((i * i) as f32) / 8.0).exp());
+    let total = k[0] + 2.0 * k[1..].iter().sum::<f32>();
+    for v in &mut k {
+        *v /= total;
+    }
+    let mut a = g.to_vec();
+    for y in 0..h {
+        let row = &g[y * w..(y + 1) * w];
+        for x in R..w - R {
+            a[y * w + x] = k[0] * row[x]
+                + (1..=R)
+                    .map(|i| k[i] * (row[x - i] + row[x + i]))
+                    .sum::<f32>();
+        }
+    }
+    let mut b = a.clone();
+    for y in R..h - R {
+        for x in 0..w {
+            let i = y * w + x;
+            b[i] = k[0] * a[i]
+                + (1..=R)
+                    .map(|j| k[j] * (a[i - j * w] + a[i + j * w]))
+                    .sum::<f32>();
+        }
+    }
+    let mut out = vec![0.0; w * h];
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let at = |dy: usize, dx: usize| b[(y + dy - 1) * w + x + dx - 1];
+            let gx = at(0, 2) + 2.0 * at(1, 2) + at(2, 2) - at(0, 0) - 2.0 * at(1, 0) - at(2, 0);
+            let gy = at(2, 0) + 2.0 * at(2, 1) + at(2, 2) - at(0, 0) - 2.0 * at(0, 1) - at(0, 2);
+            out[y * w + x] = gx.hypot(gy) / 8.0;
+        }
+    }
+    out
+}
+
+/// Grain: the standard deviation of the noise, in grey levels, from the flattest tenth of the
+/// image, so feathers and leaves are not taken for it.
+#[allow(clippy::many_single_char_names)] // the usual names for image loops
+pub fn grain(grey: &[u8], w: usize, h: usize) -> Option<f32> {
+    const S: usize = 16;
+    if w < 4 * S || h < 4 * S || grey.len() < w * h {
+        return None;
+    }
+    let mut tiles = Vec::new();
+    for ty in 0..h / S {
+        for tx in 0..w / S {
+            let (mut sum, mut n, mut mean) = (0i32, 0i32, 0i32);
+            for y in ty * S + 1..(ty + 1) * S - 1 {
+                for x in tx * S + 1..(tx + 1) * S - 1 {
+                    let p = |dy: usize, dx: usize| i32::from(grey[(y + dy - 1) * w + x + dx - 1]);
+                    // Blind to slopes and edges, so only noise is left (Immerkaer, 1996).
+                    let v = p(0, 0) - 2 * p(0, 1) + p(0, 2) - 2 * p(1, 0) + 4 * p(1, 1)
+                        - 2 * p(1, 2)
+                        + p(2, 0)
+                        - 2 * p(2, 1)
+                        + p(2, 2);
+                    sum += v.abs();
+                    mean += p(1, 1);
+                    n += 1;
+                }
+            }
+            // Black and white hide the noise.
+            if (20..235).contains(&(mean / n)) {
+                #[allow(clippy::cast_precision_loss)] // small sums
+                tiles.push(sum as f32 / n as f32 * 0.208_887);
+            }
+        }
+    }
+    if tiles.len() < 40 {
+        return None;
+    }
+    tiles.sort_by(f32::total_cmp);
+    Some(tiles[tiles.len() / 20])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: usize = 640;
+    const H: usize = 480;
+    const ANIMAL: Region = Region {
+        x0: 240,
+        y0: 160,
+        x1: 400,
+        y1: 320,
+    };
+
+    /// Blocks of random grey: edges in every place, along both axes and, with the blur of a
+    /// lens, a little around the corners.
+    fn scene() -> Vec<f32> {
+        let mut seed = 7u32;
+        let cells: Vec<f32> = (0..W / 16 * (H / 16))
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                f32::from(u8::try_from(seed >> 24).unwrap_or(0))
+            })
+            .collect();
+        (0..W * H)
+            .map(|i| {
+                let (x, y) = (i % W, i / W);
+                // Slanted, so no direction is special.
+                let (u, v) = ((x + y / 2) % W, (y + (W - x) / 2) % H);
+                cells[v / 16 * (W / 16) + u / 16]
+            })
+            .collect()
+    }
+
+    fn averaged(img: &[f32], offsets: &[(isize, isize)]) -> Vec<f32> {
+        #[allow(clippy::cast_precision_loss)] // a few offsets
+        let n = offsets.len() as f32;
+        (0..W * H)
+            .map(|i| {
+                let (x, y) = ((i % W).cast_signed(), (i / W).cast_signed());
+                offsets
+                    .iter()
+                    .map(|(dx, dy)| {
+                        let sx = (x + dx).clamp(0, W.cast_signed() - 1).cast_unsigned();
+                        let sy = (y + dy).clamp(0, H.cast_signed() - 1).cast_unsigned();
+                        img[sy * W + sx]
+                    })
+                    .sum::<f32>()
+                    / n
+            })
+            .collect()
+    }
+
+    fn defocused(img: &[f32]) -> Vec<f32> {
+        let disc: Vec<_> = (-6isize..=6)
+            .flat_map(|y| (-6isize..=6).map(move |x| (x, y)))
+            .filter(|(x, y)| x * x + y * y <= 36)
+            .collect();
+        averaged(img, &disc)
+    }
+
+    fn smeared(img: &[f32]) -> Vec<f32> {
+        averaged(img, &(-8..=8).map(|d| (d, 0)).collect::<Vec<_>>())
+    }
+
+    fn with_animal(around: &[f32], animal: &[f32]) -> Vec<f32> {
+        (0..W * H)
+            .map(|i| {
+                let (x, y) = (i % W, i / W);
+                let inside =
+                    (ANIMAL.x0..ANIMAL.x1).contains(&x) && (ANIMAL.y0..ANIMAL.y1).contains(&y);
+                if inside { animal[i] } else { around[i] }
+            })
+            .collect()
+    }
+
+    fn verdict(img: &[f32]) -> Verdict {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0–255
+        let grey: Vec<u8> = img.iter().map(|v| v.round() as u8).collect();
+        look(&grey, W, H, ANIMAL).verdict()
+    }
+
+    #[test]
+    fn each_fault_is_told_from_the_others() {
+        let sharp = scene();
+        let (soft, smear) = (defocused(&sharp), smeared(&sharp));
+        assert_eq!(verdict(&sharp), Verdict::Sharp);
+        assert_eq!(verdict(&with_animal(&sharp, &soft)), Verdict::FocusMiss);
+        assert_eq!(verdict(&with_animal(&sharp, &smear)), Verdict::SubjectMoved);
+        assert_eq!(verdict(&smear), Verdict::CameraShake);
+        assert_eq!(verdict(&soft), Verdict::Soft);
+        // A blurred background is no fault.
+        assert_eq!(verdict(&with_animal(&soft, &sharp)), Verdict::Sharp);
+        assert_eq!(verdict(&vec![120.0; W * H]), Verdict::Unknown);
+    }
+
+    #[test]
+    fn contrast_does_not_change_the_answer() {
+        let faint: Vec<f32> = scene().iter().map(|v| 100.0 + v / 8.0).collect();
+        assert_eq!(verdict(&faint), Verdict::Sharp);
+        assert_eq!(verdict(&defocused(&faint)), Verdict::Soft);
+    }
+
+    #[test]
+    fn grain_is_measured_in_the_flat_parts() {
+        let mut seed = 3u32;
+        let mut noise = || {
+            // The sum of twelve uniform numbers, near enough to a normal one of σ 1.
+            (0..12)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    f32::from(u16::try_from(seed >> 16).unwrap_or(0)) / 65_535.0
+                })
+                .sum::<f32>()
+                - 6.0
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0–255
+        let mut of = |sigma: f32| -> Vec<u8> {
+            (0..W * H)
+                .map(|i| {
+                    // Flat on the left, the scene's detail on the right.
+                    let base = if i % W < W / 2 {
+                        120.0
+                    } else {
+                        f32::from(u8::from(i / 7 % 3 == 0)) * 90.0 + 60.0
+                    };
+                    (base + sigma * noise()).clamp(0.0, 255.0) as u8
+                })
+                .collect()
+        };
+        let (quiet, loud) = (grain(&of(1.0), W, H), grain(&of(6.0), W, H));
+        assert!(quiet.is_some_and(|g| (0.6..1.6).contains(&g)), "{quiet:?}");
+        assert!(loud.is_some_and(|g| (4.0..7.0).contains(&g)), "{loud:?}");
+        assert_eq!(grain(&[0; 10], 5, 2), None);
+    }
+
+    /// On real photos blurred in known ways: `IMAI_BLURRED` holds `<how>/<verdict>/` folders of
+    /// PGM files named `<n>_<x0>_<y0>_<x1>_<y1>.pgm` after the animal's box.
+    #[test]
+    #[ignore = "needs the blurred photos"]
+    #[allow(clippy::unwrap_used)] // test
+    fn how_often_the_verdict_is_right() {
+        let root = std::path::PathBuf::from(std::env::var_os("IMAI_BLURRED").unwrap());
+        for how in std::fs::read_dir(root).unwrap().flatten() {
+            println!("{}", how.file_name().to_string_lossy());
+            for truth in std::fs::read_dir(how.path()).unwrap().flatten() {
+                let mut said = std::collections::BTreeMap::<String, usize>::new();
+                for f in std::fs::read_dir(truth.path()).unwrap().flatten() {
+                    let stem = f.path().file_stem().unwrap().to_string_lossy().into_owned();
+                    let v: Vec<usize> = stem.split('_').map(|n| n.parse().unwrap()).collect();
+                    let bytes = std::fs::read(f.path()).unwrap();
+                    let head = bytes.splitn(4, |b| *b == b'\n').collect::<Vec<_>>();
+                    let size: Vec<usize> = std::str::from_utf8(head[1])
+                        .unwrap()
+                        .split(' ')
+                        .map(|n| n.parse().unwrap())
+                        .collect();
+                    let r = Region {
+                        x0: v[1],
+                        y0: v[2],
+                        x1: v[3],
+                        y1: v[4],
+                    };
+                    let verdict = look(head[3], size[0], size[1], r).verdict();
+                    *said.entry(format!("{verdict:?}")).or_default() += 1;
+                }
+                println!("   {:<14} {said:?}", truth.file_name().to_string_lossy());
+            }
+        }
+    }
+}

@@ -24,6 +24,9 @@ part. If a task seems to need breaking one, stop and ask the owner.
    4): a file Imai created and recorded with its hash may be replaced or removed through
    `GuardedWriter::replace_own` / `remove_own`, and only while it still has that hash. Photos
    copied from the card, and any file Imai did not create, are never overwritten or removed.
+   Sorting into species folders may also move Imai's own copy inside the output folder
+   (approved by the owner on 2026-12-25), only through `GuardedWriter::move_own`: never over an
+   existing file, never anything in the input, and not when the user has worked on the photo.
 
 ## Responsiveness and privacy
 
