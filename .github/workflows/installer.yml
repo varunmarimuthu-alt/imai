@@ -73,7 +73,8 @@ jobs:
           python -m venv "$RUNNER_TEMP/pack"
           py="$RUNNER_TEMP/pack/bin/python"; [ -x "$py" ] || py="$RUNNER_TEMP/pack/Scripts/python.exe"
           "$py" -m pip install -r tools/requirements-pack.txt --extra-index-url https://download.pytorch.org/whl/cpu
-          "$py" tools/build_search_model.py --fetch --work clip --out search
+          "$py" tools/build_search_model.py --fetch --work clip --out search \
+            --expect assets/brand/social/release-banner.png "a bird"
           rm -rf clip
       - name: Put it together (every model is checked against the manifest)
         run: |

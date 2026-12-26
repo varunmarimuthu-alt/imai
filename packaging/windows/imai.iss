@@ -62,6 +62,7 @@ Type: files; Name: "{app}\models\*"
 [Files]
 ; The models hardly get smaller, and unpacking them would only take longer.
 Source: "{#Source}\models\*.onnx"; DestDir: "{app}\models"; Flags: ignoreversion nocompression
+Source: "{#Source}\models\search\*.onnx"; DestDir: "{app}\models\search"; Flags: ignoreversion nocompression
 Source: "{#Source}\models\*.npy"; DestDir: "{app}\models"; Flags: ignoreversion nocompression
 Source: "{#Source}\*"; DestDir: "{app}"; Excludes: "*.onnx,*.npy"; Flags: ignoreversion recursesubdirs createallsubdirs
 

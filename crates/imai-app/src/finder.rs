@@ -172,6 +172,8 @@ impl Drop for Worker {
 struct Shared {
     stop: AtomicBool,
     hold: AtomicBool,
+    /// The window is open: its counts are kept up to date.
+    watched: AtomicBool,
     shelves: Mutex<Vec<Shelf>>,
 }
 
@@ -259,10 +261,11 @@ impl Search {
             .is_some_and(|w| w.shared.hold.load(Ordering::Relaxed))
     }
 
-    /// Makes the reading wait while the user culls.
-    pub fn hold(&self, on: bool) {
+    /// Makes the reading wait while the user culls; `watched` while the window is open.
+    pub fn hold(&self, on: bool, watched: bool) {
         if let Some(w) = &self.worker {
             w.shared.hold.store(on, Ordering::Relaxed);
+            w.shared.watched.store(watched, Ordering::Relaxed);
         }
     }
 
@@ -414,6 +417,10 @@ fn start(
                 }
             };
             work(&s, &mut model, &asked, &read, &|m| {
+                if matches!(m, Msg::Changed) && !s.watched.load(Ordering::Relaxed) {
+                    // Nobody looks: no frame is drawn for it.
+                    return true;
+                }
                 let ok = tx.send(m).is_ok();
                 repaint();
                 ok

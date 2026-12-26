@@ -134,7 +134,7 @@ def main() -> None:
     ap.add_argument("--fetch", action="store_true")
     ap.add_argument("--out", required=True)
     ap.add_argument("--expect", nargs=2, metavar=("PHOTO", "WORDS"), action="append", default=[],
-                    help="also write to expect.txt what the original model says, to compare imai-cli search with")
+                    help="also print what the original model says, to compare imai-cli search with")
     a = ap.parse_args()
     os.makedirs(a.work, exist_ok=True)
     path = os.path.join(a.work, FILE)
@@ -149,10 +149,8 @@ def main() -> None:
     with open(os.path.join(HERE, "behaviour.json"), encoding="utf-8") as f:
         doing = json.load(f)["doing"]
     build(clip, open_clip.get_tokenizer(ARCH), a.out, f"{ARCH}-{SHA256[:12]}-int8", doing, 0.97)
-    if a.expect:
-        with open(os.path.join(a.work, "expect.txt"), "w", encoding="utf-8") as f:
-            for photo, words in a.expect:
-                f.write(f"{alike(clip, open_clip.get_tokenizer(ARCH), photo, words):.4f}\t{photo}\t{words}\n")
+    for photo, words in a.expect:
+        print(f"{alike(clip, open_clip.get_tokenizer(ARCH), photo, words):.3f}  {photo}  {words}")
 
 
 if __name__ == "__main__":

@@ -676,3 +676,52 @@ fn showcase_autopick() {
     settle(&mut h);
     save(&mut h, "showcase-6-autopicked.png");
 }
+
+/// Searching a library of the owner's choice (`IMAI_SHOWCASE_LIBRARY`) for `IMAI_SHOWCASE_WORDS`,
+/// with the installed search model; a pretend one if there is none.
+#[test]
+#[ignore = "needs a folder of photos"]
+fn showcase_search() {
+    let Some(root) = std::env::var_os("IMAI_SHOWCASE_LIBRARY").map(PathBuf::from) else {
+        println!("skipped: IMAI_SHOWCASE_LIBRARY is not set");
+        return;
+    };
+    let words = std::env::var("IMAI_SHOWCASE_WORDS").unwrap_or_else(|_| "kingfisher".into());
+    let real = imai_id::pack::installed_models_dir()
+        .is_some_and(|d| imai_id::search::SearchModel::is_installed(&d));
+    let models = if real {
+        imai_app::naming::ModelsFrom::default()
+    } else {
+        common::models::from(&std::sync::Arc::new(common::models::Fake {
+            search: true,
+            ..Default::default()
+        }))
+    };
+    let settings = tempfile::tempdir().unwrap();
+    let options = AppOptions {
+        reduced_motion: true,
+        settings_dir: Some(settings.path().to_path_buf()),
+        available_memory: 2 << 30,
+        models,
+        ..AppOptions::default()
+    };
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_theme(egui::Theme::Dark)
+        .wgpu()
+        .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()));
+    let ctx = h.ctx.clone();
+    h.state_mut().add_to_library(&ctx, &root);
+    h.state_mut().open_search(&ctx);
+    common::pump(&mut h, |h| {
+        let r = h.state().library().reading();
+        r.first().is_some_and(|r| r.all == Some(r.done))
+    });
+    h.get_by_label("Search for").type_text(&words);
+    common::pump(&mut h, |h| {
+        let l = h.state().library();
+        let shown = l.found.as_ref().filter(|f| f.0.text == words);
+        shown.is_some_and(|f| l.pictures.len() == f.1.len())
+    });
+    save(&mut h, "showcase-7-search.png");
+}

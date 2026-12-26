@@ -87,7 +87,7 @@ impl ImaiApp {
             .is_some_and(|v| !v.ready || v.is_decoding() || v.notes.is_running())
             || self.is_saving()
             || self.viewer.as_ref().is_some_and(|v| v.names.is_running());
-        self.search.library.hold(busy);
+        self.search.library.hold(busy, self.search.open);
         self.search.library.poll(ctx, &self.store);
         if !self.search.open {
             return;
@@ -153,6 +153,10 @@ impl ImaiApp {
                 return;
             };
             self.open_path(dir);
+            if !self.is_opening() {
+                // Refused: keepers are being saved. The status says so.
+                return;
+            }
         }
         self.go_to = Some(path);
     }
@@ -329,7 +333,7 @@ fn shelves(ui: &mut Ui, p: &Palette, folders: &[String], library: &Search, act: 
             let words = r.map_or_else(String::new, |r| progress(r, library.is_held()));
             ui.label(RichText::new(words).small().color(p.text2));
             let button = ui
-                .small_button("Remove")
+                .button(RichText::new("Remove").small())
                 .on_hover_text("Forget this folder. The photos stay where they are.");
             if button.clicked() {
                 *act = Some(Act::Remove(dir.to_path_buf()));
