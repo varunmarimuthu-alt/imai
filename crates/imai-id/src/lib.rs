@@ -45,6 +45,7 @@ pub mod own_files;
 pub mod pack;
 pub mod photo;
 pub mod places;
+pub mod search;
 pub mod second;
 pub mod taxonomy;
 pub mod workflow;

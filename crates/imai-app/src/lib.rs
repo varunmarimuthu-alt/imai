@@ -9,6 +9,7 @@ pub mod ai;
 pub mod analysis;
 pub mod app;
 pub mod decoder;
+pub mod finder;
 pub mod gpu;
 pub mod import;
 pub mod learning;

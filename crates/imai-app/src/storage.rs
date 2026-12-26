@@ -47,15 +47,20 @@ pub fn settings_dir() -> Option<PathBuf> {
     }
 }
 
+/// Reads a file of a subfolder of the settings folder, on whichever thread calls it.
+pub type Reader = Box<dyn Fn(&'static str, &str) -> Option<Vec<u8>> + Send>;
+
 /// True if `name` is a file name this helper may write: ASCII letters, digits, `-`, `_` and one
-/// `.json` extension.
+/// extension, `.json` or `.bin`.
 fn allowed_name(name: &str) -> bool {
-    name.strip_suffix(".json").is_some_and(|stem| {
-        !stem.is_empty()
-            && stem
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    })
+    let stem = name.strip_suffix(".json");
+    stem.or_else(|| name.strip_suffix(".bin"))
+        .is_some_and(|stem| {
+            !stem.is_empty()
+                && stem
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
 }
 
 enum Msg {
@@ -227,6 +232,12 @@ impl Store {
             let _ = reply.send(None);
         }
         rx
+    }
+
+    /// Reads a file on another thread than the window's, waiting for the answer there.
+    pub fn reader(&self) -> Reader {
+        let dir = self.dir.clone();
+        Box::new(move |sub, name| load_from(dir.as_deref(), Some(sub), name).unwrap_or_default())
     }
 
     /// Whether another Imai window was open first and keeps the settings.

@@ -22,6 +22,7 @@ use imai_id::learned::{LOOKS_THE_SAME, Learned, Look, Reference};
 use imai_id::locality::Locality;
 use imai_id::onnx::Device;
 use imai_id::pack::{Group, GroupState, Pack};
+use imai_id::search::SearchModel;
 use imai_id::taxonomy::{Species, Taxonomy, normalise};
 use imai_id::workflow::{self, Options, Step};
 use serde::{Deserialize, Serialize};
@@ -337,6 +338,14 @@ pub trait Models: Send + Sync {
     /// Why it cannot, in words for the user.
     fn finder(&self) -> Result<Finder, String>;
 
+    /// Loads the model that searches photos by words and tells what an animal does.
+    ///
+    /// # Errors
+    /// Why it cannot, in words for the user.
+    fn search(&self) -> Result<SearchModel, String> {
+        Err("Searching by words is not installed.".into())
+    }
+
     /// Whether models may run on the graphics card, from the next time they are loaded.
     fn use_graphics_card(&self, _on: bool) {}
 }
@@ -415,6 +424,24 @@ impl Models for Installed {
             },
         )
         .map_err(|e| format!("The model that finds animals could not be started: {e}"))
+    }
+
+    fn search(&self) -> Result<SearchModel, String> {
+        let models = imai_id::pack::installed_models_dir()
+            .into_iter()
+            .chain(imai_id::pack::bundled_models_dir())
+            .find(|d| SearchModel::is_installed(d))
+            .ok_or("Searching by words needs the complete Imai package.")?;
+        SearchModel::load(
+            &models,
+            &imai_id::onnx::OnnxLoader {
+                // Beside culling and scoring: a quarter of the processor.
+                threads: spare_threads().div_ceil(4),
+                device: Device::Cpu,
+            },
+            true,
+        )
+        .map_err(|e| format!("The search model could not be started: {e}"))
     }
 
     fn use_graphics_card(&self, on: bool) {
