@@ -121,9 +121,9 @@ jobs:
           & "$dir\imai-cli.exe" identify try.jpg
           if ($LASTEXITCODE) { throw 'the models do not run' }
           # The window opens on a card's root and stays open, and its log says so.
-          $app = Start-Process "$dir\imai.exe" -ArgumentList "`"$pwd\crates\imai-id\tests`"" -PassThru
+          $app = Start-Process "$dir\imai.exe" -ArgumentList "`"$pwd\crates\imai-id\tests`"" -PassThru -RedirectStandardError window.txt
           Start-Sleep 20
-          if ($app.HasExited) { Get-Content "$env:LOCALAPPDATA\Imai\logs\*" -Tail 30; throw "imai ended with $($app.ExitCode)" }
+          if ($app.HasExited) { Get-Content "$env:LOCALAPPDATA\Imai\logs\*" -Tail 30; Get-Content window.txt; throw "imai ended with $($app.ExitCode)" }
           Get-Content "$env:LOCALAPPDATA\Imai\logs\*" -Tail 30
           Stop-Process $app
           Start-Sleep 2

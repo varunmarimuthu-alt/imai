@@ -177,12 +177,40 @@ pub fn init_in(dir: Option<PathBuf>) -> Vec<WorkerGuard> {
         // Not the folder itself: its path names the user (docs/LOGGING.md).
         tracing::info!("logging to the app log folder");
         log_session_start();
+        log_panics();
         vec![main_guard, errors_guard, culling_guard]
     } else {
         let _ = tracing_subscriber::registry().with(stderr()).try_init();
         tracing::warn!("no usable log folder; logging to standard error only");
         Vec::new()
     }
+}
+
+/// Puts a crash in the error log too: the window program has no console to say it on.
+fn log_panics() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info.payload();
+        let what = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("no message");
+        let place = info.location().map(|l| {
+            // The source file's name, not where it was built.
+            let file = l.file().rsplit(['/', '\\']).next().unwrap_or_default();
+            format!("{file}:{}", l.line())
+        });
+        let thread = std::thread::current();
+        tracing::error!(
+            op = "panic",
+            error = %what,
+            place = place.as_deref().unwrap_or("unknown"),
+            thread = thread.name().unwrap_or("unnamed"),
+            "Imai stopped on a fault of its own"
+        );
+        usual(info);
+    }));
 }
 
 /// The first line of each run in the error log: what is running, where.

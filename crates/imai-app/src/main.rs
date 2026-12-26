@@ -56,7 +56,8 @@ fn main() -> anyhow::Result<()> {
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
-    .context("the Imai window could not start")?;
+    .context("the Imai window could not start")
+    .inspect_err(|e| tracing::error!(op = "open_window", error = %format!("{e:#}"), "no window"))?;
     tracing::info!("Imai closed");
     Ok(())
 }
