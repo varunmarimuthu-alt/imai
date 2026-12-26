@@ -24,7 +24,11 @@ Issue #42; asked for by the owner on 26 December 2026. Built on Part 8 (#41).
   blurred by 3 pixels were "not seen".
 - **Search model:** Rust and the original agree within 0.003 on the likeness of photo and words.
 - **Behaviour**, on photos of photographers kept out of learning, with the limit set so that 3 % of the photos
-  of anything else are wrongly named: in flight 91 % found, with young 74 %.
+  of anything else are wrongly named: in flight 94 % found, fighting 81 %, with young 58 %. Plain portraits
+  wrongly named: 2.8 %, 0 % and 0.9 %.
+- **Feeding is not offered.** Only 32 % were found, with 10 % of plain photos wrongly named. Neither more
+  photos (105, then 273) nor looking at the animal alone helped: a fish in a beak is a few pixels of the
+  model's small picture.
 
 ## Checklist
 

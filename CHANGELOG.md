@@ -71,7 +71,7 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   size, on the eye itself. Info says whether it is sharp, soft, soft while the face is sharp, or
   not seen (closed or turned away). A soft eye lowers the score, decides the best frame in focus,
   and is brought up in the last pass.
-- **What the animal does.** BEHAVIOUR-LIST is shown in Info, and Filters and Search can show only
+- **What the animal does.** In flight, with young or fighting is shown in Info, and Filters and Search can show only
   those photos. It is a guess, meant for finding photos, and never changes a score.
 - **Progress over the months** (File → Progress): sharp, out of focus and smeared photos month by
   month, and where focus is missed: by lens, shutter speed, size of the animal and autofocus mode.
