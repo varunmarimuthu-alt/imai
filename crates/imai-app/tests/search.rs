@@ -202,7 +202,7 @@ fn what_was_read_is_kept_and_only_new_photos_are_read_again() {
     h.get_by_label("Remove").click();
     h.step();
     h.step();
-    assert!(h.state().settings.library.is_empty());
+    assert_eq!(h.state().settings.library.len(), 0);
     h.state_mut().finish();
     drop(h);
     assert!(files().iter().all(|f| f.1 == 0), "{:?}", files());
