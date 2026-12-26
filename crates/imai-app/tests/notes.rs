@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Coach page: photos of a pretend animal, sharp or spoiled on purpose, are measured,
+//! The Notes page: photos of a pretend animal, sharp or spoiled on purpose, are measured,
 //! explained and remembered, and never changed.
 
 #![allow(clippy::unwrap_used)]
@@ -19,7 +19,7 @@ use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use imai_app::ImaiApp;
-use imai_app::coach::report::Kind;
+use imai_app::notes::report::Kind;
 use imai_app::session::Decision;
 
 /// 22 sharp, 6 smeared, 12 out of focus.
@@ -58,7 +58,7 @@ fn open(root: &Path, settings: &Path) -> Harness<'static, ImaiApp> {
         Some(settings),
         from(&Arc::new(Fake::default())),
     );
-    // Here only the coach measures.
+    // Here only Field Notes measures.
     h.state_mut().settings.score = false;
     wait_ready(&mut h);
     h
@@ -83,13 +83,13 @@ fn cull(h: &mut Harness<'_, ImaiApp>) {
 fn measured(h: &mut Harness<'_, ImaiApp>) {
     pump(h, |h| {
         let v = h.state_mut().viewer.as_mut().unwrap();
-        v.coach.is_ready() && !v.coach.is_running() && v.coach_jobs().0.is_empty()
+        v.notes.is_ready() && !v.notes.is_running() && v.notes_jobs().0.is_empty()
     });
     h.step();
 }
 
 #[test]
-fn the_coach_measures_explains_and_remembers() {
+fn the_notes_measures_explains_and_remembers() {
     let (_tmp, root) = folder();
     let before = bytes_of(&root);
     let settings = tempfile::tempdir().unwrap();
@@ -101,13 +101,13 @@ fn the_coach_measures_explains_and_remembers() {
     h.get_by_label_contains("Pick or reject some photos first");
     h.key_press(Key::Escape);
     h.step();
-    assert!(!h.state().is_coach_open());
+    assert!(!h.state().is_notes_open());
 
     cull(&mut h);
     h.key_press_modifiers(Modifiers::COMMAND, Key::T);
     measured(&mut h);
     let v = h.state_mut().viewer.as_mut().unwrap();
-    let r = v.coach_report();
+    let r = v.notes_report();
     let kinds: std::collections::BTreeMap<_, _> = r.kinds.iter().copied().collect();
     assert_eq!(kinds[&Kind::Kept], 20);
     assert_eq!(kinds[&Kind::Other], 2, "sharp, but rejected");
@@ -120,7 +120,7 @@ fn the_coach_measures_explains_and_remembers() {
     // It stays inside the window, frame after frame.
     let rect = |h: &Harness<'_, ImaiApp>| {
         h.ctx
-            .memory(|m| m.area_rect(imai_app::app::window_id("Coach")))
+            .memory(|m| m.area_rect(imai_app::app::window_id("Field Notes")))
             .unwrap()
     };
     for _ in 0..20 {
@@ -136,7 +136,7 @@ fn the_coach_measures_explains_and_remembers() {
 
     // Its examples are pictures that lead to the photo.
     pump(&mut h, |h| {
-        let c = &h.state().viewer.as_ref().unwrap().coach;
+        let c = &h.state().viewer.as_ref().unwrap().notes;
         r.lessons[0]
             .examples
             .iter()
@@ -149,19 +149,19 @@ fn the_coach_measures_explains_and_remembers() {
         .click_accesskit();
     h.step();
     h.step();
-    assert!(!h.state().is_coach_open());
+    assert!(!h.state().is_notes_open());
     assert_eq!(h.state().viewer.as_ref().unwrap().cur, first);
     h.state_mut().finish();
     drop(h);
 
     // The next time nothing is measured again.
     let mut h = open(&root, settings.path());
-    h.state_mut().open_coach();
+    h.state_mut().open_notes();
     pump(&mut h, |h| {
-        h.state().viewer.as_ref().unwrap().coach.is_ready()
+        h.state().viewer.as_ref().unwrap().notes.is_ready()
     });
     let v = h.state_mut().viewer.as_mut().unwrap();
-    assert_eq!(v.coach_jobs().0.len(), 0);
+    assert_eq!(v.notes_jobs().0.len(), 0);
     h.state_mut().finish();
     assert_eq!(bytes_of(&root), before, "the photos are untouched");
 }
@@ -172,7 +172,7 @@ fn it_can_be_stopped_and_gone_on_with_and_closed_in_the_middle() {
     let settings = tempfile::tempdir().unwrap();
     let mut h = open(&root, settings.path());
     cull(&mut h);
-    h.state_mut().open_coach();
+    h.state_mut().open_notes();
     pump(&mut h, |h| {
         h.state().viewer.as_ref().unwrap().scored().0 > 1
     });
@@ -180,10 +180,10 @@ fn it_can_be_stopped_and_gone_on_with_and_closed_in_the_middle() {
         .click_accesskit();
     h.step();
     pump(&mut h, |h| {
-        !h.state().viewer.as_ref().unwrap().coach.is_running()
+        !h.state().viewer.as_ref().unwrap().notes.is_running()
     });
     let v = h.state_mut().viewer.as_mut().unwrap();
-    let left = v.coach_jobs().0.len();
+    let left = v.notes_jobs().0.len();
     assert!(left > 0 && left < 40, "{left}");
     h.step();
     h.get_by_label("Go on").click_accesskit();
@@ -212,10 +212,10 @@ impl imai_app::naming::Models for Missing {
 }
 
 fn stored(settings: &Path) -> usize {
-    std::fs::read_dir(settings.join("coach")).map_or(0, |d| {
+    std::fs::read_dir(settings.join("notes")).map_or(0, |d| {
         d.filter(|e| {
             let name = e.as_ref().unwrap().file_name();
-            name.to_string_lossy().starts_with("coach-")
+            name.to_string_lossy().starts_with("notes-")
         })
         .count()
     })
@@ -233,16 +233,16 @@ fn what_was_measured_without_the_models_does_not_stand_in_the_way_later() {
     );
     wait_ready(&mut h);
     cull(&mut h);
-    h.state_mut().open_coach();
+    h.state_mut().open_notes();
     measured(&mut h);
     h.get_by_label_contains("Looked at the focus point instead of the animal");
     h.state_mut().finish();
     drop(h);
     assert_eq!(stored(settings.path()), 0);
     let mut h = open(&root, settings.path());
-    h.state_mut().open_coach();
+    h.state_mut().open_notes();
     measured(&mut h);
-    let r = h.state_mut().viewer.as_mut().unwrap().coach_report();
+    let r = h.state_mut().viewer.as_mut().unwrap().notes_report();
     assert_eq!(r.summary.told, 40);
 }
 
@@ -254,7 +254,7 @@ fn a_photo_behind_the_page_is_not_decided_on() {
     cull(&mut h);
     let v = h.state_mut().viewer.as_mut().unwrap();
     v.go(0);
-    h.state_mut().open_coach();
+    h.state_mut().open_notes();
     h.step();
     h.key_press(Key::X);
     h.key_press(Key::ArrowRight);
@@ -279,7 +279,7 @@ fn opening_another_folder_keeps_what_was_measured_so_far() {
     let settings = tempfile::tempdir().unwrap();
     let mut h = open(&root, settings.path());
     cull(&mut h);
-    h.state_mut().open_coach();
+    h.state_mut().open_notes();
     pump(&mut h, |h| {
         let v = h.state().viewer.as_ref().unwrap();
         v.scored().0 > 3

@@ -133,6 +133,7 @@ fn spec() -> EncoderSpec {
         std: [1.0; 3],
         logit_scale: 100.0,
         int8: true,
+        patches: false,
     }
 }
 

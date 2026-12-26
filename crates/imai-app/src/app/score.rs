@@ -11,14 +11,19 @@ use egui::{Align2, Button, DragValue, RichText, Ui, Vec2};
 use imai_vision::autopick::{Choice, Rules};
 
 use super::{AUTOPICK, ImaiApp, UNIT, floating, section, shortcut_text, state_dot};
+use crate::notes::report::ENOUGH;
 use crate::session::thousands;
 use crate::settings::Settings;
 use crate::theme::{self, Palette, tokens};
 
 /// What Autopick would do (pick, reject, leave; none while scoring), and what it was worked
 /// out from.
-pub(super) type Plan = (([u64; 4], u64, Rules), Option<(usize, usize, usize)>);
+pub(super) type Plan = (([u64; 5], u64, Rules), Option<(usize, usize, usize)>);
 
+/// How long a photo must have been on screen before the background work goes on.
+const SETTLED: Duration = Duration::from_millis(500);
+/// Field Notes that take longer than this after the last decision do not open by themselves.
+const READY_WITHIN: Duration = Duration::from_secs(20);
 /// How often scores are saved while they come in.
 const SAVE_EVERY: Duration = Duration::from_secs(30);
 
@@ -27,48 +32,112 @@ impl ImaiApp {
     /// always goes before.
     pub(super) fn poll_scores(&mut self, ctx: &egui::Context) {
         let Some(v) = &mut self.viewer else { return };
-        // The coach's own photos go first while its page is open.
-        if self.coach_open {
+        // The Field Notes' own photos go first while its page is open.
+        if self.notes_open {
             return;
         }
         if !(self.settings.score || self.autopick_open) {
-            v.coach.stop();
+            v.notes.stop();
             return;
         }
         if !v.ready {
             return;
         }
         let root = v.lib.root.clone();
-        v.coach.read(&root, &self.store);
-        if v.coach.no_finder.is_some()
-            || !v.coach.is_ready()
+        v.notes.read(&root, &self.store);
+        if v.notes.no_finder.is_some()
+            || !v.notes.is_ready()
             || v.card_gone
             || !v.analysis.complete()
         {
             return;
         }
-        if v.coach.is_running() {
-            let busy = v.busy() > 0;
-            v.coach.hold(busy);
-            if v.coach.wants_telling() {
-                let jobs = v.score_jobs();
-                v.coach.tell(jobs);
+        // Culling comes first: nothing is measured while a photo is decoded or the user has just
+        // moved on.
+        let quiet = v.looked_at_for();
+        let hold = v.busy() > 0 || quiet < SETTLED;
+        // What Field Notes need besides the scores comes last, so they are ready in the end.
+        let wanted = |v: &mut crate::viewer::Viewer| {
+            let mut jobs = v.score_jobs();
+            let (more, _) = v.notes_jobs();
+            jobs.extend(more.iter().filter(|j| j.more.is_some()).cloned());
+            jobs
+        };
+        if v.notes.is_running() {
+            v.notes.hold(hold);
+            if v.notes.wants_telling() {
+                let jobs = wanted(v);
+                v.notes.tell(jobs);
             }
             // The next look at the order is due whether or not anything happens on screen.
-            ctx.request_repaint_after(Duration::from_secs(1));
+            ctx.request_repaint_after(if hold {
+                SETTLED
+            } else {
+                Duration::from_secs(1)
+            });
         } else if self.scored != Some(v.scored_key()) {
+            if hold {
+                ctx.request_repaint_after(SETTLED);
+                return;
+            }
             self.scored = Some(v.scored_key());
-            let jobs = v.score_jobs();
+            let jobs = wanted(v);
             let (bytes, mode) = (Arc::clone(&v.card_bytes), v.mode);
             let repaint = super::repaint_fn(ctx);
-            v.coach
+            v.notes
                 .start(jobs, &self.models, bytes, mode, true, repaint);
         }
-        if v.coach.is_dirty() && (self.scores_saved.elapsed() > SAVE_EVERY || !v.coach.is_running())
+        self.finished(ctx);
+        let Some(v) = &mut self.viewer else { return };
+        if v.notes.is_dirty() && (self.scores_saved.elapsed() > SAVE_EVERY || !v.notes.is_running())
         {
             self.scores_saved = Instant::now();
-            v.coach.save(&root, &self.store);
+            v.notes.save(&root, &self.store);
         }
+    }
+
+    /// Once the user has decided every photo, Field Notes open by themselves, once, if they are
+    /// ready by then. Later they only say so in the status bar: the user may be going through
+    /// the photos again.
+    fn finished(&mut self, ctx: &egui::Context) {
+        let Some(v) = &mut self.viewer else { return };
+        let (_, decided) = v.decided();
+        let all = v.len();
+        if !self.settings.notes_when_done
+            || self.notes_shown
+            || decided < all
+            || decided < ENOUGH
+            || v.autopicked() > 0
+        {
+            self.done_at = None;
+            return;
+        }
+        let since = *self.done_at.get_or_insert_with(Instant::now);
+        if since.elapsed() < SETTLED * 3 {
+            ctx.request_repaint_after(SETTLED);
+        } else if since.elapsed() > READY_WITHIN {
+            self.notes_shown = true;
+        } else if v.notes_jobs().0.is_empty() && v.scores_complete() && !self.is_page_open() {
+            self.open_notes();
+        } else {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
+    /// How far Field Notes are, for the status bar. Nothing before there is something to say.
+    pub(super) fn notes_text(&mut self) -> Option<(String, bool)> {
+        let v = self.viewer.as_mut().filter(|v| v.ready)?;
+        if v.decided().1 < ENOUGH || !v.notes.is_ready() {
+            return None;
+        }
+        let (jobs, all) = v.notes_jobs();
+        if jobs.is_empty() {
+            return Some(("Field Notes are ready".to_owned(), true));
+        }
+        (self.settings.score && v.notes.no_finder.is_none()).then(|| {
+            let done = thousands(all - jobs.len());
+            (format!("Field Notes: {done} of {}", thousands(all)), false)
+        })
     }
 
     /// The Autopick window: what it would do, before it does it.
@@ -98,7 +167,7 @@ impl ImaiApp {
         let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
         let open = floating(ctx, "Autopick", &icon, anchor, |ui| {
             ui.set_width(52.0 * UNIT);
-            if let Some(why) = &v.coach.no_finder {
+            if let Some(why) = &v.notes.no_finder {
                 ui.label(format!("Autopick needs to find the animal first. {why}"));
                 return;
             }
@@ -206,6 +275,10 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, s: &mut Settings) {
         )
         .small()
         .color(p.text2),
+    );
+    ui.checkbox(
+        &mut s.notes_when_done,
+        "Open Field Notes when every photo is decided",
     );
     ui.checkbox(
         &mut s.autopick,

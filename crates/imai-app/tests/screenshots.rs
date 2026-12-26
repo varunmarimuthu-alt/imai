@@ -585,7 +585,7 @@ fn showcase() {
     loop {
         settle(&mut h);
         let v = h.state().viewer.as_ref().unwrap();
-        if v.scores_complete() && !v.coach.is_running() {
+        if v.scores_complete() && !v.notes.is_running() {
             break;
         }
     }
@@ -614,19 +614,19 @@ fn showcase() {
     save(&mut h, "showcase-2-names.png");
     h.key_press(egui::Key::Escape);
     h.step();
-    h.state_mut().open_coach();
+    h.state_mut().open_notes();
     loop {
         settle(&mut h);
         let v = h.state_mut().viewer.as_mut().unwrap();
-        if v.coach.is_ready() && !v.coach.is_running() && v.coach_jobs().0.is_empty() {
+        if v.notes.is_ready() && !v.notes.is_running() && v.notes_jobs().0.is_empty() {
             break;
         }
     }
     settle(&mut h);
-    save(&mut h, "showcase-3-coach.png");
+    save(&mut h, "showcase-3-notes.png");
     h.set_size(egui::vec2(1360.0, 1900.0));
     settle(&mut h);
-    save(&mut h, "showcase-4-coach-whole.png");
+    save(&mut h, "showcase-4-notes-whole.png");
 }
 
 /// The same for bursts nobody has culled yet: what Autopick offers and what it does.
@@ -656,7 +656,7 @@ fn showcase_autopick() {
     loop {
         settle(&mut h);
         let v = h.state().viewer.as_ref().unwrap();
-        if v.scores_complete() && !v.coach.is_running() {
+        if v.scores_complete() && !v.notes.is_running() {
             break;
         }
     }

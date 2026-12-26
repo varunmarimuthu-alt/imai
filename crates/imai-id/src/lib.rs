@@ -27,6 +27,7 @@ pub mod detector;
 pub mod download;
 pub mod embeddings;
 pub mod engine;
+pub mod head;
 pub mod image;
 pub mod learned;
 pub mod lists;

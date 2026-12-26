@@ -23,9 +23,9 @@ use crate::session::{self, Cull, Decision, Filter, Pointer};
 use crate::theme::{self, UNIT, tokens};
 use imai_cull::book::Edit;
 
-pub mod coach;
 mod develop;
 pub mod names;
+pub mod notes;
 mod overlays;
 pub mod passes;
 pub mod views;
@@ -208,10 +208,10 @@ pub struct Viewer {
     pub cull: Cull,
     /// Which photos the filmstrip shows.
     pub filter: Filter,
-    /// Indices into `lib.photos` that the filter shows, ascending.
+    /// Indices into `lib.photos` that the filter shows, as the filmstrip has them.
     order: Vec<usize>,
     /// What `order` was computed from: (marks generation, filter, photo count).
-    order_key: Option<(u64, Filter, usize, u64, bool, usize)>,
+    order_key: Option<(u64, Filter, usize, u64, bool, usize, u64)>,
     /// Where the photo was drawn in the last frame.
     loupe_area: Option<Rect>,
     /// Toolbar counts and what they were computed from.
@@ -274,12 +274,14 @@ pub struct Viewer {
     /// The names of the picks, and the run that finds them.
     pub names: crate::naming::Names,
     rows: names::CachedRows,
-    /// What the coach measured.
-    pub coach: crate::coach::Coach,
-    coach_report: Option<([u64; 4], Arc<crate::coach::report::Report>)>,
-    coach_todo: Option<([u64; 3], Arc<Vec<crate::coach::assess::Job>>, usize)>,
-    /// The coach's generation the focus comparison was last worked out from, and when.
+    /// What Field Notes measured.
+    pub notes: crate::notes::Notes,
+    notes_report: Option<([u64; 4], Arc<crate::notes::report::Report>)>,
+    notes_todo: Option<([u64; 3], Arc<Vec<crate::notes::assess::Job>>, usize)>,
+    /// The Field Notes' generation the focus comparison was last worked out from, and when.
     focus_from: Option<([u64; 2], Instant)>,
+    /// The Close-up shows 100 %, not the whole face.
+    closeup_actual: bool,
     /// The longest gap between frames of a burst, in seconds (a setting).
     pub burst_gap: f64,
     /// When the analysis was last saved to Imai's data folder.
@@ -450,10 +452,11 @@ impl Viewer {
             analysis: crate::analysis::Analysis::new(scorer, saved_analysis.as_deref()),
             names,
             rows: None,
-            coach: crate::coach::Coach::default(),
-            coach_report: None,
-            coach_todo: None,
+            notes: crate::notes::Notes::default(),
+            notes_report: None,
+            notes_todo: None,
             focus_from: None,
+            closeup_actual: false,
             burst_gap: imai_vision::BURST_GAP_DEFAULT,
             analysis_saved: Instant::now(),
             paths,
@@ -526,7 +529,7 @@ impl Viewer {
         }
     }
 
-    /// The photos the filter shows (indices into `lib.photos`, ascending). Recomputed only
+    /// The photos the filter shows (indices into `lib.photos`), as the filmstrip has them. Recomputed only
     /// when marks, the filter or the photos change.
     pub fn order(&mut self) -> &[usize] {
         let k = (
@@ -536,16 +539,36 @@ impl Viewer {
             self.analysis.generation,
             self.soft_last,
             self.flagged_last.len(),
+            if self.facets.by_score() {
+                self.notes.generation
+            } else {
+                0
+            },
         );
         if self.order_key != Some(k) || !self.ready_order() {
             let f = self.filter;
             let facets = self.facets.clone();
-            let shown: Vec<usize> = (0..self.lib.photos.len())
+            let scores: Vec<Option<u8>> = if facets.by_score() {
+                (0..self.lib.photos.len())
+                    .map(|i| self.quality(i).map(|q| q.0))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let score = |i: usize| scores.get(i).copied().flatten();
+            let mut shown: Vec<usize> = (0..self.lib.photos.len())
                 .filter(|&i| {
                     let p = &self.lib.photos[i];
-                    f.matches(self.cull.marks(p)) && facets.matches(p)
+                    f.matches(self.cull.marks(p))
+                        && facets.matches(p)
+                        && facets
+                            .score
+                            .is_none_or(|(lo, hi)| score(i).is_some_and(|s| (lo..=hi).contains(&s)))
                 })
                 .collect();
+            if facets.weakest_first {
+                shown.sort_by_key(|&i| (score(i).is_none(), score(i), i));
+            }
             // Suggested rejects (soft, undecided) and picks flagged by the last pass go to
             // the end, in that order, for review.
             // Only once every photo is measured: before that, frames would hop to the end of
@@ -753,6 +776,11 @@ impl Viewer {
         }
     }
 
+    /// How long the photo shown has been on screen.
+    pub fn looked_at_for(&self) -> Duration {
+        self.cur_since.elapsed()
+    }
+
     /// Applies the standalone-JPEG setting, keeping the current photo.
     pub fn set_standalone(&mut self, s: StandaloneJpegs) {
         self.standalone = s;
@@ -771,7 +799,7 @@ impl Viewer {
         self.flagged_last.clear();
         self.view = views::View::Single;
         self.analysis.invalidate();
-        self.coach.resorted();
+        self.notes.resorted();
         self.facet_ranges = None;
     }
 
@@ -983,7 +1011,7 @@ impl Viewer {
                 if present && self.card_gone {
                     tracing::info!("card is back");
                     self.pipeline.retry_failed();
-                    self.coach.retry();
+                    self.notes.retry();
                 }
                 if !present && !self.card_gone {
                     tracing::warn!(op = "watch_card", "card removed during culling");
@@ -1601,7 +1629,7 @@ impl Viewer {
         imai_cull::scorecard::build(&self.shots(), self.lib.skipped.len())
     }
 
-    /// Every shown photo's facts, for the scorecard and the coach.
+    /// Every shown photo's facts, for the scorecard and Field Notes.
     pub(crate) fn shots(&self) -> Vec<imai_cull::scorecard::Shot> {
         let mut sizes: HashMap<usize, usize> = HashMap::new();
         for b in self.analysis.places().iter().filter_map(|pl| pl.burst) {
@@ -1742,7 +1770,12 @@ impl Viewer {
                 .zip(each)
                 .filter_map(|(n, v)| Some(format!("{n} {}", v?)))
                 .collect();
-            rows.push(("Score", format!("{score} / 100 · {}", words.join(", "))));
+            let on = if self.is_on_head(self.cur) {
+                " (on the face)"
+            } else {
+                ""
+            };
+            rows.push(("Score", format!("{score} / 100{on} · {}", words.join(", "))));
         }
         rows.push(("Sharpness", sharp));
         let frames = self.analysis.moment_frames(self.cur);
@@ -1964,17 +1997,44 @@ impl Viewer {
         }
     }
 
-    /// The Close-up panel: 100 % around the focus point, following the current photo.
+    /// Where the Close-up looks: its middle and side in full-preview pixels, and what is there.
+    fn closeup_at(&self, full: Vec2, px: f32) -> (Vec2, f32, &'static str) {
+        let short = full.min_elem();
+        let actual = px.min(short);
+        let head = self.head(self.cur);
+        let (at, side, what) = if let Some([x, y, r]) = head {
+            // The whole face with a little around it, but never blown up beyond 100 %.
+            let side = (r * full.x * 2.0 * FACE).clamp(actual, short);
+            (Vec2::new(x * full.x, y * full.y), side, "The face")
+        } else if let Some(c) = self.focus_center() {
+            // Not looked for yet, or not found: with eye detection the face is there.
+            (c, (short * AROUND_FOCUS).max(actual), "The focus point")
+        } else {
+            let side = (short * AROUND_FOCUS).max(actual);
+            (full / 2.0, side, "The centre (no focus point shown)")
+        };
+        if self.closeup_actual {
+            (at, actual, what)
+        } else {
+            (at, side, what)
+        }
+    }
+
+    /// The Close-up panel: the animal's face, following the current photo. A click shows it at
+    /// 100 % and back.
     pub fn closeup_panel(&mut self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
         // As wide as the panel (which the user sizes), within reason.
         let side = ui.available_width().clamp(16.0 * UNIT, 64.0 * UNIT);
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::same(tokens::RADIUS / 2), p.bg);
         let Some(photo) = self.current().cloned() else {
             return;
         };
+        if response.clicked() {
+            self.closeup_actual = !self.closeup_actual;
+        }
         let full_tex = self.textures.get((photo.id, Level::Full));
         let tex = full_tex
             .clone()
@@ -1990,10 +2050,9 @@ impl Viewer {
             return;
         };
         let full = self.full_size().unwrap_or_else(|| tex.resolution_vec2());
-        let center = self.focus_center().unwrap_or(full / 2.0);
-        let ppp = ui.ctx().pixels_per_point();
-        // 100 %: the crop is as many preview pixels as the panel has screen pixels.
-        let crop = Vec2::splat(side * ppp).min(full);
+        let px = side * ui.ctx().pixels_per_point();
+        let (center, wide, what) = self.closeup_at(full, px);
+        let crop = Vec2::splat(wide).min(full);
         let min = (center - crop / 2.0).clamp(Vec2::ZERO, full - crop);
         let uv = Rect::from_min_max(
             Pos2::new(min.x / full.x, min.y / full.y),
@@ -2001,17 +2060,23 @@ impl Viewer {
         );
         painter.image(tex.id(), rect, uv, Color32::WHITE);
         let note = if full_tex.is_some() {
-            if self.focus().is_some() {
-                "100 % at the focus point"
-            } else {
-                "100 % at the centre (no focus point shown)"
-            }
+            format!("{what} at {:.0} %", px / wide.max(1.0) * 100.0)
         } else {
-            "Loading the full preview…"
+            format!("{what} · loading the full preview…")
         };
         ui.label(RichText::new(note).small().color(p.text2));
+        response.on_hover_text(if self.closeup_actual {
+            "Click for the whole face"
+        } else {
+            "Click for 100 %"
+        });
     }
 }
+
+/// How much of the face's surroundings the Close-up shows, as times its size.
+const FACE: f32 = 1.7;
+/// How much of the photo's short side it shows around a focus point.
+const AROUND_FOCUS: f32 = 0.2;
 
 /// Watches a card's folder once a second on a worker; sends `false` when it goes, `true` when
 /// it is back. Stops when the viewer is dropped.

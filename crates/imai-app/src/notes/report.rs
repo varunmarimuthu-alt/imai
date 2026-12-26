@@ -38,6 +38,11 @@ pub struct Assessed {
     pub closer_tried: bool,
     /// Highlights and shadows.
     pub light: Light,
+    /// The head's middle and half its size, as fractions of the frame's width (x, size) and
+    /// height (y).
+    pub head: Option<[f32; 3]>,
+    /// The sharpness was measured on the head, not on the whole animal.
+    pub on_head: bool,
     /// The animal's box as fractions of the frame: left, top, right, bottom.
     pub animal: Option<[f32; 4]>,
     /// Grain, in grey levels of the 1920-pixel image.
@@ -187,7 +192,7 @@ pub struct Summary {
     pub decided: usize,
 }
 
-/// The coach's page.
+/// The Field Notes' page.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Report {
     /// Photos looked at.
@@ -743,6 +748,8 @@ mod tests {
                     focus: None,
                     closer: None,
                     closer_tried: false,
+                    head: None,
+                    on_head: false,
                     light: Light {
                         lights: 200.0,
                         ..Light::default()

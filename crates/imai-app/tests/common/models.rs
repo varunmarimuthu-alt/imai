@@ -114,6 +114,7 @@ pub(crate) fn engine() -> Engine {
             std: [1.0; 3],
             logit_scale: 20.0,
             int8: true,
+            patches: false,
         },
         Some((Box::new(detector), detector_spec())),
         None,

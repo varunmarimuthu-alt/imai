@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Measuring photos for the coach, on a worker thread. Photos are only read.
+//! Measuring photos for Field Notes, on a worker thread. Photos are only read.
 
 use std::path::PathBuf;
 
-use imai_id::detector::Finder;
+use imai_id::detector::{Finder, Found};
 use imai_id::image::{Box4, Filter, Rgb, crop, resize, square_around};
 use imai_raw::{Histogram, RawFile, ReadMode, RgbImage};
 use imai_vision::clarity::{self, Verdict, WORK_PX};
@@ -22,6 +22,8 @@ pub struct Job {
     pub id: String,
     /// Its file.
     pub path: PathBuf,
+    /// Its moment: within one, the animal is followed from frame to frame.
+    pub moment: usize,
     /// The camera's focus point, as fractions of the frame.
     pub focus: Option<(f64, f64)>,
     /// Read the RAW data too, for the highlights: slower, so only for some.
@@ -38,6 +40,42 @@ pub enum More {
     /// The room its highlights have, from the RAW data.
     Room,
 }
+
+/// Finds animals and their heads, following them through a moment.
+pub struct Seer {
+    finder: Finder,
+    /// The moment last looked at, what was found in it, and how often it was followed since the
+    /// animal was last looked for anew.
+    last: Option<(usize, Found, u8)>,
+}
+
+/// Frames an animal is followed before it is looked for anew.
+const FOLLOW: u8 = 7;
+
+impl Seer {
+    /// With a finder.
+    pub fn new(finder: Finder) -> Self {
+        Self { finder, last: None }
+    }
+
+    fn look(&mut self, img: &Rgb, job: &Job) -> Found {
+        let before = self
+            .last
+            .filter(|(m, _, n)| *m == job.moment && *n < FOLLOW);
+        let found = self.finder.look(img, job.focus, before.map(|b| b.1));
+        let found = found.unwrap_or_else(|e| {
+            tracing::warn!(op = "notes", error = %e, "animal not looked for");
+            Found::default()
+        });
+        self.last = Some((job.moment, found, before.map_or(0, |b| b.2 + 1)));
+        found
+    }
+}
+
+/// A head's square, with a little around it, as times its size.
+const HEAD: f64 = 1.25;
+/// A head smaller than this many pixels of [`WORK_PX`] says too little about focus.
+const HEAD_PX: f64 = 56.0;
 
 /// Around the focus point when no animal was found, as a fraction of the short side.
 const WITHOUT_ANIMAL: f64 = 0.25;
@@ -57,8 +95,8 @@ fn open(bytes: &CardBytes, mode: ReadMode, job: &Job) -> Option<RawFile> {
 /// The side of the square looked at in full size, at most and at least.
 const CLOSER_PX: (f64, f64) = (400.0, 1200.0);
 
-/// Compares the focus at full size: on the focus point if it is on the animal (with eye
-/// detection, that is the eye), else in the middle of the animal. The best frames of a burst
+/// Compares the focus at full size: on the head; if that was not found, on the focus point if it
+/// is on the animal (with eye detection, that is the eye), else in the middle of the animal. The best frames of a burst
 /// differ by less than the smaller picture shows.
 #[allow(clippy::many_single_char_names)] // places in the image
 /// `None` if the photo cannot be read.
@@ -79,10 +117,17 @@ fn closer(bytes: &CardBytes, mode: ReadMode, job: &Job, before: Assessed) -> Opt
     #[allow(clippy::cast_precision_loss)] // image sizes
     let (w, h) = (img.width as f64, img.height as f64);
     let [x0, y0, x1, y1] = animal;
-    let half = (((x1 - x0) * w).min((y1 - y0) * h) / 2.0).clamp(CLOSER_PX.0, CLOSER_PX.1) / 2.0;
-    let (x, y) = job
-        .focus
-        .filter(|(x, y)| (x0..=x1).contains(x) && (y0..=y1).contains(y))
+    let short = ((x1 - x0) * w).min((y1 - y0) * h);
+    let half = before
+        .head
+        .map_or(short / 2.0, |[_, _, r]| f64::from(r) * w * 2.0 * HEAD)
+        .clamp(CLOSER_PX.0, CLOSER_PX.1)
+        / 2.0;
+    let on_head = before.head.map(|[x, y, _]| (f64::from(x), f64::from(y)));
+    let (x, y) = on_head
+        .or(job
+            .focus
+            .filter(|(x, y)| (x0..=x1).contains(x) && (y0..=y1).contains(y)))
         .unwrap_or((f64::midpoint(x0, x1), f64::midpoint(y0, y1)));
     let b = (x * w - half, y * h - half, x * w + half, y * h + half);
     let r = region(b, img.width, img.height);
@@ -111,7 +156,7 @@ pub fn assess(
     bytes: &CardBytes,
     mode: ReadMode,
     job: &Job,
-    finder: Option<&mut Finder>,
+    seer: Option<&mut Seer>,
 ) -> Option<Assessed> {
     match job.more {
         Some((before, More::Closer)) => return closer(bytes, mode, job, before),
@@ -130,7 +175,7 @@ pub fn assess(
     if w == 0 || h == 0 {
         return None;
     }
-    let animal = finder.and_then(|f| f.find(&img, job.focus).ok().flatten());
+    let Found { animal, head } = seer.map_or_else(Found::default, |s| s.look(&img, job));
     #[allow(clippy::cast_precision_loss)] // image sizes
     let (fw, fh) = (w as f64, h as f64);
     let around_focus = || {
@@ -139,8 +184,24 @@ pub fn assess(
         Some((x * fw - half, y * fh - half, x * fw + half, y * fh + half))
     };
     let grey = imai_vision::grey_from_rgb(&img.pixels);
-    let place = animal.or_else(around_focus).map(|b| region(b, w, h));
-    let look = place.map(|r| clarity::look(&grey, w, h, r));
+    let head_at = |half: f64| {
+        let h = head?;
+        Some((h.x - half, h.y - half, h.x + half, h.y + half))
+    };
+    let half = head.map_or(0.0, |h| h.r * HEAD);
+    // Without the detector's word for it, about the size of an insect around its head.
+    let place = animal
+        .or_else(|| head_at(half * 2.0))
+        .or_else(around_focus)
+        .map(|b| region(b, w, h));
+    let see = |r: Region| clarity::look(&grey, w, h, r);
+    // A sharp wing does not make up for a soft face.
+    let face = head_at(half)
+        .filter(|_| half * 2.0 >= HEAD_PX)
+        .map(|b| see(region(b, w, h)))
+        .filter(|l| l.verdict() != Verdict::Unknown);
+    let on_head = face.is_some();
+    let look = face.or_else(|| place.map(see));
     #[allow(clippy::cast_possible_truncation)] // fractions
     let share = |v: f64, of: f64| (v / of).clamp(0.0, 1.0) as f32;
     let room = if job.raw { room(&file) } else { None };
@@ -159,6 +220,8 @@ pub fn assess(
                 share(b.3, fh),
             ]
         }),
+        head: head.map(|h| [share(h.x, fw), share(h.y, fh), share(h.r, fw)]),
+        on_head,
         grain: clarity::grain(&grey, w, h),
         room,
         room_tried: job.raw,

@@ -42,6 +42,8 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "legacy"))  # the 1.x app (imai.birdid) lives in legacy/
+from add_patches import NAME as PATCHES  # noqa: E402
+from add_patches import add_patches  # noqa: E402
 from snapshot_sources import BIRD_FIELDS, BIRDS, DETECTOR, ZENODO_RECORD, log, sha256  # noqa: E402
 from snapshot_sources import GROUPS as SOURCE_GROUPS  # noqa: E402
 
@@ -619,6 +621,14 @@ def main() -> None:
     else:
         encoder_precision = "int8"
 
+    # a second output for finding heads; the first must stay as it was
+    before = session(int8_path).run(None, {enc_in: ours})[0]
+    add_patches(int8_path, int8_path + ".tmp")
+    os.replace(int8_path + ".tmp", int8_path)
+    after = session(int8_path).run(None, {enc_in: ours})
+    if len(after) != 2 or not np.array_equal(before, after[0]) or after[1].shape[1:] != (257, 1024):
+        raise SystemExit("adding the output for heads changed the encoder")
+
     # 3. the router, on the test photos: a photo sent to the wrong group stops the build here, not hours later
     encode = TextEncoder(model, tokenizer, os.path.join(args.work, "text"),
                          read_text(src, "bioclip2-revision.txt").strip())
@@ -749,7 +759,8 @@ def main() -> None:
     router_files = ["router_text.npy", "insect_orders_text.npy"]
     files = entries(shared_files + bird_files)
     classifier = {"file": "image_encoder.onnx", "input": enc_in, "size": isize, "mean": list(onnx_mean),
-                  "std": list(onnx_std), "logit_scale": logit_scale, "precision": encoder_precision}
+                  "std": list(onnx_std), "logit_scale": logit_scale, "precision": encoder_precision,
+                  "patches": PATCHES}
     detector = {"file": "detector.onnx", "input": det_sess.get_inputs()[0].name, "size": size, "layout": spec.layout,
                 "channels": spec.channels, "pad": pad, "animal_class": animal}
     built = time.strftime("%Y-%m-%d")

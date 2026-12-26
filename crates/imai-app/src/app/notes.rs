@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Coach page (Ctrl+T, and after a save): where photos were lost, at most three lessons
+//! The Notes page (Ctrl+T, and after a save): where photos were lost, at most three lessons
 //! with the user's own photos, the charts behind them, and progress from session to session.
 
 use egui::{
@@ -12,8 +12,8 @@ use imai_cull::xmp::Label;
 use imai_vision::quality::WEIGHTS;
 
 use super::{ImaiApp, UNIT, floating, section, state_dot};
-use crate::coach::report::{Chart, ENOUGH, KEEPERS, Kind, Lesson, Report, Summary};
-use crate::coach::{EXAMPLE_PX, MOST};
+use crate::notes::report::{Chart, ENOUGH, KEEPERS, Kind, Lesson, Report, Summary};
+use crate::notes::{EXAMPLE_PX, MOST};
 use crate::session::thousands;
 use crate::theme::{self, Palette, tokens};
 use crate::viewer::Viewer;
@@ -31,84 +31,85 @@ enum Act {
 }
 
 impl ImaiApp {
-    /// Opens the Coach page and starts measuring what was not measured yet.
-    pub fn open_coach(&mut self) {
+    /// Opens the Notes page and starts measuring what was not measured yet.
+    pub fn open_notes(&mut self) {
         let Some(v) = &mut self.viewer else { return };
         let root = v.lib.root.clone();
-        v.coach.read(&root, &self.store);
+        v.notes.read(&root, &self.store);
         self.history.read(&self.store);
-        self.coach_open = true;
-        self.coach_stopped = false;
+        self.notes_open = true;
+        self.notes_shown = true;
+        self.notes_stopped = false;
     }
 
-    /// Whether the Coach page is open.
-    pub fn is_coach_open(&self) -> bool {
-        self.coach_open
+    /// Whether the Notes page is open.
+    pub fn is_notes_open(&self) -> bool {
+        self.notes_open
     }
 
     /// Takes in measurements, starts what is wanted, and keeps the results.
-    pub(super) fn poll_coach(&mut self, ctx: &egui::Context) {
+    pub(super) fn poll_notes(&mut self, ctx: &egui::Context) {
         self.history.poll();
         let Some(v) = &mut self.viewer else { return };
-        v.coach.poll(ctx);
-        if !self.coach_open {
+        v.notes.poll(ctx);
+        if !self.notes_open {
             return;
         }
         let bytes = std::sync::Arc::clone(&v.card_bytes);
         let mode = v.mode;
         // Moments, settings and places come from every photo's details.
-        if !v.ready || !v.coach.is_ready() {
+        if !v.ready || !v.notes.is_ready() {
             return;
         }
-        if !self.coach_stopped && !v.card_gone {
-            let (jobs, _) = v.coach_jobs();
-            if v.coach.is_running() {
-                v.coach.hold(false);
-                if v.coach.wants_telling() {
-                    v.coach.tell(jobs.to_vec());
+        if !self.notes_stopped && !v.card_gone {
+            let (jobs, _) = v.notes_jobs();
+            if v.notes.is_running() {
+                v.notes.hold(false);
+                if v.notes.wants_telling() {
+                    v.notes.tell(jobs.to_vec());
                 }
             }
             if !jobs.is_empty() {
                 let repaint = super::repaint_fn(ctx);
-                v.coach
+                v.notes
                     .start(jobs.to_vec(), &self.models, bytes, mode, false, repaint);
                 return;
             }
         }
         let root = v.lib.root.clone();
-        v.coach.save(&root, &self.store);
-        let report = v.coach_report();
+        v.notes.save(&root, &self.store);
+        let report = v.notes_report();
         self.history
             .keep(&root, report.summary.clone(), &self.store);
-        let want = v.coach_pictures(&report);
-        v.coach.show(want, bytes, mode, super::repaint_fn(ctx));
+        let want = v.notes_pictures(&report);
+        v.notes.show(want, bytes, mode, super::repaint_fn(ctx));
     }
 
-    pub(super) fn draw_coach(&mut self, ctx: &egui::Context) {
-        if !self.coach_open {
+    pub(super) fn draw_notes(&mut self, ctx: &egui::Context) {
+        if !self.notes_open {
             return;
         }
         let Some(v) = &mut self.viewer else {
-            self.coach_open = false;
+            self.notes_open = false;
             return;
         };
-        let report = if v.ready && v.coach.is_ready() {
-            v.coach_report()
+        let report = if v.ready && v.notes.is_ready() {
+            v.notes_report()
         } else {
             std::sync::Arc::default()
         };
         let decided = v.decided().1;
         let left = {
-            let (jobs, all) = v.coach_jobs();
+            let (jobs, all) = v.notes_jobs();
             (jobs.len(), all)
         };
         let v = &*v;
         let sessions = self.history.last(SESSIONS);
         let icon = self.icons.histogram.clone();
         let mut act = None;
-        let stopped = self.coach_stopped;
+        let stopped = self.notes_stopped;
         let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
-        let open = floating(ctx, "Coach", &icon, anchor, |ui| {
+        let open = floating(ctx, "Field Notes", &icon, anchor, |ui| {
             let screen = ui.ctx().content_rect();
             let wide = (screen.width() - 8.0 * UNIT).min(WIDE);
             ui.set_width(wide);
@@ -132,23 +133,23 @@ impl ImaiApp {
                 if let Some(v) = &mut self.viewer {
                     v.go(i);
                 }
-                self.coach_open = false;
+                self.notes_open = false;
             }
             Some(Act::Stop) => {
                 if let Some(v) = &mut self.viewer {
-                    v.coach.stop();
+                    v.notes.stop();
                 }
-                self.coach_stopped = true;
+                self.notes_stopped = true;
             }
-            Some(Act::Resume) => self.coach_stopped = false,
+            Some(Act::Resume) => self.notes_stopped = false,
             Some(Act::Scorecard) => {
-                self.coach_open = false;
+                self.notes_open = false;
                 self.open_scorecard();
             }
             None => {}
         }
         if !open {
-            self.coach_open = false;
+            self.notes_open = false;
         }
     }
 }
@@ -163,7 +164,7 @@ fn status(
     act: &mut Option<Act>,
 ) {
     let p = theme::current(ui.ctx());
-    let measuring = v.coach.is_running() && left > 0 && !stopped;
+    let measuring = v.notes.is_running() && left > 0 && !stopped;
     if measuring {
         ui.horizontal(|ui| {
             if ui.button("Stop").clicked() {
@@ -175,9 +176,9 @@ fn status(
             ui.add(egui::ProgressBar::new(part).text(text));
         });
     } else if decided == 0 {
-        ui.label("Pick or reject some photos first. The coach learns from both.");
+        ui.label("Pick or reject some photos first. Field Notes learns from both.");
         return;
-    } else if !v.ready || !v.coach.is_ready() {
+    } else if !v.ready || !v.notes.is_ready() {
         ui.label("Reading the photos…");
         return;
     }
@@ -208,7 +209,7 @@ fn status(
             *act = Some(Act::Scorecard);
         }
     });
-    if let Some(why) = &v.coach.no_finder {
+    if let Some(why) = &v.notes.no_finder {
         ui.horizontal(|ui| {
             state_dot(ui, Some(tokens::SUGGEST));
             let text = format!("Looked at the focus point instead of the animal. {why}");
@@ -345,7 +346,7 @@ fn rating(ui: &mut Ui, p: &Palette, r: &Report) {
             ui.label(RichText::new(in_words(q.score)).font(theme::semibold(tokens::SIZE_SMALL)));
         });
         ui.vertical(|ui| {
-            egui::Grid::new("coach-score")
+            egui::Grid::new("notes-score")
                 .num_columns(4)
                 .spacing([1.5 * UNIT, UNIT / 2.0])
                 .show(ui, |ui| {
@@ -481,7 +482,7 @@ fn lesson(ui: &mut Ui, p: &Palette, v: &Viewer, n: usize, l: &Lesson, act: &mut 
                 for &i in &l.examples {
                     let name = v.lib.photos.get(i).map_or("", |ph| ph.name.as_str());
                     ui.vertical(|ui| {
-                        if let Some(Some(t)) = v.coach.pictures.get(&i) {
+                        if let Some(Some(t)) = v.notes.pictures.get(&i) {
                             let img = egui::Image::new((t.id(), Vec2::splat(side)))
                                 .corner_radius(4)
                                 .sense(Sense::click());
@@ -505,7 +506,7 @@ fn lesson(ui: &mut Ui, p: &Palette, v: &Viewer, n: usize, l: &Lesson, act: &mut 
 fn chart(ui: &mut Ui, p: &Palette, c: &Chart) {
     ui.label(RichText::new(c.by).font(theme::semibold(tokens::SIZE_SMALL)));
     ui.add_space(UNIT / 2.0);
-    egui::Grid::new(("coach", c.by))
+    egui::Grid::new(("notes", c.by))
         .num_columns(3)
         .spacing([1.5 * UNIT, UNIT / 2.0])
         .show(ui, |ui| {
@@ -601,7 +602,7 @@ fn exposure(ui: &mut Ui, p: &Palette, stops: f32, n: usize, raw: usize) {
 
 /// Each session's sharp, out-of-focus and smeared photos.
 fn progress(ui: &mut Ui, p: &Palette, sessions: &[&Summary]) {
-    egui::Grid::new("coach-progress")
+    egui::Grid::new("notes-progress")
         .num_columns(3)
         .spacing([1.5 * UNIT, UNIT / 2.0])
         .show(ui, |ui| {

@@ -94,6 +94,7 @@ fn engine() -> Engine {
         std: [1.0; 3],
         logit_scale: 100.0,
         int8: true,
+        patches: false,
     };
     Engine::new(
         EngineConfig::default(),

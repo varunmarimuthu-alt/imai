@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the coach looks at in the open folder: the decided photos, or a fair share of them;
+//! What Field Notes looks at in the open folder: the decided photos, or a fair share of them;
 //! every photo's quality score, the best in focus of each moment, and Autopick.
 
 use std::collections::HashMap;
@@ -14,10 +14,10 @@ use imai_vision::clarity::Verdict;
 use imai_vision::quality::Parts;
 
 use super::Viewer;
-use crate::coach::assess::{Job, More};
-use crate::coach::report::{self, Assessed, Report};
-use crate::coach::{MOST, MOST_RAW};
 use crate::library::Photo;
+use crate::notes::assess::{Job, More};
+use crate::notes::report::{self, Assessed, Report};
+use crate::notes::{MOST, MOST_RAW};
 use crate::session;
 
 /// Which photo a measurement belongs to. With the time, because cameras use names again and
@@ -84,13 +84,13 @@ impl Viewer {
 
     /// Every decided photo once they are all measured (in the background, for their scores),
     /// else a fair share of them.
-    fn coached(&self) -> Vec<usize> {
+    fn noted(&self) -> Vec<usize> {
         let photos = self.lib.photos.iter().enumerate();
         let decided: Vec<(usize, String)> = photos
             .filter(|(_, p)| self.cull.decision(p).is_some())
             .map(|(i, p)| (i, id(p)))
             .collect();
-        let all = decided.iter().all(|(_, id)| self.coach.get(id).is_some());
+        let all = decided.iter().all(|(_, id)| self.notes.get(id).is_some());
         choose(decided, if all { usize::MAX } else { MOST })
     }
 
@@ -101,7 +101,7 @@ impl Viewer {
             .count()
     }
 
-    fn coach_job(&self, i: usize, raw: bool) -> Option<Job> {
+    fn notes_job(&self, i: usize, raw: bool) -> Option<Job> {
         let p = self.lib.photos.get(i)?;
         let focus = p
             .meta
@@ -112,69 +112,71 @@ impl Viewer {
         Some(Job {
             id: id(p),
             path: p.path.clone(),
+            moment: self.analysis.place(i).map_or(usize::MAX - i, |a| a.moment),
             focus,
             raw,
             more: None,
         })
     }
 
-    /// The decided photos still to measure for the coach, and how many there are in all.
-    pub fn coach_jobs(&mut self) -> (Arc<Vec<Job>>, usize) {
+    /// The decided photos still to measure for Field Notes, and how many there are in all.
+    pub fn notes_jobs(&mut self) -> (Arc<Vec<Job>>, usize) {
         let key = [
-            self.coach.generation,
+            self.notes.generation,
             self.cull.generation,
             self.sort_generation,
         ];
-        if let Some((k, jobs, all)) = &self.coach_todo
+        if let Some((k, jobs, all)) = &self.notes_todo
             && *k == key
         {
             return (Arc::clone(jobs), *all);
         }
-        let chosen = self.coached();
+        let chosen = self.noted();
         let jobs: Vec<Job> = chosen
             .iter()
             .enumerate()
-            .filter_map(|(n, &i)| self.coach_job(i, n < MOST_RAW))
-            .filter(|j| self.coach.wants(j))
+            .filter_map(|(n, &i)| self.notes_job(i, n < MOST_RAW))
+            .filter(|j| self.notes.wants(j))
             .map(|j| Job {
                 // Measured already for its score: only the RAW data is missing.
-                more: self.coach.get(&j.id).map(|a| (*a, More::Room)),
+                more: self.notes.get(&j.id).map(|a| (*a, More::Room)),
                 ..j
             })
             .collect();
         let jobs = Arc::new(jobs);
-        self.coach_todo = Some((key, Arc::clone(&jobs), chosen.len()));
+        self.notes_todo = Some((key, Arc::clone(&jobs), chosen.len()));
         (jobs, chosen.len())
     }
 
     /// What is still to measure for the scores of the whole folder: from the photo shown
     /// outwards, and the best frames of each burst again at full size.
     pub fn score_jobs(&self) -> Vec<Job> {
-        let mut out: Vec<(usize, Job)> = Vec::new();
+        let mut out: Vec<((usize, usize), Job)> = Vec::new();
         for frames in self.analysis.moments() {
             let near = frames.iter().map(|i| i.abs_diff(self.cur)).min();
             let near = near.unwrap_or(usize::MAX);
-            let jobs: Vec<Job> = frames
+            let jobs: Vec<(usize, Job)> = frames
                 .iter()
-                .filter_map(|&i| self.coach_job(i, false))
+                .filter_map(|&i| Some((i, self.notes_job(i, false)?)))
                 .collect();
             let before = out.len();
             out.extend(
                 jobs.iter()
-                    .filter(|j| self.coach.wants(j))
-                    .map(|j| (near, j.clone())),
+                    .filter(|(_, j)| self.notes.wants(j))
+                    // The photo shown first, then its neighbours.
+                    .map(|(i, j)| ((near, i.abs_diff(self.cur)), j.clone())),
             );
             if out.len() > before {
                 continue;
             }
             let seen: Vec<(&Job, Assessed)> = jobs
                 .iter()
-                .filter_map(|j| Some((j, *self.coach.get(&j.id)?)))
+                .filter_map(|(_, j)| Some((j, *self.notes.get(&j.id)?)))
                 .collect();
             for (j, a) in alike(&seen) {
-                if !a.closer_tried && !self.coach.is_unreadable(&j.id) {
+                if !a.closer_tried && !self.notes.is_unreadable(&j.id) {
                     let more = Some((a, More::Closer));
-                    out.push((near, Job { more, ..j.clone() }));
+                    out.push(((near, usize::MAX), Job { more, ..j.clone() }));
                 }
             }
         }
@@ -183,9 +185,10 @@ impl Viewer {
     }
 
     /// Changes when there may be something new to score.
-    pub fn scored_key(&self) -> [u64; 4] {
+    pub fn scored_key(&self) -> [u64; 5] {
         [
-            self.coach.generation,
+            self.cull.generation,
+            self.notes.generation,
             self.analysis.generation,
             self.sort_generation,
             self.lib.photos.len() as u64,
@@ -197,7 +200,7 @@ impl Viewer {
         let photos = self.lib.photos.iter();
         let done = photos.filter(|p| {
             let id = id(p);
-            self.coach.get(&id).is_some() || self.coach.is_unreadable(&id)
+            self.notes.get(&id).is_some() || self.notes.is_unreadable(&id)
         });
         (done.count(), self.lib.photos.len())
     }
@@ -205,7 +208,7 @@ impl Viewer {
     /// Nothing is left to score.
     pub fn scores_complete(&self) -> bool {
         self.ready
-            && self.coach.is_ready()
+            && self.notes.is_ready()
             && self.analysis.complete()
             && self.score_jobs().is_empty()
     }
@@ -222,10 +225,10 @@ impl Viewer {
                 .collect();
             let seen: Vec<(usize, Assessed)> = photos
                 .iter()
-                .filter_map(|(p, id)| Some((p.id, *self.coach.get(id)?)))
+                .filter_map(|(p, id)| Some((p.id, *self.notes.get(id)?)))
                 .collect();
             for (p, id) in &photos {
-                if self.coach.is_unreadable(id) {
+                if self.notes.is_unreadable(id) {
                     out.insert(p.id, 0.0);
                 }
             }
@@ -245,14 +248,29 @@ impl Viewer {
 
     /// A photo's quality score and its parts, once measured.
     pub fn quality(&self, i: usize) -> Option<(u8, Parts)> {
-        let parts = self.coach.get(&id(self.lib.photos.get(i)?))?.parts();
+        let parts = self.notes.get(&id(self.lib.photos.get(i)?))?.parts();
         Some((parts.score()?, parts))
+    }
+
+    /// The head in photo `i`, if it was found: middle and half its size, as fractions of the
+    /// frame ([`Assessed::head`]).
+    pub fn head(&self, i: usize) -> Option<[f32; 3]> {
+        self.notes.get(&id(self.lib.photos.get(i)?))?.head
+    }
+
+    /// Whether photo `i`'s sharpness was measured on the head.
+    pub fn is_on_head(&self, i: usize) -> bool {
+        self.lib
+            .photos
+            .get(i)
+            .and_then(|p| self.notes.get(&id(p)))
+            .is_some_and(|a| a.on_head)
     }
 
     /// Whether Autopick decided a photo and the user has not since.
     pub fn is_auto(&self, i: usize) -> bool {
         self.lib.photos.get(i).is_some_and(|p| {
-            self.coach.auto(&id(p)).is_some_and(|picked| {
+            self.notes.auto(&id(p)).is_some_and(|picked| {
                 self.cull.decision(p)
                     == Some(if picked {
                         Decision::Pick
@@ -268,7 +286,7 @@ impl Viewer {
     pub(super) fn apply_edits(&mut self, edits: Vec<(PhotoKey, Edit)>, all: &[Photo]) {
         for (k, e) in &edits {
             if matches!(e, Edit::Decide(_)) {
-                self.coach.clear_auto(&key_id(k));
+                self.notes.clear_auto(&key_id(k));
             }
         }
         self.cull.apply(edits, all);
@@ -280,7 +298,7 @@ impl Viewer {
         let frames = self.analysis.burst_frames(i);
         let seen: Option<Vec<(usize, Assessed)>> = frames
             .into_iter()
-            .map(|j| Some((j, *self.coach.get(&id(self.lib.photos.get(j)?))?)))
+            .map(|j| Some((j, *self.notes.get(&id(self.lib.photos.get(j)?))?)))
             .collect();
         seen?
             .into_iter()
@@ -292,12 +310,12 @@ impl Viewer {
 
     /// Passes on how well the animal is in focus, at most once a second while it streams in.
     pub(super) fn focus_tick(&mut self, ctx: &egui::Context) {
-        let from = [self.coach.generation, self.analysis.generation];
+        let from = [self.notes.generation, self.analysis.generation];
         if let Some((f, at)) = self.focus_from {
             if f == from {
                 return;
             }
-            if at.elapsed() < Duration::from_secs(1) && self.coach.is_running() {
+            if at.elapsed() < Duration::from_secs(1) && self.notes.is_running() {
                 ctx.request_repaint_after(Duration::from_secs(1));
                 return;
             }
@@ -316,7 +334,7 @@ impl Viewer {
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                let seen = self.coach.get(&id(p));
+                let seen = self.notes.get(&id(p));
                 Frame {
                     // A photo not placed yet stands alone.
                     moment: self.analysis.place(i).map_or(usize::MAX - i, |a| a.moment),
@@ -346,34 +364,34 @@ impl Viewer {
         }
         let picked = auto.iter().filter(|a| a.1).count();
         let counts = (picked, auto.len() - picked);
-        self.coach.set_auto(auto);
+        self.notes.set_auto(auto);
         let all = self.all_photos();
         self.cull.apply(edits, &all);
         counts
     }
 
     /// The report on what is measured so far; worked out again only when something changed.
-    pub fn coach_report(&mut self) -> Arc<Report> {
+    pub fn notes_report(&mut self) -> Arc<Report> {
         let key = [
-            self.coach.generation,
+            self.notes.generation,
             self.cull.generation,
             self.analysis.generation,
             self.sort_generation,
         ];
-        if let Some((k, r)) = &self.coach_report
+        if let Some((k, r)) = &self.notes_report
             && *k == key
         {
             return Arc::clone(r);
         }
         let shots = self.shots();
-        let mut chosen = self.coached();
+        let mut chosen = self.noted();
         chosen.sort_unstable();
         #[allow(clippy::cast_possible_truncation)] // fractions
         let photos: Vec<report::Photo<'_>> = chosen
             .into_iter()
             .filter_map(|index| {
-                let job = self.coach_job(index, false)?;
-                let seen = *self.coach.get(&job.id)?;
+                let job = self.notes_job(index, false)?;
+                let seen = *self.notes.get(&job.id)?;
                 let focus = job.focus;
                 Some(report::Photo {
                     index,
@@ -398,19 +416,19 @@ impl Viewer {
             .unwrap_or_default();
         (r.summary.kept, r.summary.decided) = self.decided();
         let r = Arc::new(r);
-        self.coach_report = Some((key, Arc::clone(&r)));
+        self.notes_report = Some((key, Arc::clone(&r)));
         r
     }
 
     /// Example photos to decode for the lessons.
-    pub fn coach_pictures(&self, r: &Report) -> Vec<(usize, Job, Option<[f32; 4]>)> {
+    pub fn notes_pictures(&self, r: &Report) -> Vec<(usize, Job, Option<[f32; 4]>)> {
         r.lessons
             .iter()
             .flat_map(|l| &l.examples)
-            .filter(|i| !self.coach.pictures.contains_key(i))
+            .filter(|i| !self.notes.pictures.contains_key(i))
             .filter_map(|&i| {
-                let job = self.coach_job(i, false)?;
-                let animal = self.coach.get(&job.id).and_then(|a| a.animal);
+                let job = self.notes_job(i, false)?;
+                let animal = self.notes.get(&job.id).and_then(|a| a.animal);
                 Some((i, job, animal))
             })
             .collect()

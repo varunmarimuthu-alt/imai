@@ -112,6 +112,8 @@ pub struct EncoderSpec {
     pub logit_scale: f32,
     /// Its weights are int8: fast on a processor, very slow on a graphics card.
     pub int8: bool,
+    /// It also says what is in each part of the picture, for finding heads ([`crate::head`]).
+    pub patches: bool,
 }
 
 /// The animal detector (`MegaDetector`).
@@ -332,6 +334,7 @@ fn encoder(c: &Value) -> Result<EncoderSpec, IdError> {
         logit_scale,
         // Packs before v3 do not say; their encoder is int8 too.
         int8: c.get("precision").and_then(Value::as_str) != Some("fp32"),
+        patches: c.get("patches").and_then(Value::as_str) == Some(crate::head::PATCHES),
     })
 }
 

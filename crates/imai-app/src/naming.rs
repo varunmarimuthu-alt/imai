@@ -324,7 +324,7 @@ pub trait Models: Send + Sync {
     /// Why it cannot, in words for the user.
     fn species(&self) -> Result<SpeciesList, String>;
 
-    /// Loads only what finds the animal, for the coach.
+    /// Loads only what finds the animal, for Field Notes.
     ///
     /// # Errors
     /// Why it cannot, in words for the user.
@@ -387,7 +387,8 @@ impl Models for Installed {
         Finder::load(
             &installed_pack()?,
             &imai_id::onnx::OnnxLoader {
-                threads: spare_threads(),
+                // Runs while the user culls: half of the processor stays free for that.
+                threads: spare_threads().div_ceil(2),
                 ..Default::default()
             },
         )

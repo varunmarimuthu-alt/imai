@@ -20,15 +20,24 @@ pub struct Facets {
     pub lens: Option<String>,
     /// Capture time from and to, in seconds (as [`crate::analysis::captured_seconds`]).
     pub time: Option<(f64, f64)>,
+    /// Quality score from and to, inclusive. Photos without a score are not shown.
+    pub score: Option<(u8, u8)>,
+    /// The weakest first, by score, instead of by capture time; those without a score last.
+    pub weakest_first: bool,
 }
 
 impl Facets {
     /// Whether any filter is set.
     pub fn any(&self) -> bool {
-        self.iso.is_some() || self.lens.is_some() || self.time.is_some()
+        self.iso.is_some() || self.lens.is_some() || self.time.is_some() || self.by_score()
     }
 
-    /// Whether a photo passes. A photo without the property passes only when that filter is
+    /// Whether what is shown depends on the scores.
+    pub fn by_score(&self) -> bool {
+        self.score.is_some() || self.weakest_first
+    }
+
+    /// Whether a photo passes, but for its score. A photo without the property passes only when that filter is
     /// off.
     pub fn matches(&self, p: &Photo) -> bool {
         let m = p

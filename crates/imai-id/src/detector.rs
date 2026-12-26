@@ -9,6 +9,7 @@
 
 use crate::IdError;
 use crate::engine::ModelLoader;
+use crate::head::{Head, HeadFinder, around};
 use crate::image::{Box4, Rgb, letterbox};
 use crate::model::{Model, Tensor, output};
 use crate::pack::{DetectorSpec, Pack};
@@ -179,19 +180,49 @@ pub fn detect(
     Ok(Seen { animals, person })
 }
 
-/// Only the detector, for finding the animal without naming it.
+/// What a [`Finder`] found, in the photo's pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Found {
+    /// The animal.
+    pub animal: Option<Box4>,
+    /// Its head.
+    pub head: Option<Head>,
+}
+
+/// Finds the animal and its head, without naming it.
 pub struct Finder {
     model: Box<dyn Model>,
     spec: DetectorSpec,
+    head: Option<HeadFinder>,
 }
+
+/// Room around an animal when looking for its head, as times its size.
+const ROOM: f64 = 1.1;
+/// The same around where the animal was in the photo before.
+const ROOM_AFTER: f64 = 1.6;
+/// How sure a head must be to say that the animal is still there…
+const STILL_THERE: f32 = 1.0;
+/// …and when nothing else says there is an animal.
+const ALONE: f32 = 1.5;
 
 impl Finder {
     /// From parts (tests, and [`Finder::load`]).
     pub fn new(model: Box<dyn Model>, spec: DetectorSpec) -> Self {
-        Self { model, spec }
+        Self {
+            model,
+            spec,
+            head: None,
+        }
     }
 
-    /// Loads the installed pack's detector.
+    /// With a head finder.
+    #[must_use]
+    pub fn with_head(mut self, head: HeadFinder) -> Self {
+        self.head = Some(head);
+        self
+    }
+
+    /// Loads the installed pack's detector, and its head finder if it has one.
     ///
     /// # Errors
     /// If the pack has none or it cannot be read.
@@ -202,7 +233,97 @@ impl Finder {
             .clone()
             .ok_or_else(|| IdError::Pack("the pack has no detector".into()))?;
         let model = loader.load(&pack.path(&spec.file), &spec.input, false)?;
-        Ok(Self { model, spec })
+        let mut out = Self::new(model, spec);
+        let encoder = &pack.manifest.encoder;
+        if encoder.patches {
+            let path = pack.path(&encoder.file);
+            match loader.load(&path, &encoder.input, encoder.int8) {
+                Ok(m) => out = out.with_head(HeadFinder::new(m, encoder.clone())),
+                Err(e) => tracing::warn!("heads are not looked for: {e}"),
+            }
+        }
+        Ok(out)
+    }
+
+    /// The animal the photographer meant and its head. `focus` as in [`Finder::find`]; `before`
+    /// is what was found in the frame before of the same burst, if any: then the head is looked
+    /// for near there first, several times faster than looking for the animal anew.
+    ///
+    /// # Errors
+    /// If a model fails.
+    pub fn look(
+        &mut self,
+        img: &Rgb,
+        focus: Option<(f64, f64)>,
+        before: Option<Found>,
+    ) -> Result<Found, IdError> {
+        if let Some(found) = self.still_there(img, before)? {
+            return Ok(found);
+        }
+        let animal = self.find(img, focus)?;
+        let Some(finder) = &mut self.head else {
+            return Ok(Found { animal, head: None });
+        };
+        if let Some(b) = animal {
+            let (at, side) = around(b, ROOM);
+            let head = finder.find(img, at, side)?;
+            return Ok(Found { animal, head });
+        }
+        // The detector knows few insects: perhaps there is a head all the same. First in the
+        // whole photo, then closer.
+        #[allow(clippy::cast_precision_loss)] // image sizes
+        let (w, h) = (img.width as f64, img.height as f64);
+        let (at, side) = around((0.0, 0.0, w, h), 1.0);
+        let sure = |h: &Head| h.score >= ALONE;
+        let Some(far) = finder.find(img, at, side)?.filter(sure) else {
+            return Ok(Found::default());
+        };
+        let near = side / 3.0;
+        let at = (far.x - near / 2.0, far.y - near / 2.0);
+        let head = finder.find(img, at, near)?.filter(sure).or(Some(far));
+        Ok(Found { animal: None, head })
+    }
+
+    /// The animal where it was before, moved as its head has moved.
+    #[allow(clippy::many_single_char_names)] // places in the photo
+    fn still_there(&mut self, img: &Rgb, before: Option<Found>) -> Result<Option<Found>, IdError> {
+        let Some(Found {
+            animal: Some(b),
+            head: Some(was),
+        }) = before
+        else {
+            return Ok(None);
+        };
+        let Some(finder) = &mut self.head else {
+            return Ok(None);
+        };
+        let ((x, y), side) = around(b, ROOM_AFTER);
+        let Some(is) = finder.find(img, (x, y), side)? else {
+            return Ok(None);
+        };
+        // At the edge of where was looked, the animal may have gone further.
+        let edge = side / 10.0;
+        let inside = (x + edge..x + side - edge).contains(&is.x)
+            && (y + edge..y + side - edge).contains(&is.y);
+        // Much larger or smaller: something else, or it came closer.
+        if is.score < STILL_THERE || !inside || !(0.6..1.7).contains(&(is.r / was.r.max(1.0))) {
+            return Ok(None);
+        }
+        #[allow(clippy::cast_precision_loss)] // image sizes
+        let (w, h) = (img.width as f64, img.height as f64);
+        let (dx, dy) = (is.x - was.x, is.y - was.y);
+        let moved = (
+            (b.0 + dx).clamp(0.0, w),
+            (b.1 + dy).clamp(0.0, h),
+            (b.2 + dx).clamp(0.0, w),
+            (b.3 + dy).clamp(0.0, h),
+        );
+        Ok(
+            (moved.2 - moved.0 > 2.0 && moved.3 - moved.1 > 2.0).then_some(Found {
+                animal: Some(moved),
+                head: Some(is),
+            }),
+        )
     }
 
     /// The animal the photographer meant, in the photo's pixels. `focus` as fractions of the

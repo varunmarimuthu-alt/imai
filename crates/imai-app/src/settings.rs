@@ -119,6 +119,8 @@ pub struct Settings {
     pub learn: bool,
     /// Score every photo in the background.
     pub score: bool,
+    /// Field Notes open by themselves once every photo is decided.
+    pub notes_when_done: bool,
     /// Autopick is offered: off unless turned on, as the user decides.
     pub autopick: bool,
     /// What Autopick picks.
@@ -196,7 +198,7 @@ impl Default for Settings {
             theme: ThemeSetting::System,
             cache_mb: 0,
             read_ahead: 3,
-            standalone_jpegs: StandaloneJpegs::All,
+            standalone_jpegs: StandaloneJpegs::default(),
             recursive: false,
             auto_advance: true,
             panels: BTreeMap::new(),
@@ -223,6 +225,7 @@ impl Default for Settings {
             ai: crate::ai::AiChoice::default(),
             learn: true,
             score: true,
+            notes_when_done: true,
             autopick: false,
             autopick_rules: imai_vision::autopick::Rules::default(),
         }

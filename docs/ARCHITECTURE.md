@@ -109,11 +109,11 @@ and `remove_own` (Imai's recorded files only, refused if changed since), `append
   Names window; Stop ends it after the moment in hand. The models are let go when it ends.
   Names are kept in Imai's settings folder (`names/`). `imai-species` reads the species lists
   for the search field.
-- **Coach** (`imai-coach`, `imai_app::coach`): finds the animal (`imai_id::detector::Finder`)
+- **Field Notes** (`imai-notes`, `imai_app::notes`): finds the animal (`imai_id::detector::Finder`)
   and measures it (`imai_vision::clarity`) in at most 400 decided photos, drawn by lot from the
-  session; `coach::report` turns that into charts and lessons with plain arithmetic.
-  `imai-coach-pictures` decodes the example pictures. Stop ends it after the photo in hand.
-- **Quality scores** (`app/score.rs`, on the same `imai-coach` thread): once the sharpness is
+  session; `notes::report` turns that into charts and lessons with plain arithmetic.
+  `imai-notes-pictures` decodes the example pictures. Stop ends it after the photo in hand.
+- **Quality scores** (`app/score.rs`, on the same `imai-notes` thread): once the sharpness is
   measured, every photo is measured for its score (`imai_vision::quality`), nearest to the photo
   shown first. The window tells the worker once a second what comes next, and makes it wait while
   the photo on screen is decoded. The best frames of each moment are compared again at full size,

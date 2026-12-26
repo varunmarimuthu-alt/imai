@@ -25,7 +25,7 @@ Imai 2 is a rewrite in Rust for Windows and Linux (macOS later), now in beta: it
   session scorecard, card import with a backup, and a layout you resize by dragging edges.
 - **Names for your picks (Ctrl+N):** species suggested on your computer, confirmed by you, and
   sorted into folders if you like.
-- **A quality score out of 100** for every photo, and **the Coach (Ctrl+T)**: what cost you
+- **A quality score out of 100** for every photo, and **Field Notes (Ctrl+T)**: what cost you
   photos, and what to try next time. ISO is shown, never counted.
 - **Autopick, only if you turn it on:** Imai picks and rejects by the score when you ask, and one
   Ctrl+Z takes it back.

@@ -1,15 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The coach: after culling, what the photos say about how they were taken. [`assess`] measures
+//! Field Notes: after culling, what the photos say about how they were taken. [`assess`] measures
 //! kept and rejected photos on a worker thread, [`report`] turns that into charts and lessons.
 //! Everything stays on this computer; photos are only read.
 //!
 //! The same worker measures every photo in the background for its quality score, the best in
 //! focus of each burst, and Autopick (see `app/score.rs`).
 //!
-//! What was measured is kept in Imai's settings folder (`coach/coach-<hash>.json`), and a line
-//! per session in `coach/history.json`, to show progress.
+//! What was measured is kept in Imai's settings folder (`notes/notes-<hash>.json`), and a line
+//! per session in `notes/history.json`, to show progress.
 
 pub mod assess;
 pub mod report;
@@ -38,10 +38,10 @@ pub const MOST_RAW: usize = 60;
 /// The side of an example picture.
 pub const EXAMPLE_PX: usize = 220;
 
-const FOLDER: &str = "coach";
+const FOLDER: &str = "notes";
 const HISTORY: &str = "history.json";
 /// Changed when the measurements would come out differently.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Record {
@@ -121,9 +121,9 @@ const TELL_EVERY: Duration = Duration::from_secs(1);
 
 type Pictures = Receiver<(usize, Option<Rgb>)>;
 
-/// The coach of an open folder.
+/// Field Notes of an open folder.
 #[derive(Default)]
-pub struct Coach {
+pub struct Notes {
     root: String,
     photos: BTreeMap<String, Assessed>,
     /// Could not be read, so not tried again while the folder is open.
@@ -141,9 +141,9 @@ pub struct Coach {
     picture_rx: Option<Pictures>,
 }
 
-impl Coach {
+impl Notes {
     fn file(root: &Path) -> String {
-        crate::session::record_name(root).replacen("session-", "coach-", 1)
+        crate::session::record_name(root).replacen("session-", "notes-", 1)
     }
 
     /// Starts reading what was measured before, once.
@@ -240,20 +240,24 @@ impl Coach {
         let (s, m, total) = (Arc::clone(&shared), Arc::clone(&models.0), jobs.len());
         shared.put(jobs);
         let spawned = std::thread::Builder::new()
-            .name("imai-coach".into())
+            .name("imai-notes".into())
             .spawn(move || {
-                let mut finder = match m.finder() {
-                    Ok(f) => Some(f),
-                    Err(e) => {
-                        let _ = tx.send(Msg::NoFinder(e));
-                        if animals_only {
-                            return;
-                        }
-                        None
-                    }
-                };
+                // Loaded with the first photo that needs it.
+                let (mut finds, mut asked) = (None, false);
                 while let Some(job) = s.next() {
-                    let seen = assess::assess(&bytes, mode, &job, finder.as_mut());
+                    if job.more.is_none() && !asked {
+                        asked = true;
+                        match m.finder() {
+                            Ok(f) => finds = Some(assess::Seer::new(f)),
+                            Err(e) => {
+                                let _ = tx.send(Msg::NoFinder(e));
+                                if animals_only {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let seen = assess::assess(&bytes, mode, &job, finds.as_mut());
                     if tx.send(Msg::One(job.id, seen)).is_err() {
                         return;
                     }
@@ -264,7 +268,7 @@ impl Coach {
             });
         match spawned {
             Ok(_) => {
-                tracing::info!(op = "coach", photos = total, "measuring started");
+                tracing::info!(op = "notes", photos = total, "measuring started");
                 self.running = Some(Running {
                     rx,
                     shared,
@@ -272,7 +276,7 @@ impl Coach {
                     done: 0,
                 });
             }
-            Err(e) => tracing::error!(op = "coach", error = %e, "worker not started"),
+            Err(e) => tracing::error!(op = "notes", error = %e, "worker not started"),
         }
     }
 
@@ -320,7 +324,7 @@ impl Coach {
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
-                        tracing::info!(op = "coach", done = r.done, "measuring ended");
+                        tracing::info!(op = "notes", done = r.done, "measuring ended");
                         self.running = None;
                         break;
                     }
@@ -333,7 +337,7 @@ impl Coach {
                     Ok((i, img)) => {
                         let t = img.map(|img| {
                             ctx.load_texture(
-                                format!("coach-{i}"),
+                                format!("notes-{i}"),
                                 egui::ColorImage::from_rgb([img.width, img.height], &img.pixels),
                                 egui::TextureOptions::LINEAR,
                             )
@@ -363,7 +367,7 @@ impl Coach {
         }
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
-            .name("imai-coach-pictures".into())
+            .name("imai-notes-pictures".into())
             .spawn(move || {
                 for (i, job, animal) in want {
                     let img = assess::example(&bytes, mode, &job, animal, EXAMPLE_PX);
@@ -474,7 +478,7 @@ impl History {
         if self.reading.is_some() || !self.asked || s.told < report::ENOUGH || s.day.is_empty() {
             return;
         }
-        let key = format!("{} {}", Coach::file(root), s.day);
+        let key = format!("{} {}", Notes::file(root), s.day);
         if self.sessions.get(&key) == Some(&s) {
             return;
         }

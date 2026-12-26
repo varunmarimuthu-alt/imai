@@ -192,9 +192,9 @@ and the lowest score (60). Ctrl+K then shows what it would do, and does it when 
 
 Its photos are marked "Auto" until you decide them yourself. One Ctrl+Z takes it all back.
 
-## 5b. The coach
+## 5b. Field Notes
 
-Opens after a save, or with Ctrl+T. The scorecard says what was kept; the coach says why the
+Opens after a save, or with Ctrl+T. The scorecard says what was kept; Field Notes says why the
 rest was lost and what to try next.
 
 - **Focus or movement.** A soft animal is told from a smeared one by its edges: defocus softens

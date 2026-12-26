@@ -67,7 +67,7 @@ fn open(root: &Path, settings: &Path, change: impl Fn(&mut ImaiApp)) -> Harness<
 fn scored(h: &mut Harness<'_, ImaiApp>) {
     pump(h, |h| {
         let v = h.state().viewer.as_ref().unwrap();
-        v.scores_complete() && !v.coach.is_running()
+        v.scores_complete() && !v.notes.is_running()
     });
     for _ in 0..3 {
         h.step();
@@ -110,7 +110,7 @@ fn every_photo_is_scored_while_culling_and_the_best_in_focus_is_marked() {
     drop(h);
     let mut h = open(&root, settings.path(), |_| {});
     pump(&mut h, |h| {
-        h.state().viewer.as_ref().unwrap().coach.is_ready()
+        h.state().viewer.as_ref().unwrap().notes.is_ready()
     });
     assert_eq!(h.state().viewer.as_ref().unwrap().scored(), (12, 12));
     h.state_mut().finish();
@@ -196,7 +196,7 @@ fn autopick_shows_what_it_will_do_leaves_the_users_moments_alone_and_is_undone_a
 }
 
 #[test]
-fn the_coach_only_adds_what_the_scores_left_out() {
+fn the_notes_only_adds_what_the_scores_left_out() {
     let (_tmp, root) = folder();
     let settings = tempfile::tempdir().unwrap();
     let mut h = open(&root, settings.path(), |a| a.settings.autopick = true);
@@ -206,14 +206,14 @@ fn the_coach_only_adds_what_the_scores_left_out() {
     h.key_press(Key::Escape);
     h.step();
     let v = h.state_mut().viewer.as_mut().unwrap();
-    let (jobs, _) = v.coach_jobs();
+    let (jobs, _) = v.notes_jobs();
     assert!(!jobs.is_empty() && jobs.iter().all(|j| j.more.is_some()));
     let best = v.analysis.suggested_in(4);
     let scores: Vec<_> = (0..12).map(|i| v.quality(i)).collect();
-    h.state_mut().open_coach();
+    h.state_mut().open_notes();
     pump(&mut h, |h| {
         let v = h.state_mut().viewer.as_mut().unwrap();
-        v.coach_jobs().0.is_empty() && !v.coach.is_running()
+        v.notes_jobs().0.is_empty() && !v.notes.is_running()
     });
     h.get_by_label_contains("decided by Autopick, not by you");
     h.key_press(Key::Escape);
@@ -225,7 +225,7 @@ fn the_coach_only_adds_what_the_scores_left_out() {
 
 #[test]
 fn a_photo_that_cannot_be_read_again_does_not_hold_up_the_scores() {
-    use imai_app::coach::assess::{Job, More, assess};
+    use imai_app::notes::assess::{Job, More, assess};
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("DSC_0001.JPG");
     std::fs::write(&path, photo("sharp", 1)).unwrap();
@@ -234,6 +234,7 @@ fn a_photo_that_cannot_be_read_again_does_not_hold_up_the_scores() {
     let mut job = Job {
         id: "one".into(),
         path: path.clone(),
+        moment: 0,
         focus: Some((0.5, 0.5)),
         raw: false,
         more: None,
