@@ -109,7 +109,7 @@ fn fs(o: Out) -> @location(0) vec4<f32> {
     if (max(c.r, max(c.g, c.b)) >= u.levels.x) { return u.colour; }
     if (max(c.r, max(c.g, c.b)) > u.levels.y) { discard; }
     // The last way out returns a colour: Direct3D's compiler refuses a function that ends in
-    // "discard".
+    // a discard.
     return u.shadow;
 }
 ";
