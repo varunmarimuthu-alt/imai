@@ -77,6 +77,8 @@ pub struct Settings {
     pub last_output: Option<String>,
     /// The last folder opened.
     pub last_input: Option<String>,
+    /// The folders of the searchable library.
+    pub library: Vec<String>,
     /// Copy on each decision (live) or only on Save (batch).
     pub save_mode: imai_cull::worker::SaveMode,
     /// Copy rejects into `Rejects/` too.
@@ -208,6 +210,7 @@ impl Default for Settings {
             panels: BTreeMap::new(),
             last_output: None,
             last_input: None,
+            library: Vec::new(),
             save_mode: imai_cull::worker::SaveMode::Live,
             copy_rejects: false,
             import_working: None,

@@ -18,6 +18,8 @@ pub enum Purpose {
     Save,
     /// Choose a folder for the Import window.
     Import(crate::import::Target),
+    /// Add a folder to the searchable library.
+    Library,
 }
 
 impl Purpose {
@@ -28,6 +30,7 @@ impl Purpose {
             Self::Card => "Open card",
             Self::Save => "Save keepers to",
             Self::Import(t) => t.title(),
+            Self::Library => "Add a folder to the library",
         }
     }
 
@@ -37,6 +40,7 @@ impl Purpose {
             Self::Open | Self::Card => "Open",
             Self::Save => "Save here",
             Self::Import(_) => "Use this folder",
+            Self::Library => "Add",
         }
     }
 }

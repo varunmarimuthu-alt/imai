@@ -168,6 +168,10 @@ impl Viewer {
         if let Some(eye) = self.eye(self.cur).text() {
             rows.push(("Eye", eye.to_owned()));
         }
+        let doing = crate::finder::doing_text(self.doing(self.cur));
+        if !doing.is_empty() {
+            rows.push(("Behaviour", doing));
+        }
         rows.push(("Sharpness", sharp));
         let frames = self.analysis.moment_frames(self.cur);
         if frames.len() > 1 {

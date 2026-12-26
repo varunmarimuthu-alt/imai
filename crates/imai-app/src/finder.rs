@@ -9,6 +9,7 @@
 //! (`search/search-<hash>.bin` in Imai's settings folder). Photos are only read. A search asks
 //! the same thread, so the window never waits.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -17,7 +18,7 @@ use std::time::Duration;
 
 use imai_id::image::Rgb;
 use imai_id::search::{DIMS, Doing, SearchModel, likeness, packed};
-use imai_raw::RawFile;
+use imai_raw::{RawFile, RgbImage};
 
 use crate::library::{self, StandaloneJpegs};
 use crate::naming::ModelsFrom;
@@ -53,6 +54,8 @@ struct Shelf {
     all: Option<usize>,
     /// Why it could not be listed.
     problem: Option<String>,
+    /// Not kept yet.
+    dirty: bool,
 }
 
 impl Shelf {
@@ -143,6 +146,8 @@ enum Ask {
 }
 
 enum Msg {
+    /// The model is there, and tells these of [`Doing`].
+    Ready(u8),
     Found(Question, Vec<Hit>),
     Problem(String),
     /// Something changed in the folders.
@@ -170,6 +175,12 @@ struct Shared {
     shelves: Mutex<Vec<Shelf>>,
 }
 
+impl Shared {
+    fn shelves(&self) -> std::sync::MutexGuard<'_, Vec<Shelf>> {
+        self.shelves.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// How far a folder has been read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reading {
@@ -193,10 +204,16 @@ pub struct Search {
     /// The answer to the last question.
     pub found: Option<(Question, Vec<Hit>)>,
     asked: Option<Question>,
+    /// Which of [`Doing`] can be told, once the model is there.
+    pub tells: Option<u8>,
+    /// The found photos' pictures, once decoded.
+    pub pictures: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    picture_rx: Option<Receiver<(PathBuf, Option<RgbImage>)>>,
 }
 
 impl Search {
-    /// Makes the library these folders. Starts the worker with the first one.
+    /// Makes the library these folders, and looks for photos that are new in them. Starts the
+    /// worker with the first one.
     pub fn set_folders(
         &mut self,
         folders: &[PathBuf],
@@ -204,8 +221,9 @@ impl Search {
         store: &Store,
         repaint: Arc<dyn Fn() + Send + Sync>,
     ) {
-        if self.folders == folders {
-            return;
+        for gone in self.folders.iter().filter(|f| !folders.contains(f)) {
+            // Nothing is kept of a folder the user took out.
+            store.save(Some(FOLDER), &Shelf::file(gone), Vec::new());
         }
         self.folders = folders.to_vec();
         if self.worker.is_none() && !folders.is_empty() {
@@ -214,6 +232,31 @@ impl Search {
         if let Some(w) = &self.worker {
             let _ = w.ask.send(Ask::Folders(folders.to_vec()));
         }
+        // What was found may be in a folder taken out.
+        self.asked = None;
+        self.found = None;
+    }
+
+    /// Whether it was started, that is whether the user opened the search window.
+    pub fn is_started(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    /// Keeps what was read since the last time (Imai is closing).
+    pub fn finish(&mut self, store: &Store) {
+        let Some(w) = self.worker.take() else { return };
+        w.shared.stop.store(true, Ordering::Relaxed);
+        for f in w.shared.shelves().iter_mut().filter(|f| f.dirty) {
+            f.dirty = false;
+            store.save(Some(FOLDER), &Shelf::file(&f.root), f.to_bytes());
+        }
+    }
+
+    /// Whether the reading waits for the user's culling.
+    pub fn is_held(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(|w| w.shared.hold.load(Ordering::Relaxed))
     }
 
     /// Makes the reading wait while the user culls.
@@ -249,12 +292,8 @@ impl Search {
         let Some(w) = &self.worker else {
             return Vec::new();
         };
-        let shelves = w
-            .shared
-            .shelves
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        shelves
+        w.shared
+            .shelves()
             .iter()
             .map(|s| Reading {
                 root: s.root.clone(),
@@ -266,16 +305,28 @@ impl Search {
     }
 
     /// Takes in what the worker has done, and keeps its records.
-    pub fn poll(&mut self, store: &Store) {
+    pub fn poll(&mut self, ctx: &egui::Context, store: &Store) {
+        self.take_pictures(ctx);
         let Some(w) = &self.worker else { return };
         loop {
             match w.rx.try_recv() {
                 Ok(Msg::Found(q, hits)) => {
                     if self.asked.as_ref() == Some(&q) {
+                        let wanted: Vec<PathBuf> = hits.iter().map(|h| h.path.clone()).collect();
+                        self.pictures.retain(|p, _| wanted.contains(p));
+                        let c = ctx.clone();
+                        self.picture_rx = decode(
+                            wanted
+                                .into_iter()
+                                .filter(|p| !self.pictures.contains_key(p))
+                                .collect(),
+                            move || c.request_repaint(),
+                        );
                         self.found = Some((q, hits));
                     }
                 }
                 Ok(Msg::Problem(why)) => self.problem = Some(why),
+                Ok(Msg::Ready(tells)) => self.tells = Some(tells),
                 Ok(Msg::Changed) => {}
                 Ok(Msg::Keep(name, bytes)) => store.save(Some(FOLDER), &name, bytes),
                 Err(TryRecvError::Empty) => return,
@@ -286,6 +337,57 @@ impl Search {
             }
         }
     }
+
+    fn take_pictures(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.picture_rx else { return };
+        loop {
+            match rx.try_recv() {
+                Ok((path, img)) => {
+                    let t = img.map(|img| {
+                        let size = [img.width as usize, img.height as usize];
+                        ctx.load_texture(
+                            "library-photo",
+                            egui::ColorImage::from_rgb(size, &img.pixels),
+                            egui::TextureOptions::LINEAR,
+                        )
+                    });
+                    self.pictures.insert(path, t);
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    self.picture_rx = None;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// The size found photos are shown at, at most.
+const PICTURE: (u32, u32) = (320, 240);
+
+/// Decodes pictures on a worker thread, until the answer is no longer wanted.
+fn decode(
+    paths: Vec<PathBuf>,
+    repaint: impl Fn() + Send + 'static,
+) -> Option<Receiver<(PathBuf, Option<RgbImage>)>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("imai-library-pictures".into())
+        .spawn(move || {
+            for p in paths {
+                let img = RawFile::open(&p)
+                    .and_then(|f| f.decode_thumbnail(PICTURE))
+                    .ok();
+                if tx.send((p, img)).is_err() {
+                    return;
+                }
+                repaint();
+            }
+        })
+        .map_err(|e| tracing::error!(op = "library", error = %e, "pictures not decoded"))
+        .ok()?;
+    Some(rx)
 }
 
 fn start(
@@ -300,8 +402,11 @@ fn start(
     std::thread::Builder::new()
         .name("imai-library".into())
         .spawn(move || {
-            let mut model = match models.search() {
-                Ok(m) => m,
+            let mut model = match models.search(true) {
+                Ok(m) => {
+                    let _ = tx.send(Msg::Ready(m.tells()));
+                    m
+                }
                 Err(e) => {
                     let _ = tx.send(Msg::Problem(e));
                     repaint();
@@ -331,17 +436,20 @@ fn work(
 ) {
     // Photos still to read, the last first.
     let mut todo: Vec<(PathBuf, library::Photo)> = Vec::new();
+    let mut unlisted: Vec<PathBuf> = Vec::new();
     let mut unsaved = 0;
     while !s.stop.load(Ordering::Relaxed) {
         // Questions come before reading.
-        let ask = if todo.is_empty() {
+        let ask = if todo.is_empty() && unlisted.is_empty() {
             asked.recv_timeout(Duration::from_millis(200)).ok()
         } else {
             asked.try_recv().ok()
         };
         match ask {
             Some(Ask::Folders(folders)) => {
-                todo = shelve(s, model, &folders, read);
+                shelve(s, model, &folders, read);
+                todo.clear();
+                unlisted = folders;
                 if !tell(Msg::Changed) {
                     return;
                 }
@@ -363,18 +471,28 @@ fn work(
             std::thread::sleep(Duration::from_millis(50));
             continue;
         }
+        if !unlisted.is_empty() {
+            let root = unlisted.remove(0);
+            // The folder added first is read first.
+            todo.splice(0..0, list(s, &root));
+            if !tell(Msg::Changed) {
+                return;
+            }
+            continue;
+        }
         let Some((root, photo)) = todo.pop() else {
             continue;
         };
         let item = look(model, &photo);
         let last = todo.last().is_none_or(|(r, _)| *r != root);
-        let mut shelves = s.shelves.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut shelves = s.shelves();
         let Some(shelf) = shelves.iter_mut().find(|f| f.root == root) else {
             continue;
         };
         match item {
             Some(i) => {
                 shelf.items.push(i);
+                shelf.dirty = true;
                 unsaved += 1;
             }
             // Not counted among those to read: it cannot be.
@@ -382,6 +500,7 @@ fn work(
         }
         if unsaved >= SAVE_EVERY || (last && unsaved > 0) {
             unsaved = 0;
+            shelf.dirty = false;
             let (name, bytes) = (Shelf::file(&root), shelf.to_bytes());
             drop(shelves);
             if !tell(Msg::Keep(name, bytes)) {
@@ -396,57 +515,60 @@ fn work(
     }
 }
 
-/// Makes the shelves those of `folders`, and says which photos are still to read.
-fn shelve(
-    s: &Shared,
-    model: &SearchModel,
-    folders: &[PathBuf],
-    read: &Reader,
-) -> Vec<(PathBuf, library::Photo)> {
-    let mut todo = Vec::new();
-    let mut shelves = Vec::new();
+/// Makes the shelves those of `folders`, with what is known of them.
+fn shelve(s: &Shared, model: &SearchModel, folders: &[PathBuf], read: &Reader) {
+    let mut before = std::mem::take(&mut *s.shelves());
+    let mut now = Vec::new();
     for root in folders {
-        let mut shelf = read(FOLDER, &Shelf::file(root))
-            .and_then(|b| Shelf::from_bytes(root, &b))
-            .filter(|f| f.model == model.id)
-            .unwrap_or_else(|| Shelf {
-                root: root.clone(),
-                model: model.id.clone(),
-                ..Shelf::default()
-            });
-        match library::list(root, true) {
-            Ok(entries) => {
-                let photos = library::build(root, entries, StandaloneJpegs::All).photos;
-                shelf.all = Some(photos.len());
-                let there: std::collections::HashSet<(&str, u64)> =
-                    photos.iter().map(|p| (p.rel.as_str(), p.bytes)).collect();
-                // Gone from the folder, gone from the library.
-                shelf
-                    .items
-                    .retain(|i| there.contains(&(i.rel.as_str(), i.bytes)));
-                let known: std::collections::HashSet<(String, u64)> = shelf
-                    .items
-                    .iter()
-                    .map(|i| (i.rel.clone(), i.bytes))
-                    .collect();
-                todo.extend(
-                    photos
-                        .into_iter()
-                        .filter(|p| !known.contains(&(p.rel.clone(), p.bytes)))
-                        .rev()
-                        .map(|p| (root.clone(), p)),
-                );
-            }
-            // A drive that is not plugged in: what is known of it can still be found.
-            Err(e) => {
-                tracing::warn!(op = "library", error = %e, "a library folder is not there");
-                shelf.problem = Some("not there now".into());
-            }
-        }
-        shelves.push(shelf);
+        let known = before
+            .iter()
+            .position(|f| f.root == *root)
+            .map(|i| before.swap_remove(i))
+            .or_else(|| Shelf::from_bytes(root, &read(FOLDER, &Shelf::file(root))?))
+            .filter(|f| f.model == model.id);
+        now.push(known.unwrap_or_else(|| Shelf {
+            root: root.clone(),
+            model: model.id.clone(),
+            ..Shelf::default()
+        }));
     }
-    *s.shelves.lock().unwrap_or_else(PoisonError::into_inner) = shelves;
-    todo
+    *s.shelves() = now;
+}
+
+/// Lists a folder: which photos are still to read, the last first.
+fn list(s: &Shared, root: &Path) -> Vec<(PathBuf, library::Photo)> {
+    // Not with the shelves locked: a slow drive must not hold up the window.
+    let listed = library::list(root, true)
+        .map(|entries| library::build(root, entries, StandaloneJpegs::All).photos);
+    let mut shelves = s.shelves();
+    let Some(shelf) = shelves.iter_mut().find(|f| f.root == root) else {
+        return Vec::new();
+    };
+    let photos = match listed {
+        Ok(p) => p,
+        // A drive that is not plugged in: what is known of it can still be found.
+        Err(e) => {
+            tracing::warn!(op = "library", error = %e, "a library folder is not there");
+            shelf.problem = Some("not there now".into());
+            return Vec::new();
+        }
+    };
+    shelf.all = Some(photos.len());
+    shelf.problem = None;
+    let there: HashSet<(&str, u64)> = photos.iter().map(|p| (p.rel.as_str(), p.bytes)).collect();
+    // Gone from the folder, gone from the library.
+    let before = shelf.items.len();
+    let mut known: HashSet<(String, u64)> = HashSet::new();
+    shelf.items.retain(|i| {
+        there.contains(&(i.rel.as_str(), i.bytes)) && known.insert((i.rel.clone(), i.bytes))
+    });
+    shelf.dirty |= shelf.items.len() != before;
+    photos
+        .into_iter()
+        .filter(|p| !known.contains(&(p.rel.clone(), p.bytes)))
+        .rev()
+        .map(|p| (root.to_path_buf(), p))
+        .collect()
 }
 
 fn look(model: &mut SearchModel, photo: &library::Photo) -> Option<Item> {
@@ -493,7 +615,7 @@ fn names_in(text: &str) -> Vec<String> {
 fn find(s: &Shared, model: &mut SearchModel, q: &Question) -> Result<Vec<Hit>, imai_id::IdError> {
     let said = model.sentence(&q.text)?;
     let words = names_in(&q.text);
-    let shelves = s.shelves.lock().unwrap_or_else(PoisonError::into_inner);
+    let shelves = s.shelves();
     let mut hits: Vec<(f32, &Shelf, &Item)> = Vec::new();
     for shelf in shelves.iter() {
         for i in &shelf.items {

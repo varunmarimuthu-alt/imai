@@ -279,6 +279,12 @@ impl Viewer {
         seen.map_or(Eye::Unknown, |a| a.eye)
     }
 
+    /// What the animal in photo `i` does ([`imai_id::search::Doing::bit`]s).
+    pub fn doing(&self, i: usize) -> u8 {
+        let seen = self.lib.photos.get(i).and_then(|p| self.notes.get(&id(p)));
+        seen.and_then(|a| a.doing).unwrap_or(0)
+    }
+
     /// Whether photo `i`'s sharpness was measured on the head.
     pub fn is_on_head(&self, i: usize) -> bool {
         self.lib

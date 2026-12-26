@@ -239,7 +239,7 @@ fn a_photo_that_cannot_be_read_again_does_not_hold_up_the_scores() {
         raw: false,
         more: None,
     };
-    let seen = assess(&bytes, mode, &job, None).unwrap();
+    let seen = assess(&bytes, mode, &job, None, None).unwrap();
     assert!(seen.parts().score().is_some_and(|s| s > 75));
     std::fs::remove_file(&path).unwrap();
     // Not written down as tried: it is tried again when the card is back.
@@ -247,6 +247,6 @@ fn a_photo_that_cannot_be_read_again_does_not_hold_up_the_scores() {
         let mut seen = seen;
         seen.animal = Some([0.2, 0.2, 0.8, 0.8]);
         job.more = Some((seen, more));
-        assert_eq!(assess(&bytes, mode, &job, None), None);
+        assert_eq!(assess(&bytes, mode, &job, None, None), None);
     }
 }

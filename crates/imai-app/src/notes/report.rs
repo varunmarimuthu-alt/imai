@@ -40,6 +40,9 @@ pub struct Assessed {
     /// The eye at full size: only for the best frames and the picks.
     #[serde(default)]
     pub eye: Eye,
+    /// What the animal does ([`imai_id::search::Doing::bit`]s), if it was looked at for that.
+    #[serde(default)]
+    pub doing: Option<u8>,
     /// Highlights and shadows.
     pub light: Light,
     /// The head's middle and half its size, as fractions of the frame's width (x, size) and
@@ -929,6 +932,7 @@ mod tests {
                     closer: None,
                     closer_tried: false,
                     eye: Eye::Unknown,
+                    doing: None,
                     head: None,
                     on_head: false,
                     light: Light {

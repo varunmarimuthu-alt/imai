@@ -338,11 +338,11 @@ pub trait Models: Send + Sync {
     /// Why it cannot, in words for the user.
     fn finder(&self) -> Result<Finder, String>;
 
-    /// Loads the model that searches photos by words and tells what an animal does.
+    /// Loads the model that tells what an animal does and, `with_text`, searches photos by words.
     ///
     /// # Errors
     /// Why it cannot, in words for the user.
-    fn search(&self) -> Result<SearchModel, String> {
+    fn search(&self, _with_text: bool) -> Result<SearchModel, String> {
         Err("Searching by words is not installed.".into())
     }
 
@@ -426,7 +426,7 @@ impl Models for Installed {
         .map_err(|e| format!("The model that finds animals could not be started: {e}"))
     }
 
-    fn search(&self) -> Result<SearchModel, String> {
+    fn search(&self, with_text: bool) -> Result<SearchModel, String> {
         let models = imai_id::pack::installed_models_dir()
             .into_iter()
             .chain(imai_id::pack::bundled_models_dir())
@@ -439,7 +439,7 @@ impl Models for Installed {
                 threads: spare_threads().div_ceil(4),
                 device: Device::Cpu,
             },
-            true,
+            with_text,
         )
         .map_err(|e| format!("The search model could not be started: {e}"))
     }

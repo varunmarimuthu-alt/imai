@@ -317,6 +317,11 @@ impl SearchModel {
         numbers(text.as_mut(), &input).map(Some)
     }
 
+    /// Which of [`Doing`] it can tell, as [`Doing::bit`]s.
+    pub fn tells(&self) -> u8 {
+        self.tags.iter().fold(0, |bits, t| bits | t.doing.bit())
+    }
+
     /// What the animal in a photo does, from the photo's numbers, as [`Doing::bit`]s.
     pub fn doing(&self, photo: &[f32]) -> u8 {
         self.tags

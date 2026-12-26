@@ -5,6 +5,7 @@
 //! capture time.
 
 use imai_cull::book::{Decision, Edit};
+use imai_id::search::Doing;
 use imai_vision::assist::{self, Item, Warning};
 
 use super::Viewer;
@@ -22,6 +23,8 @@ pub struct Facets {
     pub time: Option<(f64, f64)>,
     /// Quality score from and to, inclusive. Photos without a score are not shown.
     pub score: Option<(u8, u8)>,
+    /// Only photos in which the animal does this.
+    pub doing: Option<Doing>,
     /// The weakest first, by score, instead of by capture time; those without a score last.
     pub weakest_first: bool,
 }
@@ -29,15 +32,15 @@ pub struct Facets {
 impl Facets {
     /// Whether any filter is set.
     pub fn any(&self) -> bool {
-        self.iso.is_some() || self.lens.is_some() || self.time.is_some() || self.by_score()
+        self.iso.is_some() || self.lens.is_some() || self.time.is_some() || self.by_notes()
     }
 
-    /// Whether what is shown depends on the scores.
-    pub fn by_score(&self) -> bool {
-        self.score.is_some() || self.weakest_first
+    /// Whether what is shown depends on what was measured for the scores.
+    pub fn by_notes(&self) -> bool {
+        self.score.is_some() || self.weakest_first || self.doing.is_some()
     }
 
-    /// Whether a photo passes, but for its score. A photo without the property passes only when that filter is
+    /// Whether a photo passes, but for its score and behaviour. A photo without the property passes only when that filter is
     /// off.
     pub fn matches(&self, p: &Photo) -> bool {
         let m = p

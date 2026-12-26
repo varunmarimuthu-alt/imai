@@ -245,6 +245,7 @@ impl Notes {
             .spawn(move || {
                 // Loaded with the first photo that needs it.
                 let (mut finds, mut asked) = (None, false);
+                let (mut tells, mut asked_tells) = (None, false);
                 let (mut photos, mut took) = (0u32, Duration::ZERO);
                 while let Some(job) = s.next() {
                     let needs_finder = job.more.is_none_or(|m| m.1 == assess::More::Closer);
@@ -260,9 +261,17 @@ impl Notes {
                             }
                         }
                     }
+                    if job.more.is_none() && !asked_tells {
+                        asked_tells = true;
+                        tells = m
+                            .search(false)
+                            .map_err(|e| tracing::info!(op = "notes", why = %e, "no behaviour"))
+                            .ok()
+                            .filter(|t| t.tells() != 0);
+                    }
                     let begun = Instant::now();
                     let whole = job.more.is_none();
-                    let seen = assess::assess(&bytes, mode, &job, finds.as_mut());
+                    let seen = assess::assess(&bytes, mode, &job, finds.as_mut(), tells.as_mut());
                     if whole {
                         photos += 1;
                         took += begun.elapsed();

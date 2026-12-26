@@ -17,6 +17,11 @@ impl ImaiApp {
         let start = match purpose {
             Purpose::Save => self.settings.last_output.clone(),
             Purpose::Open | Purpose::Card => self.settings.last_input.clone(),
+            // Where the sorted keepers are, most likely.
+            Purpose::Library => {
+                let s = &self.settings;
+                s.library.last().or(s.last_output.as_ref()).cloned()
+            }
             Purpose::Import(t) => self
                 .import
                 .as_ref()
@@ -184,7 +189,13 @@ impl ImaiApp {
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if picker.purpose != Purpose::Save {
+                    if picker.purpose == Purpose::Library {
+                        ui.label(
+                            RichText::new("Its subfolders are searched too.")
+                                .small()
+                                .color(p.text2),
+                        );
+                    } else if picker.purpose != Purpose::Save {
                         ui.checkbox(&mut picker.recursive, "Include subfolders");
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -235,6 +246,7 @@ impl ImaiApp {
                     self.open_path(dir);
                 }
                 Purpose::Save => self.start_save(ctx, &dir),
+                Purpose::Library => self.add_to_library(ctx, &dir),
                 Purpose::Import(target) => {
                     if let Some(w) = &mut self.import {
                         w.set_folder(target, dir);

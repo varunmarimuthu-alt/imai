@@ -11,7 +11,7 @@ use imai_cull::book::Edit;
 
 use super::{
     AUTOPICK, CHANGE_OUTPUT, FILTERS, FIRST_PASS, IMPORT, ImaiApp, LAST_PASS, MOTIONS, NAMES,
-    NOTES, OPEN, PREFERENCES, QUIT, SAVE, SHOW_OUTPUT, THEMES, UNDO, grid, shortcut_text,
+    NOTES, OPEN, PREFERENCES, QUIT, SAVE, SEARCH, SHOW_OUTPUT, THEMES, UNDO, grid, shortcut_text,
 };
 use crate::picker::Purpose;
 use crate::session::{self, Decision, Filter, Label};
@@ -67,6 +67,13 @@ impl ImaiApp {
             .clicked()
         {
             self.open_import();
+        }
+        if ui
+            .add(menu_item(ctx, "Search my photos…", Some(&SEARCH)))
+            .on_hover_text("Find photos by what they show, in your own words")
+            .clicked()
+        {
+            self.open_search(ctx);
         }
         ui.separator();
         let has = self.viewer.is_some();

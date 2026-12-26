@@ -22,6 +22,7 @@ mod quit;
 mod saving;
 mod score;
 mod scorecard;
+mod search;
 mod settings;
 mod status;
 mod widgets;
@@ -110,6 +111,8 @@ const LAST_PASS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Ke
 const AUTOPICK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::K);
 /// Field Notes.
 const NOTES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::T);
+/// Search the library.
+const SEARCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::J);
 /// Name the picks.
 const NAMES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
 const FILTERS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
@@ -245,6 +248,10 @@ pub struct ImaiApp {
     /// The Progress page is open, and what it was worked out from.
     progress_open: bool,
     progress: Option<(u64, crate::notes::progress::Progress)>,
+    /// Searching the library, and its window.
+    search: search::SearchWindow,
+    /// The photo to go to in the folder that is being opened.
+    go_to: Option<PathBuf>,
     /// What the culling log was last written from.
     logged: Option<[u64; 5]>,
     /// What was learned from confirmed names, for every folder.
@@ -335,6 +342,8 @@ impl ImaiApp {
             logged: None,
             progress_open: false,
             progress: None,
+            search: search::SearchWindow::default(),
+            go_to: None,
             done_at: None,
             autopick_open: false,
             weights: imai_vision::quality::WEIGHTS,
@@ -372,6 +381,7 @@ impl ImaiApp {
             return;
         }
         tracing::info!(op = "open_folder", "opening a folder");
+        self.go_to = None;
         self.save_session(true);
         // Dropping the viewer hands its writer to a closing thread, which finishes what was
         // sent without holding up the window.
@@ -962,6 +972,7 @@ impl eframe::App for ImaiApp {
         self.poll_notes(&ctx);
         self.draw_notes(&ctx);
         self.draw_progress(&ctx);
+        self.draw_search(&ctx);
         self.poll_scores(&ctx);
         self.draw_autopick(&ctx);
         if self.show_filters {
@@ -1002,6 +1013,7 @@ impl ImaiApp {
         }
         self.keep_session();
         self.log_cull();
+        self.search.library.finish(&self.store);
         if let Some(w) = &mut self.import {
             w.finish();
         }

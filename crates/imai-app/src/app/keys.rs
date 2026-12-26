@@ -8,8 +8,8 @@ use imai_cull::book::Edit;
 
 use super::{
     AUTOPICK, CHANGE_OUTPUT, CLEAR_FILTERS, FILTERS, FIRST_PASS, FULLSCREEN, HELP, IMPORT, ImaiApp,
-    LAST_PASS, NAMES, NOTES, OPEN, PREFERENCES, QUIT, REDO, REDO_Y, SAVE, SHOW_OUTPUT, UNDO,
-    ZOOM_50, ZOOM_100, ZOOM_200, ZOOM_FIT, ZOOM_IN, ZOOM_IN_EQ, ZOOM_OUT,
+    LAST_PASS, NAMES, NOTES, OPEN, PREFERENCES, QUIT, REDO, REDO_Y, SAVE, SEARCH, SHOW_OUTPUT,
+    UNDO, ZOOM_50, ZOOM_100, ZOOM_200, ZOOM_FIT, ZOOM_IN, ZOOM_IN_EQ, ZOOM_OUT,
 };
 use crate::picker::Purpose;
 use crate::session::{self, Decision, Filter};
@@ -37,9 +37,18 @@ impl ImaiApp {
         if show_output {
             self.show_output();
         }
-        let [open, import, save, quit, prefs, help, full] = ctx.input_mut(|i| {
-            [OPEN, IMPORT, SAVE, QUIT, PREFERENCES, HELP, FULLSCREEN]
-                .map(|s| i.consume_shortcut(&s))
+        let [open, import, save, search, quit, prefs, help, full] = ctx.input_mut(|i| {
+            [
+                OPEN,
+                IMPORT,
+                SAVE,
+                SEARCH,
+                QUIT,
+                PREFERENCES,
+                HELP,
+                FULLSCREEN,
+            ]
+            .map(|s| i.consume_shortcut(&s))
         });
         if open {
             self.choose(Purpose::Open);
@@ -49,6 +58,13 @@ impl ImaiApp {
         }
         if save {
             self.start_save_dialog();
+        }
+        if search {
+            if self.search.open {
+                self.search.open = false;
+            } else {
+                self.open_search(ctx);
+            }
         }
         if quit {
             Self::quit(ctx);
@@ -81,6 +97,8 @@ impl ImaiApp {
                 self.close_summary();
             } else if self.scorecard.is_some() {
                 self.scorecard = None;
+            } else if self.search.open {
+                self.search.open = false;
             } else if self.progress_open {
                 self.progress_open = false;
             } else if self.notes_open {
@@ -164,7 +182,12 @@ impl ImaiApp {
             self.open_last_pass();
         }
         // These pages cover the photo: nobody decides about one they cannot see.
-        if self.notes_open || self.progress_open || self.autopick_open || self.summary.is_some() {
+        if self.notes_open
+            || self.progress_open
+            || self.search.open
+            || self.autopick_open
+            || self.summary.is_some()
+        {
             return;
         }
         self.names_keys(ctx);

@@ -92,6 +92,7 @@ impl Viewer {
                 "sharpness": self.quality(i).and_then(|q| q.1.sharpness),
                 "verdict": a.map(|a| a.verdict),
                 "eye": a.map(|a| a.eye),
+                "behaviour": a.and_then(|a| a.doing).map(crate::finder::doing_text),
                 "on_face": a.map(|a| a.on_head),
                 "face": a.and_then(|a| a.head).map(|h| h.map(short)),
                 "animal": a.and_then(|a| a.animal).map(|b| b.map(short)),

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use imai_id::detector::{Finder, Found};
 use imai_id::head::{EYE_ROOM, Head};
 use imai_id::image::{Box4, Filter, Rgb, crop, resize, square_around};
+use imai_id::search::SearchModel;
 use imai_raw::{Histogram, RawFile, ReadMode, RgbImage};
 use imai_vision::clarity::{self, FACE_PX, Verdict, WORK_PX};
 use imai_vision::quality::Light;
@@ -228,6 +229,7 @@ pub fn assess(
     mode: ReadMode,
     job: &Job,
     seer: Option<&mut Seer>,
+    search: Option<&mut SearchModel>,
 ) -> Option<Assessed> {
     match job.more {
         Some((before, More::Closer)) => return closer(bytes, mode, job, before, seer),
@@ -283,6 +285,12 @@ pub fn assess(
         closer: None,
         closer_tried: false,
         eye: Eye::Unknown,
+        doing: search.and_then(|m| {
+            let numbers = m.photo(&img).map_err(|e| {
+                tracing::warn!(op = "notes", error = %e, "behaviour not looked for");
+            });
+            Some(m.doing(&numbers.ok()?))
+        }),
         light: place.map_or_else(Light::default, |r| Light::of(&img.pixels, w, r)),
         animal: animal.map(|b| {
             [

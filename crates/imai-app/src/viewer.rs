@@ -357,6 +357,11 @@ impl Viewer {
         self.lib.photos.get(self.cur)
     }
 
+    /// Whether the photo on screen or the next ones are being decoded.
+    pub fn is_decoding(&self) -> bool {
+        self.pipeline.is_busy_with(Level::Screen)
+    }
+
     /// Photos in the filmstrip.
     pub fn len(&self) -> usize {
         self.lib.photos.len()
@@ -415,7 +420,7 @@ impl Viewer {
             self.analysis.generation,
             self.soft_last,
             self.flagged_last.len(),
-            if self.facets.by_score() {
+            if self.facets.by_notes() {
                 self.notes.generation
             } else {
                 0
@@ -424,7 +429,7 @@ impl Viewer {
         if self.order_key != Some(k) || !self.ready_order() {
             let f = self.filter;
             let facets = self.facets.clone();
-            let scores: Vec<Option<u8>> = if facets.by_score() {
+            let scores: Vec<Option<u8>> = if facets.by_notes() {
                 (0..self.lib.photos.len())
                     .map(|i| self.quality(i).map(|q| q.0))
                     .collect()
@@ -437,6 +442,7 @@ impl Viewer {
                     let p = &self.lib.photos[i];
                     f.matches(self.cull.marks(p))
                         && facets.matches(p)
+                        && facets.doing.is_none_or(|d| self.doing(i) & d.bit() != 0)
                         && facets
                             .score
                             .is_none_or(|(lo, hi)| score(i).is_some_and(|s| (lo..=hi).contains(&s)))

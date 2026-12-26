@@ -4,6 +4,7 @@
 //! The first and last pass, and the filters.
 
 use egui::{Align2, RichText, Vec2};
+use imai_id::search::Doing;
 
 use super::{CLEAR_FILTERS, ImaiApp, MINUTE_END, floating, shortcut_text};
 use crate::theme::{self, UNIT};
@@ -131,6 +132,8 @@ impl ImaiApp {
         let p = theme::current(ctx);
         let mut f = v.facets.clone();
         let ((iso_range, time_range), lenses) = v.facet_ranges();
+        // Offered once something was seen doing it.
+        let seen = (0..v.len()).fold(0, |bits, i| bits | v.doing(i));
         let icon = self.icons.info.clone();
         let anchor = (Align2::CENTER_TOP, Vec2::new(0.0, 8.0 * UNIT));
         let mut clear = false;
@@ -188,6 +191,22 @@ impl ImaiApp {
                         ui.checkbox(&mut f.weakest_first, "Weakest first");
                     });
                     ui.end_row();
+                    if seen != 0 || f.doing.is_some() {
+                        ui.label("Behaviour");
+                        egui::ComboBox::from_id_salt("filter-doing")
+                            .selected_text(f.doing.map_or("Any behaviour", Doing::name))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut f.doing, None, "Any behaviour");
+                                for d in Doing::ALL.into_iter().filter(|d| seen & d.bit() != 0) {
+                                    ui.selectable_value(&mut f.doing, Some(d), d.name());
+                                }
+                            })
+                            .response
+                            .widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Behaviour")
+                            });
+                        ui.end_row();
+                    }
                     ui.label("Captured");
                     ui.horizontal(|ui| {
                         if let Some((t0, t1)) = time_range.filter(|(a, b)| b > a) {

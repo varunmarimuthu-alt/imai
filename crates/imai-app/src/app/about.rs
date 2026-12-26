@@ -8,8 +8,8 @@ use egui::{Align2, Frame, Image, RichText, Ui, Vec2};
 
 use super::{
     ABOUT_TITLE, AUTOPICK, CHANGE_OUTPUT, CLEAR_FILTERS, FILTERS, FIRST_PASS, IMPORT, ImaiApp,
-    LAST_PASS, NAMES, NOTES, OPEN, PREFERENCES, REDO, SAVE, SHOW_OUTPUT, UNDO, ZOOM_50, ZOOM_100,
-    ZOOM_200, floating, grid, keycap, section, shortcut_text, state_dot,
+    LAST_PASS, NAMES, NOTES, OPEN, PREFERENCES, REDO, SAVE, SEARCH, SHOW_OUTPUT, UNDO, ZOOM_50,
+    ZOOM_100, ZOOM_200, floating, grid, keycap, section, shortcut_text, state_dot,
 };
 use crate::licences;
 use crate::session::{self};
@@ -70,6 +70,7 @@ impl ImaiApp {
             (shortcut_text(ctx, &LAST_PASS), "Last pass"),
             (shortcut_text(ctx, &NAMES), "Name the picks"),
             (shortcut_text(ctx, &NOTES), "Field Notes"),
+            (shortcut_text(ctx, &SEARCH), "Search my photos"),
             (shortcut_text(ctx, &OPEN), "Open folder"),
             (
                 shortcut_text(ctx, &CHANGE_OUTPUT),

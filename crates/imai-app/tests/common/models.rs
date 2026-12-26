@@ -6,17 +6,20 @@
 #![allow(dead_code, clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use imai_app::naming::{Models, ModelsFrom, SpeciesList};
+use imai_id::IdError;
 use imai_id::detector::Finder;
-use imai_id::engine::{Engine, EngineConfig, GroupModel};
+use imai_id::engine::{Engine, EngineConfig, GroupModel, ModelLoader};
 use imai_id::head::{self, HeadFinder};
 use imai_id::locality::Locality;
-use imai_id::model::{FnModel, Tensor};
+use imai_id::model::{FnModel, Model, Tensor};
 use imai_id::npy::Matrix;
 use imai_id::pack::{DetectorSpec, EncoderSpec, Group};
+use imai_id::search::{DIMS, SearchModel};
 use imai_id::taxonomy::{Species, Taxonomy};
 
 /// Counts its loads; while `hold` is set, loading waits.
@@ -26,6 +29,27 @@ pub(crate) struct Fake {
     pub(crate) hold: AtomicBool,
     /// Also points at a head, up and to the left in the animal.
     pub(crate) head: bool,
+    /// Has the model that searches by words.
+    pub(crate) search: bool,
+}
+
+struct PretendSearch;
+
+impl ModelLoader for PretendSearch {
+    fn load(&self, path: &Path, _: &str, _: bool) -> Result<Box<dyn Model>, IdError> {
+        let is_text = path.ends_with("text.onnx");
+        Ok(Box::new(FnModel(move |t: &Tensor| {
+            let bright = if is_text {
+                // Its beginning, "a photo of", one word and its end.
+                t.data.iter().filter(|v| **v > 0.0).count() == 6
+            } else {
+                t.data.iter().sum::<f32>() > 0.0
+            };
+            let mut v = vec![0.0; DIMS];
+            v[0] = if bright { 1.0 } else { -1.0 };
+            vec![("out".into(), Tensor::new(vec![1, DIMS], v).unwrap())]
+        })))
+    }
 }
 
 impl Models for Fake {
@@ -39,6 +63,22 @@ impl Models for Fake {
 
     fn species(&self) -> Result<SpeciesList, String> {
         Ok(SpeciesList::new(vec![(Group::Birds, species())]))
+    }
+
+    /// Bright photos are alike to sentences of one word, and in flight; dark ones to longer
+    /// sentences.
+    fn search(&self, with_text: bool) -> Result<SearchModel, String> {
+        if !self.search {
+            return Err("Searching by words is not installed.".into());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("search")).unwrap();
+        let mut w = vec![0.0; DIMS];
+        w[0] = 1.0;
+        let v = serde_json::json!({"id": "pretend", "size": 32, "mean": [0.5, 0.5, 0.5],
+            "std": [0.5, 0.5, 0.5], "doing": {"flight": {"bias": 0.0, "weights": w}}});
+        std::fs::write(dir.path().join("search/search.json"), v.to_string()).unwrap();
+        SearchModel::load(dir.path(), &PretendSearch, with_text).map_err(|e| e.to_string())
     }
 
     /// Always finds an animal in the middle of the frame.
