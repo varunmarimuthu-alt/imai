@@ -12,7 +12,7 @@
 
 use std::io::Cursor;
 
-use crate::bytes::Endian;
+pub use crate::bytes::Endian;
 use crate::model::Format;
 
 // ---------------------------------------------------------------------------------------

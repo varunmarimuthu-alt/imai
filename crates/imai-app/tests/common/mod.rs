@@ -7,6 +7,7 @@
 
 pub(crate) mod models;
 pub(crate) mod pretend_ai;
+pub(crate) mod scene;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

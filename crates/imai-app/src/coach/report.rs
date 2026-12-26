@@ -8,9 +8,12 @@
 //! try. Imai cannot judge pose, behaviour or beauty: a sharp photo the user rejected is counted
 //! as just that.
 
+use std::collections::BTreeMap;
+
 use imai_cull::book::Decision;
 use imai_cull::scorecard::{Shot, focal_band, iso_stop, shutter_stop};
 use imai_vision::clarity::Verdict;
+use imai_vision::quality::{Light, Parts};
 use serde::{Deserialize, Serialize};
 
 /// Photos before any lesson is given.
@@ -25,6 +28,16 @@ pub const LESSONS: usize = 3;
 pub struct Assessed {
     /// Sharp, or what went wrong.
     pub verdict: Verdict,
+    /// How clear the animal's edges are along their softest direction, for the score.
+    pub clear: Option<f32>,
+    /// How clear they are in all directions, to compare frames of a burst.
+    pub focus: Option<f32>,
+    /// The same at full size: only for the best frames of a burst.
+    pub closer: Option<f32>,
+    /// Whether that was tried.
+    pub closer_tried: bool,
+    /// Highlights and shadows.
+    pub light: Light,
     /// The animal's box as fractions of the frame: left, top, right, bottom.
     pub animal: Option<[f32; 4]>,
     /// Grain, in grey levels of the 1920-pixel image.
@@ -32,6 +45,31 @@ pub struct Assessed {
     /// Stops the photo could have been brighter before its highlights blow, and whether that
     /// was read from the RAW (else from the camera's JPEG).
     pub room: Option<(f32, bool)>,
+    /// Whether that was tried.
+    pub room_tried: bool,
+}
+
+impl Assessed {
+    /// The parts of its quality score.
+    pub fn parts(&self) -> Parts {
+        Parts::of(self.clear, self.verdict, self.animal, self.light)
+    }
+}
+
+/// How good the keepers are: the session's score.
+///
+/// Every moment counts once, by the mean of its keepers, so neither long bursts nor how many
+/// photos were rejected change it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rating {
+    /// 0 to 100.
+    pub score: u8,
+    /// Sharpness, light, framing and size, as in [`imai_vision::quality::WEIGHTS`].
+    pub parts: [Option<u8>; 4],
+    /// From how many keepers.
+    pub keepers: usize,
+    /// In how many moments.
+    pub moments: usize,
 }
 
 /// One photo with its settings.
@@ -39,6 +77,8 @@ pub struct Assessed {
 pub struct Photo<'a> {
     /// Its index, to go to it.
     pub index: usize,
+    /// Its moment.
+    pub moment: usize,
     /// Settings and the user's decision.
     pub shot: &'a Shot,
     /// The camera's focus point, as fractions of the frame.
@@ -136,6 +176,15 @@ pub struct Summary {
     pub focus: usize,
     /// Smeared.
     pub movement: usize,
+    /// The session's score.
+    #[serde(default)]
+    pub score: Option<u8>,
+    /// Every photo kept and every photo decided, for the share of keepers.
+    #[serde(default)]
+    pub kept: usize,
+    /// See `kept`.
+    #[serde(default)]
+    pub decided: usize,
 }
 
 /// The coach's page.
@@ -143,6 +192,8 @@ pub struct Summary {
 pub struct Report {
     /// Photos looked at.
     pub looked: usize,
+    /// The session's score, with enough keepers.
+    pub rating: Option<Rating>,
     /// How many of each kind.
     pub kinds: Vec<(Kind, usize)>,
     /// Sharp photos by shutter speed, ISO, focal length and AF-area mode.
@@ -152,6 +203,8 @@ pub struct Report {
     pub focus_points: Vec<(f32, f32, bool)>,
     /// Median stops of room, from how many photos, and how many of those from the RAW.
     pub room: Option<(f32, usize, usize)>,
+    /// The median and the highest ISO, and from how many photos. Shown, never judged.
+    pub iso: Option<(u32, u32, usize)>,
     /// What went well, if something stands out.
     pub good: Option<String>,
     /// At most [`LESSONS`], the dearest first.
@@ -199,13 +252,17 @@ pub fn build(photos: &[Photo<'_>]) -> Report {
         sharp: of(|v| v == Verdict::Sharp),
         focus: of(is_focus),
         movement: of(is_movement),
+        ..Summary::default()
+    };
+    let rating = rating(photos);
+    let summary = Summary {
+        score: rating.map(|r| r.score),
+        ..summary
     };
     let mut lessons: Vec<Lesson> = [
         faster_shutter(&told),
         focus_mode(&told),
         focus_point(photos),
-        speed_to_spare(&told),
-        brighter(photos),
         darker(photos),
         fill_the_frame(photos),
         cut_off(photos),
@@ -221,6 +278,8 @@ pub fn build(photos: &[Photo<'_>]) -> Report {
     let charts = charts(&told);
     Report {
         looked: photos.len(),
+        rating,
+        iso: iso(photos),
         kinds: Kind::ALL
             .into_iter()
             .map(|k| (k, photos.iter().filter(|p| kind(p) == k).count()))
@@ -239,6 +298,56 @@ pub fn build(photos: &[Photo<'_>]) -> Report {
         lessons,
         summary,
     }
+}
+
+/// Keepers before the session gets a score.
+pub const KEEPERS: usize = 5;
+
+fn rating(photos: &[Photo<'_>]) -> Option<Rating> {
+    let mut moments: BTreeMap<usize, Vec<(Parts, u8)>> = BTreeMap::new();
+    for p in photos {
+        if p.shot.decision == Some(Decision::Pick) {
+            let parts = p.seen.parts();
+            if let Some(score) = parts.score() {
+                moments.entry(p.moment).or_default().push((parts, score));
+            }
+        }
+    }
+    let keepers = moments.values().map(Vec::len).sum();
+    if keepers < KEEPERS {
+        return None;
+    }
+    // The mean of the moments' means.
+    let mean = |of: &dyn Fn(&(Parts, u8)) -> Option<u8>| -> Option<u8> {
+        #[allow(clippy::cast_precision_loss)] // photo counts
+        let middle = |v: &[f32]| (!v.is_empty()).then(|| v.iter().sum::<f32>() / v.len() as f32);
+        let each: Vec<f32> = moments
+            .values()
+            .filter_map(|m| {
+                let v: Vec<f32> = m.iter().filter_map(of).map(f32::from).collect();
+                middle(&v)
+            })
+            .collect();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 100
+        middle(&each).map(|v| v.round() as u8)
+    };
+    Some(Rating {
+        score: mean(&|p| Some(p.1))?,
+        parts: [
+            mean(&|p| p.0.sharpness),
+            mean(&|p| Some(p.0.light)),
+            mean(&|p| p.0.framing),
+            mean(&|p| p.0.size),
+        ],
+        keepers,
+        moments: moments.len(),
+    })
+}
+
+fn iso(photos: &[Photo<'_>]) -> Option<(u32, u32, usize)> {
+    let mut v: Vec<u32> = photos.iter().filter_map(|p| p.shot.iso).collect();
+    v.sort_unstable();
+    Some((*v.get(v.len() / 2)?, *v.last()?, v.len()))
 }
 
 /// The focus point within the animal's box.
@@ -475,43 +584,6 @@ fn focus_point(photos: &[Photo<'_>]) -> Option<Lesson> {
     )
 }
 
-/// High ISO at a very fast speed, where nothing was smeared.
-fn speed_to_spare(told: &[&Photo<'_>]) -> Option<Lesson> {
-    let fast: Vec<&&Photo<'_>> = told
-        .iter()
-        .filter(|p| {
-            p.shot.iso.is_some_and(|i| i >= 3200)
-                && p.shot.shutter_s.is_some_and(|s| s <= 1.0 / 3100.0)
-        })
-        .collect();
-    let mid: Vec<&&Photo<'_>> = told
-        .iter()
-        .filter(|p| {
-            p.shot
-                .shutter_s
-                .is_some_and(|s| (1.0 / 2600.0..=1.0 / 1500.0).contains(&s))
-        })
-        .collect();
-    let smeared = mid.iter().filter(|p| is_movement(p.seen.verdict)).count();
-    (fast.len() >= EACH_SIDE && mid.len() >= EACH_SIDE && share(smeared, mid.len()) <= 0.08).then(
-        || Lesson {
-            title: "You had shutter speed to spare".into(),
-            evidence: format!(
-                "{} photos are at ISO 3200 or more and 1/3200 s or faster. At 1/1600 to 1/2500 s \
-                 only {} are smeared.",
-                fast.len(),
-                counted(smeared, mid.len())
-            ),
-            try_next: "For an animal that is not flying, halve the speed: half the ISO, and less \
-                       grain."
-                .into(),
-            examples: examples(fast.iter().map(|p| **p)),
-            // Grain costs less than a lost photo.
-            cost: fast.len() / 4,
-        },
-    )
-}
-
 fn room(photos: &[Photo<'_>]) -> Option<(f32, usize, usize)> {
     let mut v: Vec<(f32, bool)> = photos.iter().filter_map(|p| p.seen.room).collect();
     // One kind only: a JPEG's highlights are already bent by the camera.
@@ -521,41 +593,6 @@ fn room(photos: &[Photo<'_>]) -> Option<(f32, usize, usize)> {
     v.sort_by(|a, b| a.0.total_cmp(&b.0));
     let raw = v.iter().filter(|r| r.1).count();
     v.get(v.len() / 2).map(|m| (m.0, v.len(), raw))
-}
-
-/// Dark at a high ISO, with room left before the highlights blow.
-fn brighter(photos: &[Photo<'_>]) -> Option<Lesson> {
-    let known: Vec<&Photo<'_>> = photos
-        .iter()
-        .filter(|p| p.seen.room.is_some() && p.shot.iso.is_some_and(|i| i >= 800))
-        .collect();
-    let dark: Vec<&&Photo<'_>> = known
-        .iter()
-        .filter(|p| p.seen.room.is_some_and(|r| r.0 >= 1.3))
-        .collect();
-    (known.len() >= EACH_SIDE && share(dark.len(), known.len()) >= 0.4).then(|| {
-        let mut stops: Vec<f32> = dark
-            .iter()
-            .filter_map(|p| p.seen.room)
-            .map(|r| r.0)
-            .collect();
-        stops.sort_by(f32::total_cmp);
-        let half = stops[stops.len() / 2];
-        Lesson {
-            title: "Expose a little brighter".into(),
-            evidence: format!(
-                "{} taken at ISO 800 or more could have been brighter; half of those by {half:.1} \
-                 stops or more, with no highlight lost.",
-                counted(dark.len(), known.len())
-            ),
-            try_next: "Add +0.7 exposure compensation in even light and watch the highlights: \
-                       darker photos show more grain once lifted."
-                .into(),
-            examples: examples(dark.iter().map(|p| **p)),
-            // From a sample: what it would be of all.
-            cost: photos.len() * dark.len() / known.len() / 4,
-        }
-    })
 }
 
 /// Blown highlights.
@@ -698,9 +735,22 @@ mod tests {
                 };
                 let mut a = Assessed {
                     verdict,
-                    animal: Some([0.3, 0.3, 0.7, 0.7]),
+                    clear: Some(if verdict == Verdict::Sharp {
+                        0.66
+                    } else {
+                        0.35
+                    }),
+                    focus: None,
+                    closer: None,
+                    closer_tried: false,
+                    light: Light {
+                        lights: 200.0,
+                        ..Light::default()
+                    },
+                    animal: Some([0.25, 0.25, 0.75, 0.75]),
                     grain: Some(1.0),
                     room: None,
+                    room_tried: false,
                 };
                 change(&mut s, &mut a);
                 self.shots.push((s, a, Some((0.5, 0.5))));
@@ -714,6 +764,7 @@ mod tests {
                 .enumerate()
                 .map(|(index, (shot, seen, focus))| Photo {
                     index,
+                    moment: shot.burst_id.unwrap_or(1000 + index),
                     shot,
                     focus: *focus,
                     seen: *seen,
@@ -794,15 +845,21 @@ mod tests {
     }
 
     #[test]
-    fn exposure_is_judged_both_ways() {
-        let mut m = Made::new();
-        m.add(40, Verdict::Sharp, |s, a| {
-            s.iso = Some(3200);
-            a.room = Some((1.8, true));
-        });
-        let r = m.report();
-        assert_eq!(titles(&r), ["Expose a little brighter"]);
-        assert_eq!(r.room, Some((1.8, 40, 40)));
+    fn iso_is_shown_and_never_judged_and_blown_highlights_are() {
+        let of = |iso: u32| {
+            let mut m = Made::new();
+            m.add(40, Verdict::Sharp, |s, a| {
+                s.iso = Some(iso);
+                a.grain = Some(8.0);
+                a.room = Some((1.8, true));
+            });
+            m.report()
+        };
+        let (low, high) = (of(100), of(25_600));
+        assert_eq!(titles(&high), Vec::<&str>::new());
+        assert_eq!(high.iso, Some((25_600, 25_600, 40)));
+        assert_eq!(high.rating, low.rating);
+        assert_eq!(high.room, Some((1.8, 40, 40)));
         let mut m = Made::new();
         m.add(30, Verdict::Sharp, |s, _| s.clipped = Some(0.0));
         m.add(10, Verdict::Sharp, |s, _| s.clipped = Some(0.06));
@@ -858,5 +915,26 @@ mod tests {
             a.animal = Some([0.6, 0.6, 0.8, 0.8]);
         });
         assert_eq!(titles(&m.report()), ["Keep the focus point on the animal"]);
+    }
+
+    #[test]
+    fn the_session_is_scored_by_its_keepers_and_not_by_what_was_culled() {
+        let mut m = Made::new();
+        // A burst of ten good keepers, and four single ones that are small and a bit soft.
+        m.add(10, Verdict::Sharp, |s, _| s.burst_id = Some(1));
+        m.add(4, Verdict::Sharp, |_, a| {
+            a.clear = Some(0.52);
+            a.animal = Some([0.45, 0.45, 0.55, 0.55]);
+        });
+        let r = m.report().rating.unwrap();
+        // One moment of 100, four of 68 × 0.6 + 20 + 10 + 4 = 75.
+        assert_eq!((r.score, r.keepers, r.moments), (80, 14, 5));
+        assert_eq!(r.parts, [Some(74), Some(100), Some(100), Some(52)]);
+        // A thousand rejected frames change nothing.
+        m.add(1000, Verdict::Soft, |s, _| s.burst_id = Some(2));
+        assert_eq!(m.report().rating, Some(r));
+        let mut m = Made::new();
+        m.add(KEEPERS - 1, Verdict::Sharp, |_, _| {});
+        assert_eq!(m.report().rating, None);
     }
 }

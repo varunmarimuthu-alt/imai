@@ -113,6 +113,13 @@ and `remove_own` (Imai's recorded files only, refused if changed since), `append
   and measures it (`imai_vision::clarity`) in at most 400 decided photos, drawn by lot from the
   session; `coach::report` turns that into charts and lessons with plain arithmetic.
   `imai-coach-pictures` decodes the example pictures. Stop ends it after the photo in hand.
+- **Quality scores** (`app/score.rs`, on the same `imai-coach` thread): once the sharpness is
+  measured, every photo is measured for its score (`imai_vision::quality`), nearest to the photo
+  shown first. The window tells the worker once a second what comes next, and makes it wait while
+  the photo on screen is decoded. The best frames of each moment are compared again at full size,
+  and the result ranks the moment (`Analysis::set_animal`). `imai_vision::autopick` turns scores
+  into picks and rejects; it runs only when the user asks, through the same undoable marks as a
+  key press.
 - **RAW render** (`imai-raw-render`): R renders the current frame from its raw data (rawler's
   develop), one at a time.
 - **File manager** (`imai-show-output`): Ctrl+E starts the system's file manager on the output

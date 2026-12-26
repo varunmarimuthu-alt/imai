@@ -73,6 +73,11 @@ pub struct Look {
 }
 
 impl Look {
+    /// How clear the subject is along its softest direction, for the quality score.
+    pub fn least(&self) -> Option<f32> {
+        Some(self.subject?.softest().0)
+    }
+
     /// What it says.
     pub fn verdict(&self) -> Verdict {
         let Some(s) = self.subject else {

@@ -63,12 +63,26 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **A quality score out of 100.** Imai scores every photo in the background while you cull:
+  sharpness on the animal counts 60, light 20, framing 10 and size in the frame 10, and a photo
+  that is out of focus never scores well however good the light. ISO is shown but never counted.
+  The score is on the filmstrip and, part by part, in Info. The Coach gives your keepers a score
+  as a whole and shows what share of the photos you kept, which does not count in it: every
+  moment counts once, however long the burst.
+- **The best frame of a burst in focus.** Compared on the animal itself, the closest ones again
+  at full size, and marked "Best focus" in amber; Info names the best of a burst of several
+  moments.
+- **Autopick, only if you want it.** Off until you turn it on in Settings. Then File → Autopick
+  (Ctrl+K) shows how many photos it would pick, reject and leave to you, and does it when you
+  say so. It never touches a photo you decided or a moment you began, never rejects a whole
+  moment, marks its choices "Auto", and one Ctrl+Z takes all of it back.
 - **A coach for your next shoot (Ctrl+T, and after a save).** Once you have culled, Imai looks
   at what you kept and what you rejected and shows where photos were lost: out of focus,
   smeared by movement, blown highlights, or sharp but not chosen. It gives at most three
   lessons, each with its numbers, your own photos and one thing to try, with charts of sharp
   photos by shutter speed, ISO, focal length and autofocus mode, a map of where you focused on
   the animal, how much brighter you could have exposed, and progress from session to session.
+  A high ISO is never held against you: grain can be reduced later.
   All on your computer; your photos are only read.
 - **Imai learns from you.** Each name you confirm or correct helps with the next photos, at once
   in this folder and later in others: photos that look like it get your name first. It never

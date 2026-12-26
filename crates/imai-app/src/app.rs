@@ -14,6 +14,7 @@ mod coach;
 mod learning;
 mod names;
 mod quit;
+mod score;
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -93,6 +94,8 @@ const ZOOM_50: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key:
 const FIRST_PASS: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::A);
 const LAST_PASS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
+/// Autopick, when it is turned on in Settings.
+const AUTOPICK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::K);
 /// The coach.
 const COACH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::T);
 /// Name the picks.
@@ -232,6 +235,13 @@ pub struct ImaiApp {
     learning_settings: learning::LearningSettings,
     /// The Coach page is open.
     coach_open: bool,
+    /// The Autopick window is open.
+    autopick_open: bool,
+    autopick_plan: Option<score::Plan>,
+    /// When the scores were last saved while they come in.
+    scores_saved: Instant,
+    /// What the scores were last asked for, so a folder that is done is not looked at again.
+    scored: Option<[u64; 4]>,
     /// The user stopped the coach's measuring.
     coach_stopped: bool,
     history: crate::coach::History,
@@ -297,6 +307,10 @@ impl ImaiApp {
             learning,
             learning_settings: learning::LearningSettings::default(),
             coach_open: false,
+            autopick_open: false,
+            autopick_plan: None,
+            scores_saved: Instant::now(),
+            scored: None,
             coach_stopped: false,
             history: crate::coach::History::default(),
             asking_to_quit: false,
@@ -343,6 +357,8 @@ impl ImaiApp {
         }
         self.viewer = None;
         self.coach_open = false;
+        self.autopick_open = false;
+        self.scored = None;
         self.names_window = None;
         self.summary = None;
         self.scorecard = None;
@@ -619,6 +635,8 @@ impl ImaiApp {
                 self.scorecard = None;
             } else if self.coach_open {
                 self.coach_open = false;
+            } else if self.autopick_open {
+                self.autopick_open = false;
             } else if self.names_window.is_some() {
                 self.names_window = None;
             } else if self.last_pass.is_some() {
@@ -678,6 +696,13 @@ impl ImaiApp {
                 self.open_coach();
             }
         }
+        if ctx.input_mut(|i| i.consume_shortcut(&AUTOPICK)) {
+            if self.autopick_open {
+                self.autopick_open = false;
+            } else {
+                self.open_autopick();
+            }
+        }
         if ctx.input_mut(|i| i.consume_shortcut(&NAMES)) && self.viewer.is_some() {
             if self.names_window.is_some() {
                 self.names_window = None;
@@ -689,7 +714,7 @@ impl ImaiApp {
             self.open_last_pass();
         }
         // These pages cover the photo: nobody decides about one they cannot see.
-        if self.coach_open || self.summary.is_some() {
+        if self.coach_open || self.autopick_open || self.summary.is_some() {
             return;
         }
         self.names_keys(ctx);
@@ -979,6 +1004,7 @@ impl ImaiApp {
             });
     }
 
+    #[allow(clippy::too_many_lines)] // one entry after another
     fn file_menu(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         if ui
             .add(menu_item(ctx, "Open folder…", Some(&OPEN)))
@@ -1049,6 +1075,14 @@ impl ImaiApp {
             .clicked()
         {
             self.apply_first_pass();
+        }
+        // Only there once it is turned on in Settings: the user decides.
+        if self.settings.autopick
+            && ui
+                .add_enabled(has, menu_item(ctx, "Autopick…", Some(&AUTOPICK)))
+                .clicked()
+        {
+            self.open_autopick();
         }
         if ui
             .add_enabled(has, menu_item(ctx, "Last pass…", Some(&LAST_PASS)))
@@ -1899,9 +1933,9 @@ impl ImaiApp {
             ("6  7  8  9".into(), "Red, yellow, green, blue label"),
             (shortcut_text(ctx, &UNDO), "Undo"),
             (shortcut_text(ctx, &REDO), "Redo"),
-            ("J".into(), "Jump to the moment's suggested frame"),
+            ("J".into(), "Jump to the moment's best frame in focus"),
             ("K".into(), "Keep this frame, reject the rest of the moment"),
-            ("C".into(), "Compare, the suggested frame pinned"),
+            ("C".into(), "Compare, the best frame in focus pinned"),
             ("Shift+C".into(), "Compare with this frame pinned"),
             ("Shift+P  Shift+X".into(), "Pick or reject the pinned frame"),
             ("V".into(), "Survey the whole moment"),
@@ -1934,6 +1968,10 @@ impl ImaiApp {
             (shortcut_text(ctx, &FILTERS), "Filters"),
             (shortcut_text(ctx, &CLEAR_FILTERS), "Clear filters"),
             (shortcut_text(ctx, &FIRST_PASS), "Confirm suggested rejects"),
+            (
+                shortcut_text(ctx, &AUTOPICK),
+                "Autopick, if turned on in Settings",
+            ),
             (shortcut_text(ctx, &LAST_PASS), "Last pass"),
             (shortcut_text(ctx, &NAMES), "Name the picks"),
             (shortcut_text(ctx, &COACH), "Coach"),
@@ -2151,7 +2189,7 @@ impl ImaiApp {
                     );
                     ui.checkbox(
                         &mut s.first_pass,
-                        "First pass: suggest each moment's sharpest frame and mark soft frames",
+                        "First pass: mark each moment's best frame in focus, and soft frames",
                     );
                     ui.add_enabled(
                         s.first_pass,
@@ -2167,6 +2205,7 @@ impl ImaiApp {
                 .small()
                 .color(p.text2),
             );
+                    score::settings(ui, &p, &mut s);
                     section(ui, &p, "Focus peaking");
                     ui.horizontal(|ui| {
                         egui::ComboBox::from_label("Colour")
@@ -3431,6 +3470,8 @@ impl eframe::App for ImaiApp {
         self.draw_names_window(&ctx);
         self.poll_coach(&ctx);
         self.draw_coach(&ctx);
+        self.poll_scores(&ctx);
+        self.draw_autopick(&ctx);
         if self.show_filters {
             self.filters_window(&ctx);
         }

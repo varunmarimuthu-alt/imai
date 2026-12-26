@@ -117,6 +117,12 @@ pub struct Settings {
     pub ai: crate::ai::AiChoice,
     /// Learn from the names the user confirms.
     pub learn: bool,
+    /// Score every photo in the background.
+    pub score: bool,
+    /// Autopick is offered: off unless turned on, as the user decides.
+    pub autopick: bool,
+    /// What Autopick picks.
+    pub autopick_rules: imai_vision::autopick::Rules,
 }
 
 /// An image editor the culled photos go to next. Each reads XMP sidecars its own way.
@@ -216,6 +222,9 @@ impl Default for Settings {
             naming_place: String::new(),
             ai: crate::ai::AiChoice::default(),
             learn: true,
+            score: true,
+            autopick: false,
+            autopick_rules: imai_vision::autopick::Rules::default(),
         }
     }
 }

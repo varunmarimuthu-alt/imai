@@ -9,9 +9,10 @@ use egui::{
     pos2, vec2,
 };
 use imai_cull::xmp::Label;
+use imai_vision::quality::WEIGHTS;
 
 use super::{ImaiApp, UNIT, floating, section, state_dot};
-use crate::coach::report::{Chart, ENOUGH, Kind, Lesson, Report, Summary};
+use crate::coach::report::{Chart, ENOUGH, KEEPERS, Kind, Lesson, Report, Summary};
 use crate::coach::{EXAMPLE_PX, MOST};
 use crate::session::thousands;
 use crate::theme::{self, Palette, tokens};
@@ -56,14 +57,21 @@ impl ImaiApp {
         let bytes = std::sync::Arc::clone(&v.card_bytes);
         let mode = v.mode;
         // Moments, settings and places come from every photo's details.
-        if v.coach.progress().is_some() || !v.ready || !v.coach.is_ready() {
+        if !v.ready || !v.coach.is_ready() {
             return;
         }
         if !self.coach_stopped && !v.card_gone {
-            let jobs = v.coach_jobs();
+            let (jobs, _) = v.coach_jobs();
+            if v.coach.is_running() {
+                v.coach.hold(false);
+                if v.coach.wants_telling() {
+                    v.coach.tell(jobs.to_vec());
+                }
+            }
             if !jobs.is_empty() {
+                let repaint = super::repaint_fn(ctx);
                 v.coach
-                    .start(jobs, &self.models, bytes, mode, super::repaint_fn(ctx));
+                    .start(jobs.to_vec(), &self.models, bytes, mode, false, repaint);
                 return;
             }
         }
@@ -89,7 +97,11 @@ impl ImaiApp {
         } else {
             std::sync::Arc::default()
         };
-        let decided = v.decided();
+        let decided = v.decided().1;
+        let left = {
+            let (jobs, all) = v.coach_jobs();
+            (jobs.len(), all)
+        };
         let v = &*v;
         let sessions = self.history.last(SESSIONS);
         let icon = self.icons.histogram.clone();
@@ -100,7 +112,7 @@ impl ImaiApp {
             let screen = ui.ctx().content_rect();
             let wide = (screen.width() - 8.0 * UNIT).min(WIDE);
             ui.set_width(wide);
-            status(ui, v, &report, decided, stopped, &mut act);
+            status(ui, v, &report, (decided, left), stopped, &mut act);
             if report.looked == 0 {
                 return;
             }
@@ -146,19 +158,20 @@ fn status(
     ui: &mut Ui,
     v: &Viewer,
     r: &Report,
-    decided: usize,
+    (decided, (left, all)): (usize, (usize, usize)),
     stopped: bool,
     act: &mut Option<Act>,
 ) {
     let p = theme::current(ui.ctx());
-    if let Some((done, total)) = v.coach.progress() {
+    let measuring = v.coach.is_running() && left > 0 && !stopped;
+    if measuring {
         ui.horizontal(|ui| {
             if ui.button("Stop").clicked() {
                 *act = Some(Act::Stop);
             }
             #[allow(clippy::cast_precision_loss)] // a bar
-            let part = done as f32 / total.max(1) as f32;
-            let text = format!("Looking at photo {} of {}", done + 1, thousands(total));
+            let part = (all - left) as f32 / all.max(1) as f32;
+            let text = format!("Looking at photo {} of {}", all - left + 1, thousands(all));
             ui.add(egui::ProgressBar::new(part).text(text));
         });
     } else if decided == 0 {
@@ -188,7 +201,7 @@ fn status(
     }
     ui.horizontal(|ui| {
         ui.label(RichText::new(words.join("  ·  ")).small().color(p.text2));
-        if stopped && v.coach.progress().is_none() && ui.link("Go on").clicked() {
+        if stopped && ui.link("Go on").clicked() {
             *act = Some(Act::Resume);
         }
         if ui.link("All the numbers").clicked() {
@@ -206,6 +219,17 @@ fn status(
 
 fn page(ui: &mut Ui, v: &Viewer, r: &Report, sessions: &[&Summary], act: &mut Option<Act>) {
     let p = theme::current(ui.ctx());
+    section(ui, &p, "Your score");
+    rating(ui, &p, r);
+    let auto = v.autopicked();
+    if auto > 0 {
+        let text = format!(
+            "{} of these photos were decided by Autopick, not by you.",
+            thousands(auto)
+        );
+        ui.label(RichText::new(text).small().color(p.text2));
+    }
+
     section(ui, &p, "Where your photos went");
     kinds(ui, &p, r);
 
@@ -255,6 +279,19 @@ fn page(ui: &mut Ui, v: &Viewer, r: &Report, sessions: &[&Summary], act: &mut Op
             ui.add_space(2.0 * UNIT);
         }
         ui.vertical(|ui| {
+            if let Some((half, most, _)) = r.iso {
+                section(ui, &p, "ISO");
+                ui.label(format!(
+                    "Half of your photos are at ISO {} or more; the highest is {}.",
+                    thousands(half as usize),
+                    thousands(most as usize)
+                ));
+                ui.label(
+                    RichText::new("Not part of the score: grain can be reduced later.")
+                        .small()
+                        .color(p.text2),
+                );
+            }
             if let Some((stops, n, raw)) = r.room {
                 section(ui, &p, "Exposure");
                 exposure(ui, &p, stops, n, raw);
@@ -274,6 +311,97 @@ fn page(ui: &mut Ui, v: &Viewer, r: &Report, sessions: &[&Summary], act: &mut Op
         .small()
         .color(p.text2),
     );
+}
+
+/// The session's score, what it is made of, and the share of keepers beside it.
+#[allow(clippy::many_single_char_names)] // p, r, s, q, v
+fn rating(ui: &mut Ui, p: &Palette, r: &Report) {
+    let s = &r.summary;
+    let keepers = format!(
+        "You kept {} of {} photos ({:.0} %). This does not count in the score: bursts are meant \
+         to be thinned out.",
+        thousands(s.kept),
+        thousands(s.decided),
+        share(s.kept, s.decided) * 100.0
+    );
+    let Some(q) = r.rating else {
+        ui.label(format!(
+            "The score needs at least {KEEPERS} keepers in which the animal can be seen."
+        ));
+        ui.label(RichText::new(keepers).small().color(p.text2));
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(18.0 * UNIT);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(q.score.to_string())
+                        .font(theme::semibold(40.0))
+                        .color(p.accent),
+                );
+                ui.label(RichText::new("out of 100").color(p.text2));
+            });
+            ui.label(RichText::new(in_words(q.score)).font(theme::semibold(tokens::SIZE_SMALL)));
+        });
+        ui.vertical(|ui| {
+            egui::Grid::new("coach-score")
+                .num_columns(4)
+                .spacing([1.5 * UNIT, UNIT / 2.0])
+                .show(ui, |ui| {
+                    let names = ["Sharpness", "Light", "Framing", "Size in the frame"];
+                    for ((name, part), weight) in names.iter().zip(q.parts).zip(WEIGHTS) {
+                        let Some(v) = part else { continue };
+                        ui.label(RichText::new(*name).small());
+                        bar(ui, p, f32::from(v) / 100.0, p.accent);
+                        ui.label(RichText::new(v.to_string()).small());
+                        ui.label(
+                            RichText::new(format!("counts {weight} %"))
+                                .small()
+                                .color(p.text2),
+                        );
+                        ui.end_row();
+                    }
+                });
+        });
+    });
+    ui.label(
+        RichText::new(format!(
+            "The quality of {} keepers, every one of their {} moments counted once.",
+            if q.keepers < s.kept {
+                format!("{} of your {}", thousands(q.keepers), thousands(s.kept))
+            } else {
+                format!("your {}", thousands(q.keepers))
+            },
+            thousands(q.moments)
+        ))
+        .small()
+        .color(p.text2),
+    );
+    ui.label(RichText::new(keepers).small().color(p.text2));
+}
+
+/// What a score means.
+fn in_words(score: u8) -> &'static str {
+    match score {
+        90.. => "Excellent",
+        80..90 => "Very good",
+        70..80 => "Good",
+        55..70 => "Fair",
+        _ => "Room to grow",
+    }
+}
+
+/// A bar filled to `part`, 0 to 1.
+fn bar(ui: &mut Ui, p: &Palette, part: f32, ink: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(16.0 * UNIT, 1.5 * UNIT), Sense::hover());
+    let r2 = CornerRadius::same(2);
+    ui.painter().rect_filled(rect, r2, p.border);
+    let filled = Rect::from_min_size(
+        rect.min,
+        vec2(rect.width() * part.clamp(0.0, 1.0), rect.height()),
+    );
+    ui.painter().rect_filled(filled, r2, ink);
 }
 
 fn colour(k: Kind, p: &Palette) -> Color32 {
@@ -383,19 +511,14 @@ fn chart(ui: &mut Ui, p: &Palette, c: &Chart) {
         .show(ui, |ui| {
             for b in &c.bars {
                 ui.label(RichText::new(&b.label).small());
-                let (rect, _) =
-                    ui.allocate_exact_size(vec2(16.0 * UNIT, 1.5 * UNIT), Sense::hover());
-                let r2 = CornerRadius::same(2);
-                ui.painter().rect_filled(rect, r2, p.border);
                 let s = share(b.sharp, b.total);
-                let filled = Rect::from_min_size(rect.min, vec2(rect.width() * s, rect.height()));
                 // Few photos say little: drawn faint.
                 let ink = if b.total < 10 {
                     p.accent.gamma_multiply(0.45)
                 } else {
                     p.accent
                 };
-                ui.painter().rect_filled(filled, r2, ink);
+                bar(ui, p, s, ink);
                 ui.label(
                     RichText::new(format!("{:.0} %  of {}", s * 100.0, thousands(b.total)))
                         .small()
@@ -501,9 +624,15 @@ fn progress(ui: &mut Ui, p: &Palette, sessions: &[&Summary]) {
                     x += w;
                 }
                 ui.label(
-                    RichText::new(format!("{:.0} % sharp", share(s.sharp, s.told) * 100.0))
-                        .small()
-                        .color(p.text2),
+                    RichText::new(match s.score {
+                        Some(q) => format!(
+                            "{:.0} % sharp  ·  score {q}",
+                            share(s.sharp, s.told) * 100.0
+                        ),
+                        None => format!("{:.0} % sharp", share(s.sharp, s.told) * 100.0),
+                    })
+                    .small()
+                    .color(p.text2),
                 );
                 ui.end_row();
             }

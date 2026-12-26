@@ -575,6 +575,20 @@ fn showcase() {
     h.state_mut().start_save(&ctx, &out.path().join("Keepers"));
     let long = std::time::Duration::from_mins(5);
     h.state_mut().wait_writes(long);
+    let settle = |h: &mut Harness<'_, ImaiApp>| {
+        for _ in 0..60 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    // Scored first, so every picture shows the scores.
+    loop {
+        settle(&mut h);
+        let v = h.state().viewer.as_ref().unwrap();
+        if v.scores_complete() && !v.coach.is_running() {
+            break;
+        }
+    }
     let photos = h.state().viewer.as_ref().unwrap().len();
     for i in 0..photos {
         let v = h.state_mut().viewer.as_mut().unwrap();
@@ -587,12 +601,6 @@ fn showcase() {
         v.decide(Some(d), false);
     }
     h.state_mut().wait_writes(long);
-    let settle = |h: &mut Harness<'_, ImaiApp>| {
-        for _ in 0..60 {
-            h.step();
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    };
     h.state_mut().viewer.as_mut().unwrap().go_end(false);
     settle(&mut h);
     save(&mut h, "showcase-1-culling.png");
@@ -609,8 +617,8 @@ fn showcase() {
     h.state_mut().open_coach();
     loop {
         settle(&mut h);
-        let v = h.state().viewer.as_ref().unwrap();
-        if v.coach.is_ready() && v.coach.progress().is_none() && v.coach_jobs().is_empty() {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        if v.coach.is_ready() && !v.coach.is_running() && v.coach_jobs().0.is_empty() {
             break;
         }
     }
@@ -619,4 +627,50 @@ fn showcase() {
     h.set_size(egui::vec2(1360.0, 1900.0));
     settle(&mut h);
     save(&mut h, "showcase-4-coach-whole.png");
+}
+
+/// The same for bursts nobody has culled yet: what Autopick offers and what it does.
+/// `IMAI_SHOWCASE_BURSTS` is the folder.
+#[test]
+#[ignore = "needs a folder, the model pack and ONNX Runtime"]
+fn showcase_autopick() {
+    let Some(root) = std::env::var_os("IMAI_SHOWCASE_BURSTS").map(PathBuf::from) else {
+        println!("skipped: IMAI_SHOWCASE_BURSTS is not set");
+        return;
+    };
+    let settings = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut h = build(egui::Theme::Dark, Some(&root), Some(settings.path()));
+    // As the window reports it; the harness assumes less.
+    h.input_mut().max_texture_side = Some(8192);
+    wait(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().start_save(&ctx, &out.path().join("Keepers"));
+    h.state_mut().settings.autopick = true;
+    let settle = |h: &mut Harness<'_, ImaiApp>| {
+        for _ in 0..60 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    loop {
+        settle(&mut h);
+        let v = h.state().viewer.as_ref().unwrap();
+        if v.scores_complete() && !v.coach.is_running() {
+            break;
+        }
+    }
+    // What it chose, for whoever made the folder to check.
+    let v = h.state().viewer.as_ref().unwrap();
+    for (i, p) in v.lib.photos.iter().enumerate() {
+        let best = v.analysis.suggested_in(i) == Some(i);
+        println!("{} {:?} {best}", p.name, v.quality(i).map(|q| q.0));
+    }
+    h.state_mut().open_autopick();
+    settle(&mut h);
+    save(&mut h, "showcase-5-autopick.png");
+    h.state_mut().autopick();
+    h.state_mut().viewer.as_mut().unwrap().jump_suggested();
+    settle(&mut h);
+    save(&mut h, "showcase-6-autopicked.png");
 }

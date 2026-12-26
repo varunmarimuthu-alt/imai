@@ -17,7 +17,7 @@ README's culling features, and where it is in Imai 2 (keys as in 1.x unless note
 | Progress saved; reopening resumes at the first undecided frame | Same | `decisions_survive_reopening_the_same_folder_at_once` |
 | Bursts within 1 s (adjustable), two bodies kept apart | 0.7 s by default (adjustable); bodies kept apart even when interleaved; pre-capture joins | `crates/imai-vision/tests/moments.rs` |
 | Burst view (B) | B: the whole burst, moment by moment | `compare_pins_…_show_them_all` |
-| Sharpness at the focus point, or the sharpest part; % of the burst's best, ★ on the best | Score per camera, % of the moment's best in Info and Compare; amber "Suggested" | `analysis.rs`, `every_photo_gets_a_score_…` |
+| Sharpness at the focus point, or the sharpest part; % of the burst's best, ★ on the best | Score per camera, % of the moment's best in Info and Compare; amber "Best focus" | `analysis.rs`, `every_photo_gets_a_score_…` |
 | J sharpest; K keep current, reject rest | Same, per moment | `j_jumps_…_k_keeps_it_…` |
 | Compare (C): sharpest pinned, step through the rest, synced zoom, closes at the next burst; Shift+C, Shift+P / Shift+X | Same, per moment | `compare_pins_…` |
 | Survey (V): 2–4 frames, Z zooms each to its own focus point | V: the whole moment, Z each to its own focus point | same |

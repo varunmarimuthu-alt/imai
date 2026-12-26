@@ -277,6 +277,9 @@ pub struct Viewer {
     /// What the coach measured.
     pub coach: crate::coach::Coach,
     coach_report: Option<([u64; 4], Arc<crate::coach::report::Report>)>,
+    coach_todo: Option<([u64; 3], Arc<Vec<crate::coach::assess::Job>>, usize)>,
+    /// The coach's generation the focus comparison was last worked out from, and when.
+    focus_from: Option<([u64; 2], Instant)>,
     /// The longest gap between frames of a burst, in seconds (a setting).
     pub burst_gap: f64,
     /// When the analysis was last saved to Imai's data folder.
@@ -449,6 +452,8 @@ impl Viewer {
             rows: None,
             coach: crate::coach::Coach::default(),
             coach_report: None,
+            coach_todo: None,
+            focus_from: None,
             burst_gap: imai_vision::BURST_GAP_DEFAULT,
             analysis_saved: Instant::now(),
             paths,
@@ -698,7 +703,7 @@ impl Viewer {
             })
             .copied();
         let all = self.all_photos();
-        self.cull.apply(vec![(k, edit)], &all);
+        self.apply_edits(vec![(k, edit)], &all);
         if advance && let Some(i) = next {
             self.go(i);
         }
@@ -713,7 +718,7 @@ impl Viewer {
             .map(|p| (session::key(p), edit))
             .collect();
         let all = self.all_photos();
-        self.cull.apply(edits, &all);
+        self.apply_edits(edits, &all);
     }
 
     /// Every photo, shown and hidden (hidden ones are still saved if marked).
@@ -1441,12 +1446,14 @@ impl Viewer {
                     painter.galley(r.min + Vec2::new(3.0, 0.0), galley, Color32::WHITE);
                 }
             }
-            // Sharpness: the score bottom right; the suggested frame of a moment in amber top
-            // right, soft frames marked; a line under a burst's frames, broken between moments.
+            // Bottom right the quality score, on the accent colour; until it is known, the
+            // sharpness on black. The best frame of a moment in amber top right, soft frames
+            // marked; a line under a burst's frames, broken between moments.
             let place = self.analysis.place(idx).cloned().unwrap_or_default();
-            if let Some(score) = place.score {
+            let quality = self.quality(idx).map(|q| q.0);
+            if let Some(score) = quality.or(place.score) {
                 let font = egui::FontId::proportional(11.0);
-                let galley = painter.layout_no_wrap(score.to_string(), font, Color32::WHITE);
+                let galley = painter.layout_no_wrap(score.to_string(), font, Color32::PLACEHOLDER);
                 let size = galley.size() + Vec2::new(6.0, 1.0);
                 let r = Rect::from_min_size(
                     Pos2::new(
@@ -1455,11 +1462,16 @@ impl Viewer {
                     ),
                     size,
                 );
-                painter.rect_filled(r, CornerRadius::same(3), Color32::from_black_alpha(170));
-                painter.galley(r.min + Vec2::new(3.0, 0.0), galley, Color32::WHITE);
+                let (fill, ink) = if quality.is_some() {
+                    (p.accent, theme::on_accent(&p))
+                } else {
+                    (Color32::from_black_alpha(170), Color32::WHITE)
+                };
+                painter.rect_filled(r, CornerRadius::same(3), fill);
+                painter.galley(r.min + Vec2::new(3.0, 0.0), galley, ink);
             }
             let tag = if place.marks.suggested {
-                Some(("Suggested", tokens::SUGGEST, Color32::BLACK))
+                Some(("Best focus", tokens::SUGGEST, Color32::BLACK))
             } else if place.marks.soft {
                 Some(("Soft", Color32::from_black_alpha(170), Color32::WHITE))
             } else {
@@ -1536,7 +1548,11 @@ impl Viewer {
             // Badges.
             let mut bx = cell.min.x + UNIT / 2.0;
             let pre = photo.meta.as_ref().is_some_and(|m| m.pre_capture);
-            for (show, text) in [(photo.kind == Kind::Jpeg, "JPEG"), (pre, "Pre-capture")] {
+            for (show, text) in [
+                (photo.kind == Kind::Jpeg, "JPEG"),
+                (pre, "Pre-capture"),
+                (self.is_auto(idx), "Auto"),
+            ] {
                 if !show {
                     continue;
                 }
@@ -1546,10 +1562,10 @@ impl Viewer {
                     Pos2::new(bx, cell.min.y + UNIT / 2.0),
                     galley.size() + Vec2::new(6.0, 2.0),
                 );
-                let fill = if text == "JPEG" {
-                    Color32::from_black_alpha(170)
-                } else {
+                let fill = if text == "Pre-capture" {
                     tokens::SUGGEST.gamma_multiply(0.9)
+                } else {
+                    Color32::from_black_alpha(170)
                 };
                 painter.rect_filled(r, CornerRadius::same(3), fill);
                 painter.galley(r.min + Vec2::new(3.0, 1.0), galley, Color32::WHITE);
@@ -1713,6 +1729,21 @@ impl Viewer {
             (_, Some(None)) => "Could not be measured".to_owned(),
             _ => "Measuring…".to_owned(),
         };
+        if let Some((score, parts)) = self.quality(self.cur) {
+            let names = ["sharpness", "light", "framing", "size"];
+            let each = [
+                parts.sharpness,
+                Some(parts.light),
+                parts.framing,
+                parts.size,
+            ];
+            let words: Vec<String> = names
+                .iter()
+                .zip(each)
+                .filter_map(|(n, v)| Some(format!("{n} {}", v?)))
+                .collect();
+            rows.push(("Score", format!("{score} / 100 · {}", words.join(", "))));
+        }
         rows.push(("Sharpness", sharp));
         let frames = self.analysis.moment_frames(self.cur);
         if frames.len() > 1 {
@@ -1721,11 +1752,12 @@ impl Viewer {
             let rank = match (place.rank, place.of_best) {
                 (Some(1), _) => "the sharpest".to_owned(),
                 (Some(r), Some(b)) => format!("{} sharpest · {b} % of the best", ordinal(r)),
+                (Some(r), None) => format!("{} sharpest", ordinal(r)),
                 _ => "ranking…".to_owned(),
             };
             let mut text = format!("frame {pos} of {n} · {rank}");
             if place.marks.suggested {
-                text.push_str(" · suggested");
+                text.push_str(" · best in focus");
             } else if place.marks.soft {
                 text.push_str(" · looks soft");
             }
@@ -1743,7 +1775,20 @@ impl Viewer {
                 .split
                 .map(|sp| format!(" · new moment after {}", sp.describe()))
                 .unwrap_or_default();
-            let text = format!("moment {k} of {} · {frames} frames{after}", moments.len());
+            let best = match self.best_of_burst(self.cur) {
+                Some(b) if b == self.cur => " · this one is the best in focus".to_owned(),
+                Some(b) => self
+                    .lib
+                    .photos
+                    .get(b)
+                    .map(|p| format!(" · best in focus: {}", p.name))
+                    .unwrap_or_default(),
+                None => String::new(),
+            };
+            let text = format!(
+                "moment {k} of {} · {frames} frames{after}{best}",
+                moments.len()
+            );
             rows.push(("Burst", text));
         }
         if let Some(Some(mm)) = measured

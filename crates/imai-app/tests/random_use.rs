@@ -110,7 +110,10 @@ const PLAIN: [Key; 34] = [
     Key::Escape,
 ];
 /// With Ctrl. Not the ones that open a folder chooser or another program.
-const COMMAND: [Key; 11] = [
+const COMMAND: [Key; 14] = [
+    Key::K,
+    Key::K,
+    Key::K,
     Key::Z,
     Key::Z,
     Key::Y,
@@ -125,7 +128,8 @@ const COMMAND: [Key; 11] = [
 ];
 const SHIFT: [Key; 4] = [Key::C, Key::P, Key::X, Key::H];
 /// Buttons pressed when they are there.
-const BUTTONS: [&str; 7] = [
+const BUTTONS: [&str; 8] = [
+    "Pick and reject",
     "Name my picks",
     "Name my picks",
     "Confirm the",
@@ -148,12 +152,24 @@ fn random_use_never_harms_the_card_or_loses_a_pick() {
         )
         .unwrap();
     }
+    // Some with detail to score, in bursts, for Autopick.
+    for i in 0..12u32 {
+        let spoil = ["sharp", "soft", "sharp", "smeared"][i as usize % 4];
+        let jpeg = common::scene::photo(spoil, i / 4 + 1);
+        let at = i / 4 * 10_000 + i % 4 * 100;
+        std::fs::write(
+            f.root.join(format!("SHOT_{i:04}.JPG")),
+            common::scene::taken_at(&jpeg, at),
+        )
+        .unwrap();
+    }
     let card = snapshot(&f.root);
     let tmp = tempfile::tempdir().unwrap();
     let (settings, out) = (tmp.path().join("settings"), tmp.path().join("Culled"));
     std::fs::create_dir_all(&out).unwrap();
     let models = || from(&Arc::new(Fake::default()));
     let mut h = harness_with(egui::Theme::Dark, Some(&f.root), Some(&settings), models());
+    h.state_mut().settings.autopick = true;
     wait_ready(&mut h);
     choose_output(&mut h, &out);
 
@@ -183,7 +199,11 @@ fn random_use_never_harms_the_card_or_loses_a_pick() {
                 h.key_press_modifiers(Modifiers::SHIFT, k);
             }
             _ => {
-                let b = BUTTONS[roll(BUTTONS.len())];
+                let mut b = BUTTONS[roll(BUTTONS.len())];
+                // Its window is seldom open: then its button is usually pressed.
+                if h.query_by_label("Pick and reject").is_some() {
+                    b = "Pick and reject";
+                }
                 if let Some(n) = h.query_all_by_label_contains(b).find(|n| {
                     n.accesskit_node().role() == Role::Button
                         && n.accesskit_node().label().is_some_and(|l| l.starts_with(b))

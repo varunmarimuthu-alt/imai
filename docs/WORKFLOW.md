@@ -179,6 +179,19 @@ verdicts, and show the counts behind them.
 photos), so a later version can compare sessions: is the keeper rate rising, has the slowest
 safe shutter speed moved? Export to CSV or JSON for anyone who wants their own charts.
 
+## 4b. Autopick, if you want it
+
+Off until it is turned on in Settings, where you also say how many frames of a moment to pick (1)
+and the lowest score (60). Ctrl+K then shows what it would do, and does it when you say so:
+
+- the best frame of each moment by score, focus deciding between equals, is picked; the rest are
+  rejected;
+- a moment with no good frame keeps its best one undecided for you, and so does a photo that
+  could not be judged;
+- a moment in which you decided anything is not touched.
+
+Its photos are marked "Auto" until you decide them yourself. One Ctrl+Z takes it all back.
+
 ## 5b. The coach
 
 Opens after a save, or with Ctrl+T. The scorecard says what was kept; the coach says why the

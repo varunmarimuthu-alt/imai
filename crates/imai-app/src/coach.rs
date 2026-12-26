@@ -5,17 +5,21 @@
 //! kept and rejected photos on a worker thread, [`report`] turns that into charts and lessons.
 //! Everything stays on this computer; photos are only read.
 //!
+//! The same worker measures every photo in the background for its quality score, the best in
+//! focus of each burst, and Autopick (see `app/score.rs`).
+//!
 //! What was measured is kept in Imai's settings folder (`coach/coach-<hash>.json`), and a line
 //! per session in `coach/history.json`, to show progress.
 
 pub mod assess;
 pub mod report;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use assess::Job;
 use imai_id::image::Rgb;
@@ -37,13 +41,16 @@ pub const EXAMPLE_PX: usize = 220;
 const FOLDER: &str = "coach";
 const HISTORY: &str = "history.json";
 /// Changed when the measurements would come out differently.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Record {
     version: u32,
     root: String,
     photos: BTreeMap<String, Assessed>,
+    /// Photos Autopick decided (true: picked), until the user decides them.
+    #[serde(default)]
+    auto: BTreeMap<String, bool>,
 }
 
 enum Msg {
@@ -52,18 +59,65 @@ enum Msg {
     One(String, Option<Assessed>),
 }
 
+/// What the window and the worker share.
+#[derive(Default)]
+struct Shared {
+    /// What to measure, and the id of the photo in hand.
+    queue: Mutex<(VecDeque<Job>, String)>,
+    stop: AtomicBool,
+    /// Wait: the photo on screen is being decoded.
+    hold: AtomicBool,
+    /// Nothing more will come: end once the queue is empty.
+    last: AtomicBool,
+}
+
+impl Shared {
+    fn put(&self, jobs: Vec<Job>) {
+        self.last.store(jobs.is_empty(), Ordering::Relaxed);
+        let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        // The photo in hand is still missing from what the window knows: not twice.
+        q.0 = jobs.into_iter().filter(|j| j.id != q.1).collect();
+    }
+
+    /// The next job; `None` to end.
+    fn next(&self) -> Option<Job> {
+        loop {
+            if self.stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            if !self.hold.load(Ordering::Relaxed) {
+                // Read before the queue: jobs put in between are then not missed.
+                let last = self.last.load(Ordering::Relaxed);
+                let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(job) = q.0.pop_front() {
+                    q.1.clone_from(&job.id);
+                    return Some(job);
+                }
+                if last {
+                    return None;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 struct Running {
     rx: Receiver<Msg>,
-    stop: Arc<AtomicBool>,
+    shared: Arc<Shared>,
+    /// When it was last told what to measure.
+    told: Instant,
     done: usize,
-    total: usize,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.shared.stop.store(true, Ordering::Relaxed);
     }
 }
+
+/// How often the worker is told again what to measure first.
+const TELL_EVERY: Duration = Duration::from_secs(1);
 
 type Pictures = Receiver<(usize, Option<Rgb>)>;
 
@@ -74,6 +128,7 @@ pub struct Coach {
     photos: BTreeMap<String, Assessed>,
     /// Could not be read, so not tried again while the folder is open.
     unreadable: std::collections::BTreeSet<String>,
+    auto: BTreeMap<String, bool>,
     reading: Option<Receiver<Option<Vec<u8>>>>,
     running: Option<Running>,
     /// Counts changes, to work the report out again.
@@ -109,31 +164,81 @@ impl Coach {
         self.photos.get(id)
     }
 
-    /// Whether a photo still has to be measured.
-    pub fn wants(&self, id: &str) -> bool {
-        !self.photos.contains_key(id) && !self.unreadable.contains(id)
+    /// Whether a job still has to be done.
+    pub fn wants(&self, job: &Job) -> bool {
+        match self.photos.get(&job.id) {
+            Some(a) => job.raw && !a.room_tried && !self.unreadable.contains(&job.id),
+            None => !self.unreadable.contains(&job.id),
+        }
     }
 
-    /// Photos done and to do, while measuring.
-    pub fn progress(&self) -> Option<(usize, usize)> {
-        self.running.as_ref().map(|r| (r.done, r.total))
+    /// Whether a photo was tried and could not be read.
+    pub fn is_unreadable(&self, id: &str) -> bool {
+        self.unreadable.contains(id)
     }
 
-    /// Measures `jobs` on a worker thread.
+    /// What Autopick decided about a photo, if it did and the user has not since.
+    pub fn auto(&self, id: &str) -> Option<bool> {
+        self.auto.get(id).copied()
+    }
+
+    /// Autopick decided these.
+    pub fn set_auto(&mut self, ids: impl IntoIterator<Item = (String, bool)>) {
+        self.auto.extend(ids);
+        self.dirty = true;
+    }
+
+    /// The user decided a photo.
+    pub fn clear_auto(&mut self, id: &str) {
+        self.dirty |= self.auto.remove(id).is_some();
+    }
+
+    /// Whether the worker is measuring, or waiting to.
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Whether to work out again what to measure: often enough to follow the user, seldom
+    /// enough to cost nothing.
+    pub fn wants_telling(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|r| r.told.elapsed() >= TELL_EVERY)
+    }
+
+    /// Replaces what the running worker is to measure; nothing means it can end.
+    pub fn tell(&mut self, jobs: Vec<Job>) {
+        if let Some(r) = &mut self.running {
+            r.shared.put(jobs);
+            r.told = Instant::now();
+        }
+    }
+
+    /// Makes the worker wait while the photo on screen is decoded.
+    pub fn hold(&self, on: bool) {
+        if let Some(r) = &self.running {
+            r.shared.hold.store(on, Ordering::Relaxed);
+        }
+    }
+
+    /// Measures `jobs` on a worker thread, and what it is told later. With `animals_only`,
+    /// not at all when animals cannot be looked for.
     pub fn start(
         &mut self,
         jobs: Vec<Job>,
         models: &ModelsFrom,
         bytes: Arc<CardBytes>,
         mode: ReadMode,
+        animals_only: bool,
         repaint: Arc<dyn Fn() + Send + Sync>,
     ) {
         if self.running.is_some() || jobs.is_empty() {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let (s, m, total) = (Arc::clone(&stop), Arc::clone(&models.0), jobs.len());
+        let shared = Arc::new(Shared::default());
+        let (s, m, total) = (Arc::clone(&shared), Arc::clone(&models.0), jobs.len());
+        shared.put(jobs);
         let spawned = std::thread::Builder::new()
             .name("imai-coach".into())
             .spawn(move || {
@@ -141,13 +246,13 @@ impl Coach {
                     Ok(f) => Some(f),
                     Err(e) => {
                         let _ = tx.send(Msg::NoFinder(e));
+                        if animals_only {
+                            return;
+                        }
                         None
                     }
                 };
-                for job in jobs {
-                    if s.load(Ordering::Relaxed) {
-                        return;
-                    }
+                while let Some(job) = s.next() {
                     let seen = assess::assess(&bytes, mode, &job, finder.as_mut());
                     if tx.send(Msg::One(job.id, seen)).is_err() {
                         return;
@@ -162,9 +267,9 @@ impl Coach {
                 tracing::info!(op = "coach", photos = total, "measuring started");
                 self.running = Some(Running {
                     rx,
-                    stop,
+                    shared,
+                    told: Instant::now(),
                     done: 0,
-                    total,
                 });
             }
             Err(e) => tracing::error!(op = "coach", error = %e, "worker not started"),
@@ -174,7 +279,7 @@ impl Coach {
     /// Stops after the photo in hand; what is measured is kept.
     pub fn stop(&mut self) {
         if let Some(r) = &self.running {
-            r.stop.store(true, Ordering::Relaxed);
+            r.shared.stop.store(true, Ordering::Relaxed);
         }
     }
 
@@ -189,11 +294,11 @@ impl Coach {
             if let Some(b) = bytes {
                 self.reading = None;
                 self.generation += 1;
-                self.photos = b
+                let r = b
                     .and_then(|b| serde_json::from_slice::<Record>(&b).ok())
                     .filter(|r| r.version == VERSION && r.root == self.root)
-                    .map(|r| r.photos)
                     .unwrap_or_default();
+                (self.photos, self.auto) = (r.photos, r.auto);
             }
         }
         if let Some(r) = &mut self.running {
@@ -276,6 +381,7 @@ impl Coach {
     /// Photos that could not be read are tried again: the card is back.
     pub fn retry(&mut self) {
         self.unreadable.clear();
+        self.generation += 1;
     }
 
     /// The photos were re-sorted: pictures are kept by place, so they are made again.
@@ -284,16 +390,22 @@ impl Coach {
         self.picture_rx = None;
     }
 
+    /// Whether there is something to write.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty && self.no_finder.is_none()
+    }
+
     /// Writes what was measured, if it changed. Not what was measured without looking for the
     /// animal: once the models are there, that would stand in the way of better.
     pub fn save(&mut self, root: &Path, store: &Store) {
-        if !self.dirty || self.no_finder.is_some() {
+        if !self.is_dirty() {
             return;
         }
         let record = Record {
             version: VERSION,
             root: self.root.clone(),
             photos: self.photos.clone(),
+            auto: self.auto.clone(),
         };
         store.save(
             Some(FOLDER),
@@ -304,15 +416,15 @@ impl Coach {
     }
 
     /// Stops and lets go of the models (on exit).
-    pub fn finish(&mut self, most: std::time::Duration) {
+    pub fn finish(&mut self, most: Duration) {
         self.stop();
-        let end = std::time::Instant::now() + most;
+        let end = Instant::now() + most;
         while let Some(r) = &self.running {
             match r.rx.try_recv() {
                 Err(TryRecvError::Disconnected) => self.running = None,
-                Err(TryRecvError::Empty) if std::time::Instant::now() >= end => return,
+                Err(TryRecvError::Empty) if Instant::now() >= end => return,
                 Err(TryRecvError::Empty) => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    std::thread::sleep(Duration::from_millis(10));
                 }
                 Ok(Msg::One(id, Some(a))) => {
                     self.photos.insert(id, a);

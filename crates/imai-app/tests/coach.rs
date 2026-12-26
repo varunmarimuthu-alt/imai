@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use common::models::{Fake, from};
+use common::scene::photo;
 use common::{harness_with, pump, wait_ready};
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
@@ -20,61 +21,6 @@ use egui_kittest::kittest::Queryable;
 use imai_app::ImaiApp;
 use imai_app::coach::report::Kind;
 use imai_app::session::Decision;
-
-const W: usize = 640;
-const H: usize = 480;
-
-/// Slanted blocks of random grey; the middle half, where the pretend animal is found, smeared
-/// or out of focus.
-fn photo(spoil: &str, seed: u32) -> Vec<u8> {
-    let mut s = seed;
-    let mut next = || {
-        s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        f32::from(u8::try_from(s >> 24).unwrap()) * 0.8 + 20.0
-    };
-    let cells: Vec<f32> = (0..W / 16 * (H / 16)).map(|_| next()).collect();
-    let at = |x: usize, y: usize| {
-        let (u, v) = ((x + y / 2) % W, (y + (W - x) / 2) % H);
-        cells[v / 16 * (W / 16) + u / 16]
-    };
-    let around: Vec<(isize, isize)> = match spoil {
-        "smeared" => (-8..=8).map(|d| (d, 0)).collect(),
-        "soft" => (-6isize..=6)
-            .flat_map(|y| (-6isize..=6).map(move |x| (x, y)))
-            .filter(|(x, y)| x * x + y * y <= 36)
-            .collect(),
-        _ => vec![(0, 0)],
-    };
-    let mut rgb = Vec::with_capacity(W * H * 3);
-    for y in 0..H {
-        for x in 0..W {
-            let animal = (W / 4..W * 3 / 4).contains(&x) && (H / 4..H * 3 / 4).contains(&y);
-            let v = if animal {
-                let sum: f32 = around
-                    .iter()
-                    .map(|(dx, dy)| at(x.saturating_add_signed(*dx), y.saturating_add_signed(*dy)))
-                    .sum();
-                #[allow(clippy::cast_precision_loss)]
-                let n = around.len() as f32;
-                sum / n
-            } else {
-                at(x, y)
-            };
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            rgb.extend([v as u8; 3]);
-        }
-    }
-    let mut out = std::io::Cursor::new(Vec::new());
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95)
-        .encode(
-            &rgb,
-            u32::try_from(W).unwrap(),
-            u32::try_from(H).unwrap(),
-            image::ExtendedColorType::Rgb8,
-        )
-        .unwrap();
-    out.into_inner()
-}
 
 /// 22 sharp, 6 smeared, 12 out of focus.
 fn folder() -> (tempfile::TempDir, PathBuf) {
@@ -112,6 +58,8 @@ fn open(root: &Path, settings: &Path) -> Harness<'static, ImaiApp> {
         Some(settings),
         from(&Arc::new(Fake::default())),
     );
+    // Here only the coach measures.
+    h.state_mut().settings.score = false;
     wait_ready(&mut h);
     h
 }
@@ -134,8 +82,8 @@ fn cull(h: &mut Harness<'_, ImaiApp>) {
 
 fn measured(h: &mut Harness<'_, ImaiApp>) {
     pump(h, |h| {
-        let v = h.state().viewer.as_ref().unwrap();
-        v.coach.is_ready() && v.coach.progress().is_none() && v.coach_jobs().is_empty()
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        v.coach.is_ready() && !v.coach.is_running() && v.coach_jobs().0.is_empty()
     });
     h.step();
 }
@@ -212,7 +160,8 @@ fn the_coach_measures_explains_and_remembers() {
     pump(&mut h, |h| {
         h.state().viewer.as_ref().unwrap().coach.is_ready()
     });
-    assert_eq!(h.state().viewer.as_ref().unwrap().coach_jobs().len(), 0);
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    assert_eq!(v.coach_jobs().0.len(), 0);
     h.state_mut().finish();
     assert_eq!(bytes_of(&root), before, "the photos are untouched");
 }
@@ -225,27 +174,16 @@ fn it_can_be_stopped_and_gone_on_with_and_closed_in_the_middle() {
     cull(&mut h);
     h.state_mut().open_coach();
     pump(&mut h, |h| {
-        h.state()
-            .viewer
-            .as_ref()
-            .unwrap()
-            .coach
-            .progress()
-            .is_some_and(|p| p.0 > 1)
+        h.state().viewer.as_ref().unwrap().scored().0 > 1
     });
     h.get_by_role_and_label(Role::Button, "Stop")
         .click_accesskit();
     h.step();
     pump(&mut h, |h| {
-        h.state()
-            .viewer
-            .as_ref()
-            .unwrap()
-            .coach
-            .progress()
-            .is_none()
+        !h.state().viewer.as_ref().unwrap().coach.is_running()
     });
-    let left = h.state().viewer.as_ref().unwrap().coach_jobs().len();
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    let left = v.coach_jobs().0.len();
     assert!(left > 0 && left < 40, "{left}");
     h.step();
     h.get_by_label("Go on").click_accesskit();
@@ -344,7 +282,7 @@ fn opening_another_folder_keeps_what_was_measured_so_far() {
     h.state_mut().open_coach();
     pump(&mut h, |h| {
         let v = h.state().viewer.as_ref().unwrap();
-        v.coach.progress().is_some_and(|p| p.0 > 3)
+        v.scored().0 > 3
     });
     h.state_mut().open_path(other);
     wait_ready(&mut h);

@@ -108,7 +108,7 @@ impl Viewer {
             return;
         }
         let all = self.all_photos();
-        self.cull.apply(edits, &all);
+        self.apply_edits(edits, &all);
         self.note = Some(format!(
             "Rejected {n} soft frame{} (Ctrl+Z undoes it)",
             if n == 1 { "" } else { "s" }
@@ -142,7 +142,17 @@ impl Viewer {
             .into_iter()
             .map(|m| m.map(|m| m.clip_hi))
             .collect();
-        let warnings = assist::last_pass(&items, &picked, &clipped);
+        let mut warnings = assist::last_pass(&items, &picked, &clipped);
+        // The ranks know better once the animal itself was measured.
+        let rank = |i: usize| self.analysis.place(i).and_then(|p| p.rank);
+        for (i, w) in warnings.iter_mut().enumerate() {
+            w.retain(|w| match w {
+                Warning::SharperPickInMoment(j) => {
+                    rank(i).zip(rank(*j)).is_none_or(|(me, other)| me > other)
+                }
+                _ => true,
+            });
+        }
         let mut counts: Vec<(&'static str, usize)> = Vec::new();
         let mut count = |k: &'static str| match counts.iter_mut().find(|(n, _)| *n == k) {
             Some((_, c)) => *c += 1,

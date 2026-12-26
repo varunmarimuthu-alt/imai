@@ -2,16 +2,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Image analysis for culling: sharpness at the focus point and across the frame, scores
-//! normalised per camera, bursts and moments, the first and last pass, and the rules for focus
+//! normalised per camera, a quality score, bursts and moments, the first and last pass, autopick, and the rules for focus
 //! peaking and the clipping view. Pure functions on pixels and times; all of it runs off the
 //! UI thread.
 
 #![forbid(unsafe_code)]
 
 pub mod assist;
+pub mod autopick;
 pub mod bursts;
 pub mod clarity;
 pub mod overlay;
+pub mod quality;
 pub mod sharpness;
 
 pub use bursts::{
