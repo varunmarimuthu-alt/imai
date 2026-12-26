@@ -8,17 +8,6 @@ on:
 permissions:
   contents: read
 jobs:
-  photos:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
-      - run: python tools/research/fetch_behaviour.py photos
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: behaviour, path: photos, retention-days: 14, compression-level: 0 }
   clip:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
@@ -35,8 +24,8 @@ jobs:
               i = HfApi().model_info(repo, files_metadata=True)
               print(repo, i.sha, (i.card_data or {}).get("license"), [(s.rfilename, s.size) for s in i.siblings])
           repo = "laion/CLIP-ViT-B-16-DataComp.XL-s13B-b90K"
-          for f in ("open_clip_model.safetensors", "open_clip_config.json"):
-              hf_hub_download(repo, f, local_dir="clip")
+          hf_hub_download(repo, "open_clip_pytorch_model.bin", local_dir="clip/open_clip_b16")
+          hf_hub_download("laion/CLIP-ViT-B-32-DataComp.XL-s13B-b90K", "open_clip_model.safetensors", local_dir="clip/open_clip_b32")
           PY
       - uses: actions/upload-artifact@v4
-        with: { name: clip, path: "clip/open_clip*", retention-days: 14, compression-level: 0 }
+        with: { name: clip, path: clip/*/open_clip*, retention-days: 14, compression-level: 0 }
