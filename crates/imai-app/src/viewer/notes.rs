@@ -22,7 +22,7 @@ use crate::session;
 
 /// Which photo a measurement belongs to. With the time, because cameras use names again and
 /// uncompressed files are all of one size.
-fn id(p: &Photo) -> String {
+pub(super) fn id(p: &Photo) -> String {
     let when = session::captured(p).unwrap_or_default();
     format!("{} {when}", session::photo_id(p))
 }

@@ -241,6 +241,8 @@ pub struct ImaiApp {
     keys: crate::ai::KeysFrom,
     /// The second opinion's part of Settings.
     ai_settings: ai::AiSettings,
+    /// What the culling log was last written from.
+    logged: Option<[u64; 5]>,
     /// What was learned from confirmed names, for every folder.
     learning: crate::learning::Learning,
     learning_settings: learning::LearningSettings,
@@ -326,6 +328,7 @@ impl ImaiApp {
             learning_settings: learning::LearningSettings::default(),
             notes_open: false,
             notes_shown: false,
+            logged: None,
             done_at: None,
             autopick_open: false,
             weights: imai_vision::quality::WEIGHTS,
@@ -377,6 +380,8 @@ impl ImaiApp {
             let root = v.lib.root.clone();
             v.notes.save(&root, &self.store);
         }
+        self.log_cull();
+        self.logged = None;
         self.viewer = None;
         self.notes_open = false;
         self.notes_shown = false;
@@ -986,6 +991,7 @@ impl ImaiApp {
                 self.store.save(Some("analysis"), &name, bytes);
             }
         }
+        self.log_cull();
         if let Some(w) = &mut self.import {
             w.finish();
         }

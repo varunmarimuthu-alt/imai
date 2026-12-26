@@ -244,3 +244,29 @@ fn a_folder_open_in_one_window_is_not_opened_in_another() {
     assert_eq!(second.state().viewer.as_ref().unwrap().len(), PHOTOS);
     second.state_mut().finish();
 }
+
+#[test]
+fn the_culling_log_says_what_imai_thought_and_what_the_user_did_and_nothing_private() {
+    let (_tmp, root) = folder();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = open(&root, settings.path());
+    assert!(h.state().viewer.as_ref().unwrap().cull_log().is_empty());
+    all_scored(&mut h);
+    decide(&mut h, 0..4);
+    let v = h.state().viewer.as_ref().unwrap();
+    let lines = v.cull_log();
+    assert_eq!(lines.len(), 5, "the session and the four decided");
+    assert_eq!(lines[0]["op"], "session");
+    assert_eq!(lines[0]["decided"], 4);
+    assert_eq!(lines[0]["kept"], 3);
+    assert!(lines[0]["ms_until_shown"]["photos"].as_u64().unwrap() > 0);
+    let soft = &lines[3];
+    assert_eq!(soft["file"], "DSC_0002.JPG");
+    assert_eq!(soft["you"], "reject");
+    assert_eq!(soft["on_face"], true);
+    assert!(soft["score"].as_u64().unwrap() < lines[1]["score"].as_u64().unwrap());
+    let text = lines.iter().map(ToString::to_string).collect::<String>();
+    let folder = root.parent().unwrap().to_string_lossy().into_owned();
+    assert!(!text.contains(&folder) && !text.contains("Card"), "{text}");
+    h.state_mut().finish();
+}

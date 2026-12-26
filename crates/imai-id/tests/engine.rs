@@ -259,6 +259,32 @@ fn a_group_that_is_off_says_so() {
 }
 
 #[test]
+fn neither_bird_nor_mammal_is_others_for_now() {
+    let others = |colours: [Vec<f32>; 3]| {
+        let mut eng = engine(colours, true, true);
+        eng.config.others = true;
+        eng.identify(&red(), None, &none()).unwrap()
+    };
+    // Reptile, amphibian, butterfly, moth, other insect, other animal.
+    for (k, label) in LABELS.iter().enumerate().take(8).skip(2) {
+        let r = others([e(k), e(0), e(0)]);
+        assert_eq!(r.subject, Subject::OtherAnimal, "{label}");
+        assert_eq!(r.status, Status::Identified, "{label}");
+        assert_eq!(imai_id::workflow::folder(&r).as_deref(), Some("Others"));
+        assert!(r.others() > 0.9, "{}", r.others());
+    }
+    // A doubt between two of them is no doubt about "Others".
+    let r = others([add(&e(2), &e(3), 1.0), e(0), e(0)]);
+    assert_eq!(r.status, Status::Identified);
+    // One between a bird and a reptile is.
+    let r = others([add(&e(0), &e(2), 1.0), e(0), e(0)]);
+    assert_eq!(r.status, Status::Check);
+    // Birds and mammals are named as before.
+    let r = others([add(&e(0), &e(12), 1.0), e(0), e(0)]);
+    assert_eq!(r.best().unwrap().species.common, "Robin");
+}
+
+#[test]
 fn a_detected_animal_is_never_no_animal() {
     let mut eng = engine([add(&e(8), &e(0), 0.3), e(0), e(0)], true, true);
     let r = eng.identify(&red(), None, &none()).unwrap();

@@ -163,6 +163,33 @@ pub fn weigh(
     who: &str,
 ) -> Identification {
     let mut r = local.clone();
+    if eng.config.others
+        && [
+            "reptile",
+            "amphibian",
+            "butterfly",
+            "insect",
+            "other animal",
+        ]
+        .contains(&answer.kind.as_str())
+    {
+        // Not named for now, so whether it is one of them is the whole question.
+        let agrees = r.subject == Subject::OtherAnimal;
+        r.subject = Subject::OtherAnimal;
+        r.guesses.clear();
+        r.expected_here = None;
+        r.status = if agrees {
+            Status::Identified
+        } else {
+            Status::Check
+        };
+        r.note = if agrees {
+            String::new()
+        } else {
+            format!("{who} disagrees with the offline guess")
+        };
+        return r;
+    }
     let Some(first) = answer.species.first() else {
         return weigh_without_species(eng, r, answer, who);
     };

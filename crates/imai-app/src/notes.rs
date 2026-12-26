@@ -244,6 +244,7 @@ impl Notes {
             .spawn(move || {
                 // Loaded with the first photo that needs it.
                 let (mut finds, mut asked) = (None, false);
+                let (mut photos, mut took) = (0u32, Duration::ZERO);
                 while let Some(job) = s.next() {
                     if job.more.is_none() && !asked {
                         asked = true;
@@ -257,11 +258,22 @@ impl Notes {
                             }
                         }
                     }
+                    let begun = Instant::now();
+                    let whole = job.more.is_none();
                     let seen = assess::assess(&bytes, mode, &job, finds.as_mut());
+                    if whole {
+                        photos += 1;
+                        took += begun.elapsed();
+                    }
                     if tx.send(Msg::One(job.id, seen)).is_err() {
                         return;
                     }
                     repaint();
+                }
+                if photos > 0 {
+                    let each = took.as_millis() / u128::from(photos);
+                    let line = serde_json::json!({"op": "scoring", "photos": photos, "ms_each": u64::try_from(each).unwrap_or(0)});
+                    tracing::info!(target: crate::logging::CULL_TARGET, "{line}");
                 }
                 drop(tx);
                 repaint();

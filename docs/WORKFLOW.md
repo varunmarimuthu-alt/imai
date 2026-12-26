@@ -95,8 +95,9 @@ Ctrl+N opens the Names window. **Name my picks** names them on this computer, on
 picks of a moment. Then: **Confirm the sure**, and for the rest 1, 2 or 3 for a guess, Enter for
 the first, or search another name. Each choice goes on to the next moment that needs a look,
 and photos that look like it get the same name first, now and in later folders.
-**Sort into folders** then moves Imai's copies into `Picks/<group>/<species>` (`Picks/Insects`,
-`Picks/Other/<your name>`, and `Picks/To name` for those still to check); **Undo sorting** puts
+**Sort into folders** then moves Imai's copies into `Picks/Birds/<species>` or
+`Picks/Mammals/<species>`, every other animal into `Picks/Others` (`Picks/Others/<your name>` if you
+typed one), and those still to check into `Picks/To name`; **Undo sorting** puts
 them back.
 
 ## 4. Save (Parts 3–4)

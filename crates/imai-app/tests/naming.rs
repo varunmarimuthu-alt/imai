@@ -372,7 +372,7 @@ fn named_picks_are_sorted_into_folders_and_out_again() {
         [
             robin(1),
             robin(3),
-            "Other/Tree frog/DSC_0002.JPG".to_owned()
+            "Others/Tree frog/DSC_0002.JPG".to_owned()
         ]
     );
 
@@ -419,10 +419,10 @@ fn different_names_in_one_moment_are_kept_apart() {
     v.names.confirm(&[a], name("Frog"));
     v.names.confirm(&[b], name("Heron"));
     let to: BTreeMap<usize, String> = v.to_sort().into_iter().collect();
-    assert_eq!(to[&moment[0]], "Other/Frog");
-    assert_eq!(to[&moment[1]], "Other/Heron");
+    assert_eq!(to[&moment[0]], "Others/Frog");
+    assert_eq!(to[&moment[1]], "Others/Heron");
     // The third could be either: the user decides.
-    assert_ne!(to.get(&moment[2]).map(String::as_str), Some("Other/Frog"));
+    assert_ne!(to.get(&moment[2]).map(String::as_str), Some("Others/Frog"));
 }
 
 /// Audit: on a photo that is not a pick, 2 is still two stars.

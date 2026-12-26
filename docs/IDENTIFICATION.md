@@ -5,6 +5,10 @@
 How to run Imai 2's wildlife identification from the command line, and how the Part 6 gate
 is measured. Photos are only ever read.
 
+**What is named.** Birds and mammals (since 26 December 2026). Every other animal is "Others". The package still
+holds the lists of reptiles, butterflies and amphibians, and the insect orders: `--groups
+birds,mammals,reptiles,butterflies,amphibians` uses them, and a later version of the app may.
+
 ## The offline package: nothing to install or download
 
 The models workflow ends with one folder for Windows and one for Linux (`Imai-offline-Windows`,
@@ -25,7 +29,7 @@ own model folder comes first.
    is Python's package: `pip install onnxruntime-directml==1.24.4` (Windows; copy `onnxruntime.dll` and `DirectML.dll` from
    `site-packages\onnxruntime\capi`) or `pip install onnxruntime==1.24.4` (Linux; `libonnxruntime.so.1.24.4` in the same place). Later official builds
    for Linux keep usage records for Microsoft; if you use one, set `ORT_DISABLE_TELEMETRY=1`.
-3. **The model pack**: `imai-cli models --download birds,mammals,reptiles,butterflies` fetches it from Imai's GitHub
+3. **The model pack**: `imai-cli models --download birds,mammals` fetches it from Imai's GitHub
    release, checking every file. `imai-cli models` shows what is installed, and names anything missing or damaged.
 
 ## Identify a few photos
@@ -74,7 +78,8 @@ gate/
   Indian Pitta/DSC_0001.NEF …
   Oriental Magpie-Robin/…
   mammals/Bonnet Macaque/…        (a group folder, then species)
-  insects/Odonata/…               (other insects, by order)
+  others/…                        (any other animal)
+  insects/Odonata/…               (other insects, by order; only with more groups asked for)
   no animal/…                     (frames with nothing in them)
 ```
 

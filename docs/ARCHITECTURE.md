@@ -166,7 +166,9 @@ detector (MegaDetector v5a) ── animal under the focus point ── or two cr
 image encoder (BioCLIP 2, int8): crop + mirror → one normalised embedding (kept per photo)
    │
    ├──▶ router (class prompts): bird, mammal, reptile, amphibian, butterfly, moth, other
-   │    insect, other animal, no animal; unsure between two → score both, keep the better
+   │    insect, other animal, no animal; unsure between two → score both, keep the better.
+   │    All but bird, mammal and no animal count as one, "Others", unless more groups are on
+   │    (`EngineConfig::others`)
    │
    ├──▶ group pack: softmax over its species (+ soft place prior) → top 3
    └──▶ insects: softmax over insect orders → the order

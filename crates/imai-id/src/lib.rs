@@ -19,6 +19,10 @@
 
 #![forbid(unsafe_code)]
 
+/// The `tracing` target of the app's culling log (see its `logging` module): each message is one
+/// JSON object.
+pub const CULL_LOG: &str = "imai::cull";
+
 #[cfg(feature = "online")]
 pub mod ai;
 pub mod csv;

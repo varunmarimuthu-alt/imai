@@ -27,13 +27,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::learning::{Heard, from_text, to_text};
 
-/// The group key of insects named to their order.
-pub const INSECTS: &str = "insects";
+/// The group key of every animal that is neither bird nor mammal, and its name.
+pub const OTHERS: (&str, &str) = ("others", "Others");
 
 /// A name for a photo's subject.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Name {
-    /// `birds`, `mammals`…, `insects`; empty for a name typed by the user that is in no list.
+    /// `birds`, `mammals`, `others`; empty for a name typed by the user that is in no list.
     #[serde(default)]
     pub group: String,
     /// The English name.
@@ -53,6 +53,15 @@ impl Name {
             common: s.common.clone(),
             scientific: s.scientific.clone(),
             shared_name: s.shared_name,
+        }
+    }
+
+    /// Neither bird nor mammal.
+    pub fn others() -> Self {
+        Self {
+            group: OTHERS.0.into(),
+            common: OTHERS.1.into(),
+            ..Self::default()
         }
     }
 
@@ -79,15 +88,15 @@ impl Name {
 pub const TO_NAME: &str = "To name";
 
 impl Name {
-    /// Its folder inside `Picks/`: "Birds/Indian Pitta", "Insects",
-    /// "Other/Tree frog" for a name in no list.
+    /// Its folder inside `Picks/`: "Birds/Indian Pitta", "Others", or "Others/Tree frog" when the
+    /// user typed what it is.
     pub fn folder(&self) -> Option<String> {
-        let group = match Group::from_key(&self.group) {
-            Some(g) => g.name(),
-            // Named to their order only, so they share one folder.
-            None if self.group == INSECTS => return Some("Insects".into()),
-            None => "Other",
-        };
+        if self.group == OTHERS.0 {
+            return Some(OTHERS.1.into());
+        }
+        let group = Group::from_key(&self.group)
+            .filter(|g| Group::NAMED.contains(g))
+            .map_or(OTHERS.1, Group::name);
         Some(format!("{group}/{}", workflow::safe_name(&self.text())?))
     }
 }
@@ -237,18 +246,9 @@ fn guesses(id: &Identification) -> Vec<Guess> {
                 yours: false,
             })
             .collect(),
-        Subject::Insect {
-            order,
-            name,
-            probability,
-        } => vec![Guess {
-            name: Name {
-                group: INSECTS.into(),
-                common: name.clone(),
-                scientific: order.clone(),
-                shared_name: false,
-            },
-            percent: percent(*probability),
+        Subject::OtherAnimal => vec![Guess {
+            name: Name::others(),
+            percent: percent(id.others()),
             yours: false,
         }],
         _ => Vec::new(),
@@ -275,6 +275,12 @@ impl SpeciesList {
                 ));
                 names.push((hay, Name::of(g, &s)));
             }
+        }
+        if !names.is_empty() {
+            // Found by what it is, too; after the species with such a word in their name.
+            let hay =
+                "others insect butterfly moth spider reptile snake lizard frog amphibian fish";
+            names.push((hay.into(), Name::others()));
         }
         Self { names }
     }
@@ -968,8 +974,15 @@ mod tests {
             "Birds/Slate Flash (Genus species)"
         );
         let typed = |t: &str| Name::typed(t).unwrap().folder();
-        assert_eq!(typed("Tree frog").unwrap(), "Other/Tree frog");
-        assert_eq!(typed("../../etc: x").unwrap(), "Other/etc x");
+        assert_eq!(Name::others().folder().unwrap(), "Others");
+        // From before only birds and mammals were named.
+        let older = Name {
+            group: "reptiles".into(),
+            ..name("Mugger")
+        };
+        assert_eq!(older.folder().unwrap(), "Others/Mugger");
+        assert_eq!(typed("Tree frog").unwrap(), "Others/Tree frog");
+        assert_eq!(typed("../../etc: x").unwrap(), "Others/etc x");
         assert_eq!(typed("???"), None);
         assert_eq!(entry(Outcome::Check, "Pitta").folder(), TO_NAME);
         assert_eq!(entry(Outcome::Sure, "Pitta").folder(), "Birds/Pitta");

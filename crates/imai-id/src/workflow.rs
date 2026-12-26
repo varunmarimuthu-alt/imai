@@ -440,6 +440,7 @@ pub fn folder(id: &Identification) -> Option<String> {
             species_folder(&id.best()?.species)?
         )),
         Subject::Insect { .. } => Some("Insects".into()),
+        Subject::OtherAnimal => Some("Others".into()),
         _ => None,
     }
 }

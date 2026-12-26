@@ -37,6 +37,9 @@ pub struct EngineConfig {
     /// When the detector finds nothing, crops around the focus point at these sizes (fractions
     /// of the photo's short side): butterflies and small insects are often missed.
     pub focus_crops: [f64; 2],
+    /// Name birds and mammals only, and call every other animal "Others". [`Engine::load`] turns
+    /// it on unless another group is ready.
+    pub others: bool,
 }
 
 impl Default for EngineConfig {
@@ -49,6 +52,7 @@ impl Default for EngineConfig {
             sure_probability: 0.60,
             sure_margin: 0.20,
             focus_crops: [0.30, 0.12],
+            others: false,
         }
     }
 }
@@ -94,7 +98,8 @@ pub enum Subject {
     },
     /// The router named a group whose pack is off or not installed.
     GroupOnly(Group),
-    /// An animal outside every group (a spider, a snail, a frog with amphibians off…).
+    /// An animal outside every group (a spider, a snail…); with [`EngineConfig::others`], every
+    /// one that is neither bird nor mammal.
     OtherAnimal,
     /// Nothing.
     Nothing,
@@ -174,6 +179,16 @@ impl Identification {
         self.guesses.first()
     }
 
+    /// How sure the router is that this is neither bird nor mammal, of its top labels.
+    pub fn others(&self) -> f32 {
+        let of = |l: &str| matches!(route_of(l), Route::Group(g) if Group::NAMED.contains(&g));
+        self.route
+            .iter()
+            .filter(|(l, _)| !of(l) && route_of(l) != Route::Nothing)
+            .map(|(_, p)| p)
+            .sum()
+    }
+
     /// One line for the user: "Indian Pitta (Pitta brachyura) 92%", "Insect: Odonata".
     pub fn headline(&self) -> String {
         match (&self.subject, self.best()) {
@@ -185,7 +200,7 @@ impl Identification {
             ),
             (Subject::Insect { order, name, .. }, _) => format!("Insect: {name} ({order})"),
             (Subject::GroupOnly(g), _) => format!("{g} (no species list installed)"),
-            (Subject::OtherAnimal, _) => "Other animal".into(),
+            (Subject::OtherAnimal, _) => "Others".into(),
             _ => "No animal".into(),
         }
     }
@@ -378,7 +393,7 @@ impl Engine {
     pub fn load(
         pack: &Pack,
         loader: &dyn ModelLoader,
-        config: EngineConfig,
+        mut config: EngineConfig,
     ) -> Result<Self, IdError> {
         let m = &pack.manifest;
         let read = |name: &str| std::fs::read(pack.path(name)).map_err(IdError::from);
@@ -445,6 +460,7 @@ impl Engine {
                 None => {}
             }
         }
+        config.others |= router.is_some() && groups.keys().all(|g| Group::NAMED.contains(g));
         let mut engine = Self::new(
             config,
             encoder,
@@ -734,7 +750,7 @@ impl Engine {
                 // so a split between them is no doubt about the group.
                 let mut ranked: Vec<(Route, f32)> = Vec::new();
                 for &i in &order {
-                    let rt = route_of(labels[i].0);
+                    let rt = self.within(route_of(labels[i].0));
                     if detected && rt == Route::Nothing {
                         continue;
                     }
@@ -775,7 +791,9 @@ impl Engine {
         };
         let status = match s.subject {
             Subject::Nothing => Status::NoAnimal,
-            Subject::Species(_) | Subject::Insect { .. } if s.sure => Status::Identified,
+            Subject::Species(_) | Subject::Insect { .. } | Subject::OtherAnimal if s.sure => {
+                Status::Identified
+            }
             _ => Status::Check,
         };
         let r = Identification {
@@ -796,6 +814,15 @@ impl Engine {
             embedding: emb.to_vec(),
         };
         (r, s.score)
+    }
+
+    /// A route, or "Others" for one that is not named for now.
+    fn within(&self, route: Route) -> Route {
+        match route {
+            Route::Group(g) if !Group::NAMED.contains(&g) && self.config.others => Route::Other,
+            Route::Insect if self.config.others => Route::Other,
+            r => r,
+        }
     }
 
     /// Two groups in doubt, both with a list: their species compete in one softmax. When one
@@ -948,6 +975,11 @@ impl Engine {
                     .cloned()
                     .unwrap_or_else(|| format!("no {} pack", g.name().to_lowercase())),
             ),
+            // Neither bird nor mammal is all there is to say.
+            Route::Other if cfg.others => Scored {
+                sure: router_sure,
+                ..flat(Subject::OtherAnimal, unsure_note(false).into())
+            },
             Route::Other => flat(Subject::OtherAnimal, "not in any group".into()),
             Route::Nothing => flat(Subject::Nothing, "no animal found".into()),
         }

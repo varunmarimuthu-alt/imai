@@ -50,6 +50,10 @@ impl Group {
         Self::Amphibians,
     ];
 
+    /// The groups Imai names unless others are asked for. Every other animal is "Others" for now;
+    /// their lists stay in the pack for a later version.
+    pub const NAMED: [Self; 2] = [Self::Birds, Self::Mammals];
+
     /// The key in the manifest and on the command line.
     pub fn key(self) -> &'static str {
         match self {
@@ -606,7 +610,7 @@ impl fmt::Display for Problem {
 pub enum GroupState {
     /// Installed and whole.
     Ready,
-    /// Installed and whole, but off (amphibians by default).
+    /// Installed and whole, but off (all but birds and mammals, unless asked for).
     Off,
     /// Not usable.
     Unusable(Problem),
@@ -740,7 +744,10 @@ impl Pack {
             .groups
             .iter()
             .map(|g| {
-                let on = enabled.map_or(g.enabled_by_default, |e| e.contains(&g.group));
+                let on = enabled.map_or(
+                    g.enabled_by_default && Group::NAMED.contains(&g.group),
+                    |e| e.contains(&g.group),
+                );
                 let state = match check(folder, &g.files, verify) {
                     Ok(()) if on => GroupState::Ready,
                     Ok(()) => GroupState::Off,

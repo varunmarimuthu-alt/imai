@@ -582,6 +582,7 @@ impl SecondOpinion for NoNet {
 enum Truth {
     Species(Group, usize),
     Insect(String),
+    Others,
     NoAnimal,
 }
 
@@ -590,6 +591,7 @@ impl Truth {
         match self {
             Self::Species(g, _) => g.name(),
             Self::Insect(_) => "Insects",
+            Self::Others => "Others",
             Self::NoAnimal => "No animal",
         }
     }
@@ -624,8 +626,8 @@ fn is_no_animal(name: &str) -> bool {
     )
 }
 
-/// Labels the test folder: `<species>/…`, `<group>/<species>/…`, `insects/<order>/…` or
-/// `no animal/…`. Unknown names are returned to report.
+/// Labels the test folder: `<species>/…`, `<group>/<species>/…`, `others/…` or `no animal/…`, and
+/// with more groups asked for `insects/<order>/…`. Unknown names are returned to report.
 fn label(root: &Path, eng: &Engine) -> (Vec<(PathBuf, Truth)>, Vec<String>) {
     let mut out = Vec::new();
     let mut unknown = Vec::new();
@@ -656,6 +658,14 @@ fn label(root: &Path, eng: &Engine) -> (Vec<(PathBuf, Truth)>, Vec<String>) {
         }
         let as_group = Group::from_key(&name);
         let insects = imai_id::taxonomy::normalise(&name) == "insects";
+        let others = ["other", "others", "other animals"]
+            .contains(&imai_id::taxonomy::normalise(&name).as_str());
+        let unnamed = insects || as_group.is_some_and(|g| !Group::NAMED.contains(&g));
+        if others || (unnamed && eng.config.others) {
+            photos_in(&d, &mut photos);
+            out.extend(photos.into_iter().map(|p| (p, Truth::Others)));
+            continue;
+        }
         if as_group.is_some() || insects {
             let mut subs: Vec<PathBuf> = std::fs::read_dir(&d)
                 .into_iter()
@@ -721,6 +731,10 @@ impl Tally {
             }
             Truth::Insect(o) => {
                 let ok = matches!(&id.subject, Subject::Insect { order, .. } if order.eq_ignore_ascii_case(o));
+                (ok, ok)
+            }
+            Truth::Others => {
+                let ok = id.subject == Subject::OtherAnimal;
                 (ok, ok)
             }
             Truth::NoAnimal => {

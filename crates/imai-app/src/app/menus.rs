@@ -153,6 +153,13 @@ impl ImaiApp {
         {
             self.show_skipped = true;
         }
+        if ui
+            .button("Open log folder")
+            .on_hover_text("What Imai logged on this computer, to improve it. Nothing is sent.")
+            .clicked()
+        {
+            self.show_logs();
+        }
         ui.separator();
         if ui.add(menu_item(ctx, "Quit", Some(&QUIT))).clicked() {
             Self::quit(ctx);

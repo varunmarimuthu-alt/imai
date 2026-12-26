@@ -173,7 +173,7 @@ fn reports_each_group_and_loads_the_ready_ones() {
 
     // Without hash checks the damaged file is not noticed (same size): only `verify` finds it.
     let quick = Pack::open(d.path(), false, None).unwrap();
-    assert_eq!(quick.groups[&Group::Reptiles], GroupState::Ready);
+    assert_eq!(quick.groups[&Group::Reptiles], GroupState::Off);
 
     // Turning amphibians on by choice.
     let chosen = Pack::open(d.path(), true, Some(&[Group::Birds, Group::Amphibians])).unwrap();
@@ -181,6 +181,9 @@ fn reports_each_group_and_loads_the_ready_ones() {
 
     let eng = Engine::load(&pack, &Fake, EngineConfig::default()).unwrap();
     assert_eq!(eng.groups(), vec![Group::Birds]);
+    assert!(eng.config.others, "birds and mammals only");
+    let eng = Engine::load(&chosen, &Fake, EngineConfig::default()).unwrap();
+    assert!(!eng.config.others, "amphibians were asked for");
     let loc = imai_id::locality::Locality::load(&pack).unwrap();
     let place = loc.place(Some((10.33, 76.96)), None).unwrap();
     assert_eq!(place.name, "Valparai");

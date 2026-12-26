@@ -8,9 +8,9 @@ All notable changes. Versions follow `major.minor.patch`.
 
 The identification engine and its test tool; the app shows its suggestions in Part 7.
 
-- **More than birds.** Suggestions name the species of birds, mammals, reptiles and butterflies;
-  every other insect is named to its order ("Dragonflies and damselflies"). Amphibians are
-  ready but off until you turn them on. There is no cap on the number of species in a group.
+- **Birds and mammals, for now.** Imai names the species of birds and mammals. Every other
+  animal (insects, spiders, reptiles, frogs) is **Others**, in one folder of its own; type what it
+  is and it gets `Others/Tree frog`. The lists for the rest stay in the package for a later version.
 - **One look, two questions.** Each photo's subject is found (the animal under the camera's
   focus point; for small insects the detector misses, two crops around the focus point), and
   one look at it decides the group and then the top 3 species. When the group is unclear,
@@ -27,7 +27,7 @@ The identification engine and its test tool; the app shows its suggestions in Pa
   checked against its checksum; a missing or damaged group is named, with the command to
   download it again.
 - **`imai-cli accuracy <folder>`** scores the installed packs on folders named by species (or
-  group/species, `insects/<order>`, `no animal`): first guess, top 3, sorted without asking and
+  group/species, `others`, `no animal`): first guess, top 3, sorted without asking and
   how often that was right, check, missed, no animal and speed, per group and overall, with
   and without the place list. `imai-cli identify` and `imai-cli models` are new too.
 - **A complete offline package.** One folder with the program and every model: no installer, no
@@ -46,7 +46,7 @@ The identification engine and its test tool; the app shows its suggestions in Pa
   or is very sure, and is usual for the place. If the AI fails, the offline answers stand.
 - **Picks are never brushed off.** When the detector finds nothing and there is no focus point, the
   whole frame is looked at, and the photo is left for you to check instead of called empty.
-- **Proper English names** for mammals, reptiles, butterflies and amphibians: the name most lists agree
+- **Proper English names** for mammals: the name most lists agree
   on, not the first one found; the others are understood too.
 - **Fixes from a whole-code audit.** Cleaning up leftover temporary files no longer looks
   inside a folder mounted within the output folder (it could have removed a file from the
@@ -63,6 +63,9 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **A log that helps improve Imai.** File → Open log folder shows it. `culling.….jsonl` holds, for
+  each photo you decided, what Imai thought (score, focus, face, best of its burst, name) next to
+  what you did, and how long things took. File names only, never folders or GPS; nothing is sent.
 - **The animal's face, always in view.** The Close-up panel on the right finds the animal's head
   and shows the whole of it for every photo; a click shows it at 100 % and back. Until the head
   is found it shows the focus point. Sharpness is now judged on the face, not the whole body, so

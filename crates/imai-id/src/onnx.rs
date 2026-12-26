@@ -171,6 +171,8 @@ impl OnnxModel {
             )));
         }
         tracing::info!("{} runs on {device}", file_name(path));
+        let line = serde_json::json!({"op": "model", "file": file_name(path), "runs_on": device});
+        tracing::info!(target: crate::CULL_LOG, "{line}");
         Ok(Self {
             session,
             input: input.to_owned(),

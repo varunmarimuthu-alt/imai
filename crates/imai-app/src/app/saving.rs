@@ -325,25 +325,30 @@ impl ImaiApp {
             "Choose an output folder first.".clone_into(&mut self.status);
             return;
         };
-        let _ = std::thread::Builder::new()
-            .name("imai-show-output".into())
-            .spawn(move || {
-                #[cfg(target_os = "windows")]
-                let program = "explorer";
-                #[cfg(target_os = "macos")]
-                let program = "open";
-                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                let program = "xdg-open";
-                // Waited for on this thread, so no finished process is left behind.
-                match std::process::Command::new(program).arg(&dir).spawn() {
-                    Ok(mut child) => {
-                        let _ = child.wait();
-                    }
-                    Err(e) => {
-                        tracing::warn!(op = "show_output", error = %e, "file manager not started");
-                    }
-                }
-            });
+        show_folder(dir);
+    }
+
+    /// Opens Imai's log folder, with what was culled so far written to the culling log.
+    pub(super) fn show_logs(&mut self) {
+        self.log_cull();
+        match crate::logging::log_dir() {
+            Some(dir) => show_folder(dir),
+            None => "No folder for the logs was found.".clone_into(&mut self.status),
+        }
+    }
+
+    /// Writes this folder's photos to the culling log, unless nothing changed since the last
+    /// time.
+    pub(super) fn log_cull(&mut self) {
+        let Some(v) = &self.viewer else { return };
+        let key = v.scored_key();
+        if self.logged == Some(key) {
+            return;
+        }
+        self.logged = Some(key);
+        for line in v.cull_log() {
+            tracing::info!(target: crate::logging::CULL_TARGET, "{line}");
+        }
     }
 
     /// Closing the Saved summary of a save that ran to the end shows Field Notes, unless
@@ -355,4 +360,28 @@ impl ImaiApp {
             self.notes_shown = true;
         }
     }
+}
+
+/// Opens a folder in the system's file manager, on a worker: starting a program can take a
+/// moment.
+fn show_folder(dir: std::path::PathBuf) {
+    let _ = std::thread::Builder::new()
+        .name("imai-show-output".into())
+        .spawn(move || {
+            #[cfg(target_os = "windows")]
+            let program = "explorer";
+            #[cfg(target_os = "macos")]
+            let program = "open";
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            let program = "xdg-open";
+            // Waited for on this thread, so no finished process is left behind.
+            match std::process::Command::new(program).arg(&dir).spawn() {
+                Ok(mut child) => {
+                    let _ = child.wait();
+                }
+                Err(e) => {
+                    tracing::warn!(op = "show_output", error = %e, "file manager not started");
+                }
+            }
+        });
 }
