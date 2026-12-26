@@ -24,6 +24,8 @@ use crate::theme::{self, UNIT, tokens};
 use imai_cull::book::Edit;
 
 mod develop;
+pub mod names;
+pub mod notes;
 mod overlays;
 pub mod passes;
 pub mod views;
@@ -45,6 +47,8 @@ pub struct Opened {
     pub pointer: Pointer,
     /// The folder's saved measurements (sharpness and clipping), if any.
     pub analysis: Option<Vec<u8>>,
+    /// The names given to the folder's picks, if any.
+    pub names: crate::naming::Names,
 }
 
 impl Opening {
@@ -56,6 +60,8 @@ impl Opening {
         standalone: StandaloneJpegs,
         saved: Receiver<Option<Vec<u8>>>,
         analysis: Receiver<Option<Vec<u8>>>,
+        names: Receiver<Option<Vec<u8>>>,
+        free: Receiver<bool>,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let r = root.clone();
@@ -63,6 +69,12 @@ impl Opening {
             .name("imai-open".into())
             .spawn(move || {
                 let removable = imai_raw::media::is_removable(&r);
+                // Two windows on one folder would write over each other's marks.
+                if !free.recv().unwrap_or(true) {
+                    let e = "it is open in another Imai window".to_owned();
+                    let _ = tx.send(Err(e));
+                    return;
+                }
                 let result = library::list(&r, recursive)
                     .map(|entries| {
                         let saved = saved.recv().ok().flatten();
@@ -71,6 +83,10 @@ impl Opening {
                             removable,
                             pointer: Pointer::parse(&r, saved.as_deref()),
                             analysis: analysis.recv().ok().flatten(),
+                            names: crate::naming::Names::new(
+                                &r,
+                                names.recv().ok().flatten().as_deref(),
+                            ),
                         }
                     })
                     .map_err(|e| {
@@ -199,10 +215,10 @@ pub struct Viewer {
     pub cull: Cull,
     /// Which photos the filmstrip shows.
     pub filter: Filter,
-    /// Indices into `lib.photos` that the filter shows, ascending.
+    /// Indices into `lib.photos` that the filter shows, as the filmstrip has them.
     order: Vec<usize>,
     /// What `order` was computed from: (marks generation, filter, photo count).
-    order_key: Option<(u64, Filter, usize, u64, bool, usize)>,
+    order_key: Option<(u64, Filter, usize, u64, bool, usize, u64)>,
     /// Where the photo was drawn in the last frame.
     loupe_area: Option<Rect>,
     /// Toolbar counts and what they were computed from.
@@ -262,6 +278,19 @@ pub struct Viewer {
     pub card_bytes: Arc<CardBytes>,
     /// Sharpness, bursts, moments, ranks and suggestions.
     pub analysis: crate::analysis::Analysis,
+    /// The names of the picks, and the run that finds them.
+    pub names: crate::naming::Names,
+    rows: names::CachedRows,
+    /// What Field Notes measured.
+    pub notes: crate::notes::Notes,
+    notes_report: Option<([u64; 4], Arc<crate::notes::report::Report>)>,
+    notes_todo: Option<([u64; 3], Arc<Vec<crate::notes::assess::Job>>, usize)>,
+    /// The Field Notes' generation the focus comparison was last worked out from, and when.
+    focus_from: Option<([u64; 2], Instant)>,
+    /// What the parts of the quality score weigh.
+    pub weights: [u32; 4],
+    /// The Close-up shows 100 %, not the whole face.
+    closeup_actual: bool,
     /// The longest gap between frames of a burst, in seconds (a setting).
     pub burst_gap: f64,
     /// When the analysis was last saved to Imai's data folder.
@@ -303,6 +332,7 @@ impl Viewer {
             removable,
             pointer,
             analysis: saved_analysis,
+            names,
         } = opened;
         let cull = Cull::new(pointer, cull.0, cull.1);
         let mode = if removable {
@@ -429,6 +459,14 @@ impl Viewer {
             view: views::View::Single,
             view_tiles: Vec::new(),
             analysis: crate::analysis::Analysis::new(scorer, saved_analysis.as_deref()),
+            names,
+            rows: None,
+            notes: crate::notes::Notes::default(),
+            notes_report: None,
+            notes_todo: None,
+            focus_from: None,
+            weights: imai_vision::quality::WEIGHTS,
+            closeup_actual: false,
             burst_gap: imai_vision::BURST_GAP_DEFAULT,
             analysis_saved: Instant::now(),
             paths,
@@ -501,7 +539,7 @@ impl Viewer {
         }
     }
 
-    /// The photos the filter shows (indices into `lib.photos`, ascending). Recomputed only
+    /// The photos the filter shows (indices into `lib.photos`), as the filmstrip has them. Recomputed only
     /// when marks, the filter or the photos change.
     pub fn order(&mut self) -> &[usize] {
         let k = (
@@ -511,16 +549,36 @@ impl Viewer {
             self.analysis.generation,
             self.soft_last,
             self.flagged_last.len(),
+            if self.facets.by_score() {
+                self.notes.generation
+            } else {
+                0
+            },
         );
         if self.order_key != Some(k) || !self.ready_order() {
             let f = self.filter;
             let facets = self.facets.clone();
-            let shown: Vec<usize> = (0..self.lib.photos.len())
+            let scores: Vec<Option<u8>> = if facets.by_score() {
+                (0..self.lib.photos.len())
+                    .map(|i| self.quality(i).map(|q| q.0))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let score = |i: usize| scores.get(i).copied().flatten();
+            let mut shown: Vec<usize> = (0..self.lib.photos.len())
                 .filter(|&i| {
                     let p = &self.lib.photos[i];
-                    f.matches(self.cull.marks(p)) && facets.matches(p)
+                    f.matches(self.cull.marks(p))
+                        && facets.matches(p)
+                        && facets
+                            .score
+                            .is_none_or(|(lo, hi)| score(i).is_some_and(|s| (lo..=hi).contains(&s)))
                 })
                 .collect();
+            if facets.weakest_first {
+                shown.sort_by_key(|&i| (score(i).is_none(), score(i), i));
+            }
             // Suggested rejects (soft, undecided) and picks flagged by the last pass go to
             // the end, in that order, for review.
             // Only once every photo is measured: before that, frames would hop to the end of
@@ -678,7 +736,7 @@ impl Viewer {
             })
             .copied();
         let all = self.all_photos();
-        self.cull.apply(vec![(k, edit)], &all);
+        self.apply_edits(vec![(k, edit)], &all);
         if advance && let Some(i) = next {
             self.go(i);
         }
@@ -693,7 +751,7 @@ impl Viewer {
             .map(|p| (session::key(p), edit))
             .collect();
         let all = self.all_photos();
-        self.cull.apply(edits, &all);
+        self.apply_edits(edits, &all);
     }
 
     /// Every photo, shown and hidden (hidden ones are still saved if marked).
@@ -728,6 +786,11 @@ impl Viewer {
         }
     }
 
+    /// How long the photo shown has been on screen.
+    pub fn looked_at_for(&self) -> Duration {
+        self.cur_since.elapsed()
+    }
+
     /// Applies the standalone-JPEG setting, keeping the current photo.
     pub fn set_standalone(&mut self, s: StandaloneJpegs) {
         self.standalone = s;
@@ -746,6 +809,7 @@ impl Viewer {
         self.flagged_last.clear();
         self.view = views::View::Single;
         self.analysis.invalidate();
+        self.notes.resorted();
         self.facet_ranges = None;
     }
 
@@ -957,6 +1021,7 @@ impl Viewer {
                 if present && self.card_gone {
                     tracing::info!("card is back");
                     self.pipeline.retry_failed();
+                    self.notes.retry();
                 }
                 if !present && !self.card_gone {
                     tracing::warn!(op = "watch_card", "card removed during culling");
@@ -1027,6 +1092,9 @@ impl Viewer {
                 .collect();
         let wanted = self.view_wants(wanted);
         self.pipeline.want(&wanted);
+        // The photo on screen and the next ones come before any measuring.
+        self.analysis
+            .hold(self.pipeline.is_busy_with(Level::Screen));
 
         // Upload what is ready, current photo first; a few others per frame so a frame never
         // stalls on uploads.
@@ -1419,12 +1487,14 @@ impl Viewer {
                     painter.galley(r.min + Vec2::new(3.0, 0.0), galley, Color32::WHITE);
                 }
             }
-            // Sharpness: the score bottom right; the suggested frame of a moment in amber top
-            // right, soft frames marked; a line under a burst's frames, broken between moments.
+            // Bottom right the quality score, on the accent colour; until it is known, the
+            // sharpness on black. The best frame of a moment in amber top right, soft frames
+            // marked; a line under a burst's frames, broken between moments.
             let place = self.analysis.place(idx).cloned().unwrap_or_default();
-            if let Some(score) = place.score {
+            let quality = self.quality(idx).map(|q| q.0);
+            if let Some(score) = quality.or(place.score) {
                 let font = egui::FontId::proportional(11.0);
-                let galley = painter.layout_no_wrap(score.to_string(), font, Color32::WHITE);
+                let galley = painter.layout_no_wrap(score.to_string(), font, Color32::PLACEHOLDER);
                 let size = galley.size() + Vec2::new(6.0, 1.0);
                 let r = Rect::from_min_size(
                     Pos2::new(
@@ -1433,11 +1503,16 @@ impl Viewer {
                     ),
                     size,
                 );
-                painter.rect_filled(r, CornerRadius::same(3), Color32::from_black_alpha(170));
-                painter.galley(r.min + Vec2::new(3.0, 0.0), galley, Color32::WHITE);
+                let (fill, ink) = if quality.is_some() {
+                    (p.accent, theme::on_accent(&p))
+                } else {
+                    (Color32::from_black_alpha(170), Color32::WHITE)
+                };
+                painter.rect_filled(r, CornerRadius::same(3), fill);
+                painter.galley(r.min + Vec2::new(3.0, 0.0), galley, ink);
             }
             let tag = if place.marks.suggested {
-                Some(("Suggested", tokens::SUGGEST, Color32::BLACK))
+                Some(("Best focus", tokens::SUGGEST, Color32::BLACK))
             } else if place.marks.soft {
                 Some(("Soft", Color32::from_black_alpha(170), Color32::WHITE))
             } else {
@@ -1514,7 +1589,11 @@ impl Viewer {
             // Badges.
             let mut bx = cell.min.x + UNIT / 2.0;
             let pre = photo.meta.as_ref().is_some_and(|m| m.pre_capture);
-            for (show, text) in [(photo.kind == Kind::Jpeg, "JPEG"), (pre, "Pre-capture")] {
+            for (show, text) in [
+                (photo.kind == Kind::Jpeg, "JPEG"),
+                (pre, "Pre-capture"),
+                (self.is_auto(idx), "Auto"),
+            ] {
                 if !show {
                     continue;
                 }
@@ -1524,10 +1603,10 @@ impl Viewer {
                     Pos2::new(bx, cell.min.y + UNIT / 2.0),
                     galley.size() + Vec2::new(6.0, 2.0),
                 );
-                let fill = if text == "JPEG" {
-                    Color32::from_black_alpha(170)
-                } else {
+                let fill = if text == "Pre-capture" {
                     tokens::SUGGEST.gamma_multiply(0.9)
+                } else {
+                    Color32::from_black_alpha(170)
                 };
                 painter.rect_filled(r, CornerRadius::same(3), fill);
                 painter.galley(r.min + Vec2::new(3.0, 1.0), galley, Color32::WHITE);
@@ -1560,12 +1639,16 @@ impl Viewer {
     /// The facts for the session scorecard: every shown photo, its decision, settings, burst
     /// and sharpness.
     pub fn scorecard(&self) -> imai_cull::scorecard::Scorecard {
+        imai_cull::scorecard::build(&self.shots(), self.lib.skipped.len())
+    }
+
+    /// Every shown photo's facts, for the scorecard and Field Notes.
+    pub(crate) fn shots(&self) -> Vec<imai_cull::scorecard::Shot> {
         let mut sizes: HashMap<usize, usize> = HashMap::new();
         for b in self.analysis.places().iter().filter_map(|pl| pl.burst) {
             *sizes.entry(b).or_default() += 1;
         }
-        let shots: Vec<imai_cull::scorecard::Shot> = self
-            .lib
+        self.lib
             .photos
             .iter()
             .enumerate()
@@ -1599,8 +1682,7 @@ impl Viewer {
                 }
                 s
             })
-            .collect();
-        imai_cull::scorecard::build(&shots, self.lib.skipped.len())
+            .collect()
     }
 
     /// The Info panel's rows.
@@ -1610,6 +1692,11 @@ impl Viewer {
             return Vec::new();
         };
         let mut rows = vec![("File", photo.rel.clone())];
+        if self.cull.decision(photo) == Some(Decision::Pick)
+            && let Some(e) = self.names.get(&session::photo_id(photo))
+        {
+            rows.push(("Name", e.info()));
+        }
         let Some(i) = photo.meta.as_ref().and_then(|m| m.inspection.as_ref()) else {
             rows.push(("", "Reading…".to_owned()));
             return rows;
@@ -1683,6 +1770,26 @@ impl Viewer {
             (_, Some(None)) => "Could not be measured".to_owned(),
             _ => "Measuring…".to_owned(),
         };
+        if let Some((score, parts)) = self.quality(self.cur) {
+            let names = ["sharpness", "light", "framing", "size"];
+            let each = [
+                parts.sharpness,
+                Some(parts.light),
+                parts.framing,
+                parts.size,
+            ];
+            let words: Vec<String> = names
+                .iter()
+                .zip(each)
+                .filter_map(|(n, v)| Some(format!("{n} {}", v?)))
+                .collect();
+            let on = if self.is_on_head(self.cur) {
+                " (on the face)"
+            } else {
+                ""
+            };
+            rows.push(("Score", format!("{score} / 100{on} · {}", words.join(", "))));
+        }
         rows.push(("Sharpness", sharp));
         let frames = self.analysis.moment_frames(self.cur);
         if frames.len() > 1 {
@@ -1691,11 +1798,12 @@ impl Viewer {
             let rank = match (place.rank, place.of_best) {
                 (Some(1), _) => "the sharpest".to_owned(),
                 (Some(r), Some(b)) => format!("{} sharpest · {b} % of the best", ordinal(r)),
+                (Some(r), None) => format!("{} sharpest", ordinal(r)),
                 _ => "ranking…".to_owned(),
             };
             let mut text = format!("frame {pos} of {n} · {rank}");
             if place.marks.suggested {
-                text.push_str(" · suggested");
+                text.push_str(" · best in focus");
             } else if place.marks.soft {
                 text.push_str(" · looks soft");
             }
@@ -1713,7 +1821,20 @@ impl Viewer {
                 .split
                 .map(|sp| format!(" · new moment after {}", sp.describe()))
                 .unwrap_or_default();
-            let text = format!("moment {k} of {} · {frames} frames{after}", moments.len());
+            let best = match self.best_of_burst(self.cur) {
+                Some(b) if b == self.cur => " · this one is the best in focus".to_owned(),
+                Some(b) => self
+                    .lib
+                    .photos
+                    .get(b)
+                    .map(|p| format!(" · best in focus: {}", p.name))
+                    .unwrap_or_default(),
+                None => String::new(),
+            };
+            let text = format!(
+                "moment {k} of {} · {frames} frames{after}{best}",
+                moments.len()
+            );
             rows.push(("Burst", text));
         }
         if let Some(Some(mm)) = measured
@@ -1889,17 +2010,46 @@ impl Viewer {
         }
     }
 
-    /// The Close-up panel: 100 % around the focus point, following the current photo.
+    /// Where the Close-up looks: its middle and side in full-preview pixels, and what is there.
+    pub fn closeup_at(&self, full: Vec2, px: f32) -> (Vec2, f32, &'static str) {
+        let short = full.min_elem();
+        let actual = px.min(short);
+        let head = self.head(self.cur);
+        let (at, side, what) = if let Some([x, y, r]) = head {
+            // The whole face with a little around it, but never blown up beyond 100 %.
+            let side = (r * full.x * 2.0 * FACE).clamp(actual, short);
+            (Vec2::new(x * full.x, y * full.y), side, "The face")
+        } else if let Some(c) = self.focus_center() {
+            // Not looked for yet, or not found: with eye detection the face is there.
+            (c, (short * AROUND_FOCUS).max(actual), "The focus point")
+        } else {
+            let side = (short * AROUND_FOCUS).max(actual);
+            (full / 2.0, side, "The centre (no focus point shown)")
+        };
+        if self.closeup_actual {
+            (at, actual, what)
+        } else {
+            (at, side, what)
+        }
+    }
+
+    /// The Close-up panel: the animal's face, following the current photo. A click shows it at
+    /// 100 % and back.
     pub fn closeup_panel(&mut self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
-        // As wide as the panel (which the user sizes), within reason.
-        let side = ui.available_width().clamp(16.0 * UNIT, 64.0 * UNIT);
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+        // As wide as the panel (which the user sizes), within reason, and three quarters as
+        // high, so the histogram and the settings stay in view below it.
+        let wide = ui.available_width().clamp(16.0 * UNIT, 64.0 * UNIT);
+        let shape = Vec2::new(wide, wide * 0.75);
+        let (rect, response) = ui.allocate_exact_size(shape, Sense::click());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::same(tokens::RADIUS / 2), p.bg);
         let Some(photo) = self.current().cloned() else {
             return;
         };
+        if response.clicked() {
+            self.closeup_actual = !self.closeup_actual;
+        }
         let full_tex = self.textures.get((photo.id, Level::Full));
         let tex = full_tex
             .clone()
@@ -1915,28 +2065,42 @@ impl Viewer {
             return;
         };
         let full = self.full_size().unwrap_or_else(|| tex.resolution_vec2());
-        let center = self.focus_center().unwrap_or(full / 2.0);
-        let ppp = ui.ctx().pixels_per_point();
-        // 100 %: the crop is as many preview pixels as the panel has screen pixels.
-        let crop = Vec2::splat(side * ppp).min(full);
-        let min = (center - crop / 2.0).clamp(Vec2::ZERO, full - crop);
+        let px = shape.y * ui.ctx().pixels_per_point();
+        let (center, high, what) = self.closeup_at(full, px);
+        let (min, crop) = cut_out(full, shape, center, high);
         let uv = Rect::from_min_max(
             Pos2::new(min.x / full.x, min.y / full.y),
             Pos2::new((min.x + crop.x) / full.x, (min.y + crop.y) / full.y),
         );
         painter.image(tex.id(), rect, uv, Color32::WHITE);
         let note = if full_tex.is_some() {
-            if self.focus().is_some() {
-                "100 % at the focus point"
-            } else {
-                "100 % at the centre (no focus point shown)"
-            }
+            format!("{what} at {:.0} %", px / crop.y.max(1.0) * 100.0)
         } else {
-            "Loading the full preview…"
+            format!("{what} · loading the full preview…")
         };
         ui.label(RichText::new(note).small().color(p.text2));
+        response.on_hover_text(if self.closeup_actual {
+            "Click for the whole face"
+        } else {
+            "Click for 100 %"
+        });
     }
 }
+
+/// The part of a photo of size `full` to show in a box shaped like `shape`: `high` pixels high
+/// around `center` and as much wider as the box is, within the photo. Its corner and size.
+fn cut_out(full: Vec2, shape: Vec2, center: Vec2, high: f32) -> (Vec2, Vec2) {
+    let fits = (full.x / shape.x).min(full.y / shape.y);
+    // Rounding may leave it a hair wider than the photo.
+    let size = (shape * (high / shape.y).min(fits)).min(full);
+    let corner = (center - size / 2.0).clamp(Vec2::ZERO, full - size);
+    (corner, size)
+}
+
+/// How much of the face's surroundings the Close-up shows, as times its size.
+const FACE: f32 = 1.7;
+/// How much of the photo's short side it shows around a focus point.
+const AROUND_FOCUS: f32 = 0.2;
 
 /// Watches a card's folder once a second on a worker; sends `false` when it goes, `true` when
 /// it is back. Stops when the viewer is dropped.
@@ -2019,5 +2183,22 @@ mod tests {
         assert_eq!(trim(6.3, 1), "6.3");
         assert_eq!(trim(8.0, 1), "8");
         assert_eq!(trim(600.0, 0), "600");
+    }
+
+    #[test]
+    fn the_close_up_stays_within_the_photo_whatever_the_panel() {
+        // Regression: rounding made the part a hair wider than the photo, which ended the app.
+        for w in 0..700u16 {
+            let shape = Vec2::new(1.0, 0.75) * (128.0 + f32::from(w) * 0.551);
+            for full in [Vec2::new(1337.0, 1920.0), Vec2::new(8256.0, 5504.0)] {
+                for high in [full.min_elem(), 400.0] {
+                    let (min, size) = cut_out(full, shape, full * 0.98, high);
+                    assert!(min.x >= 0.0 && min.y >= 0.0, "{shape:?} {min:?}");
+                    let far = min + size;
+                    assert!(far.x <= full.x + 0.01 && far.y <= full.y + 0.01);
+                    assert!((size.x / size.y - shape.x / shape.y).abs() < 0.001);
+                }
+            }
+        }
     }
 }

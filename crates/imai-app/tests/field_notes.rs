@@ -1,0 +1,246 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Field Notes and the scores while the user culls: they never get in the way, they say so
+//! quietly when there is something to read, and they open once, at the end.
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::models::{Fake, from};
+use common::scene::photo;
+use common::{harness_with, pump, wait_ready};
+use egui::Key;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use imai_app::ImaiApp;
+use imai_app::session::Decision;
+use imai_app::viewer::passes::Facets;
+
+const PHOTOS: usize = 36;
+
+fn folder() -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Card");
+    std::fs::create_dir_all(&root).unwrap();
+    for i in 0..u32::try_from(PHOTOS).unwrap() {
+        let spoil = if i % 3 == 2 { "soft" } else { "sharp" };
+        std::fs::write(root.join(format!("DSC_{i:04}.JPG")), photo(spoil, i + 1)).unwrap();
+    }
+    (tmp, root)
+}
+
+fn open(root: &Path, settings: &Path) -> Harness<'static, ImaiApp> {
+    let mut h = harness_with(
+        egui::Theme::Dark,
+        Some(root),
+        Some(settings),
+        from(&Arc::new(Fake {
+            head: true,
+            ..Fake::default()
+        })),
+    );
+    wait_ready(&mut h);
+    h
+}
+
+fn all_scored(h: &mut Harness<'_, ImaiApp>) {
+    pump(h, |h| {
+        let v = h.state().viewer.as_ref().unwrap();
+        v.scores_complete() && !v.notes.is_running()
+    });
+}
+
+fn decide(h: &mut Harness<'_, ImaiApp>, photos: std::ops::Range<usize>) {
+    for i in photos {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        v.go(i);
+        let d = if i % 3 == 2 {
+            Decision::Reject
+        } else {
+            Decision::Pick
+        };
+        v.decide(Some(d), false);
+    }
+    h.step();
+}
+
+/// Lets `long` pass, with frames.
+fn wait(h: &mut Harness<'_, ImaiApp>, long: Duration) {
+    let t = Instant::now();
+    while t.elapsed() < long {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn field_notes_open_once_when_every_photo_is_decided() {
+    let (_tmp, root) = folder();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = open(&root, settings.path());
+    all_scored(&mut h);
+    assert!(h.query_by_label_contains("Field Notes").is_none());
+    decide(&mut h, 0..PHOTOS - 1);
+    // The question where to save, on the first pick.
+    h.key_press(Key::Escape);
+    h.step();
+    wait(&mut h, Duration::from_secs(3));
+    assert!(!h.state().is_notes_open(), "one photo is still open");
+    h.get_by_label_contains("Field Notes");
+    decide(&mut h, PHOTOS - 1..PHOTOS);
+    assert!(!h.state().is_notes_open(), "not in the middle of a key");
+    pump(&mut h, |h| h.state().is_notes_open());
+    h.step();
+    h.step();
+    h.get_by_label_contains("All 36 decided photos");
+    h.key_press(Key::Escape);
+    h.step();
+    // Not again, whatever is decided from now on.
+    decide(&mut h, 3..4);
+    wait(&mut h, Duration::from_secs(3));
+    assert!(!h.state().is_notes_open());
+    h.get_by_label_contains("Field Notes are ready");
+    h.state_mut().finish();
+}
+
+#[test]
+fn field_notes_stay_closed_after_autopick_or_when_turned_off() {
+    for autopick in [true, false] {
+        let (_tmp, root) = folder();
+        let settings = tempfile::tempdir().unwrap();
+        let mut h = open(&root, settings.path());
+        h.state_mut().settings.autopick = autopick;
+        h.state_mut().settings.notes_when_done = autopick;
+        all_scored(&mut h);
+        if autopick {
+            h.state_mut().autopick();
+            let v = h.state().viewer.as_ref().unwrap();
+            assert!(v.autopicked() > 0);
+        }
+        let left: Vec<usize> = {
+            let v = h.state().viewer.as_ref().unwrap();
+            let open = |i: &usize| v.cull.decision(&v.lib.photos[*i]).is_none();
+            (0..PHOTOS).filter(open).collect()
+        };
+        for i in left {
+            decide(&mut h, i..i + 1);
+        }
+        wait(&mut h, Duration::from_secs(4));
+        assert_eq!(
+            h.state().viewer.as_ref().unwrap().decided().1,
+            PHOTOS,
+            "{autopick}"
+        );
+        assert!(!h.state().is_notes_open(), "{autopick}");
+        h.state_mut().finish();
+    }
+}
+
+#[test]
+fn nothing_is_measured_while_the_user_moves_through_the_photos() {
+    let (_tmp, root) = folder();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = open(&root, settings.path());
+    let done = |h: &Harness<'_, ImaiApp>| h.state().viewer.as_ref().unwrap().scored().0;
+    let from = done(&h);
+    let t = Instant::now();
+    let mut slowest = Duration::ZERO;
+    let mut i = 0;
+    while t.elapsed() < Duration::from_secs(4) {
+        i += 1;
+        h.state_mut().viewer.as_mut().unwrap().go(i % PHOTOS);
+        let step = Instant::now();
+        h.step();
+        slowest = slowest.max(step.elapsed());
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    // What had been begun may be finished, but nothing else is begun.
+    assert!(done(&h) <= from + 2, "{} while moving", done(&h) - from);
+    // Then it goes on by itself.
+    all_scored(&mut h);
+    assert_eq!(done(&h), PHOTOS);
+    h.state_mut().finish();
+}
+
+#[test]
+fn the_close_up_shows_the_whole_face() {
+    let (_tmp, root) = folder();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = open(&root, settings.path());
+    all_scored(&mut h);
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    v.go(0);
+    let [x, y, half] = v.head(0).expect("the head was found");
+    assert!(x < 0.5 && y < 0.5 && half > 0.0, "{x} {y} {half}");
+    assert!(v.is_on_head(0));
+    let (at, wide, what) = v.closeup_at(egui::Vec2::new(640.0, 480.0), 100.0);
+    assert_eq!(what, "The face");
+    assert!((at.x / 640.0 - x).abs() < 0.01 && (at.y / 480.0 - y).abs() < 0.01);
+    // The whole of it is seen.
+    assert!(
+        wide >= 2.0 * half * 640.0 || wide >= 480.0,
+        "{wide} for {half}"
+    );
+    h.step();
+    h.step();
+    h.get_by_label_contains("The face at");
+    h.state_mut().finish();
+}
+
+#[test]
+fn photos_are_shown_by_their_score() {
+    let (_tmp, root) = folder();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = open(&root, settings.path());
+    all_scored(&mut h);
+    h.step();
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    let scores = |v: &mut imai_app::viewer::Viewer| -> Vec<u8> {
+        let order = v.order().to_vec();
+        order.iter().map(|i| v.quality(*i).unwrap().0).collect()
+    };
+    v.set_facets(Facets {
+        score: Some((0, 60)),
+        ..Facets::default()
+    });
+    let low = scores(v);
+    assert_eq!(low.len(), PHOTOS / 3, "{low:?}");
+    assert!(low.iter().all(|s| *s <= 60));
+    v.set_facets(Facets {
+        weakest_first: true,
+        ..Facets::default()
+    });
+    let all = scores(v);
+    assert_eq!(all.len(), PHOTOS);
+    assert!(all.is_sorted(), "{all:?}");
+    h.state_mut().finish();
+}
+
+#[test]
+fn a_folder_open_in_one_window_is_not_opened_in_another() {
+    let (_tmp, root) = folder();
+    let settings = tempfile::tempdir().unwrap();
+    let mut first = open(&root, settings.path());
+    let mut second = harness_with(
+        egui::Theme::Dark,
+        Some(&root),
+        Some(settings.path()),
+        from(&Arc::new(Fake::default())),
+    );
+    pump(&mut second, |h| !h.state().is_opening());
+    assert!(second.state().viewer.is_none());
+    second.get_by_label_contains("another Imai window");
+    // Once the first is closed, it opens.
+    first.state_mut().finish();
+    drop(first);
+    second.state_mut().open_path(root);
+    wait_ready(&mut second);
+    assert_eq!(second.state().viewer.as_ref().unwrap().len(), PHOTOS);
+    second.state_mut().finish();
+}
