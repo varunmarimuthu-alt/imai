@@ -86,6 +86,20 @@ Bursts, compare and survey views, focus peaking and the like come in later parts
 Focus boxes are shown only where Imai is sure of them: not in automatic AF-area modes (Nikon
 Auto, Canon Auto / Face + Tracking / Whole Area, Sony Wide), not for Canon compacts.
 
+The right panel shows the animal's face for each photo, and the score. A folder with RAW files
+shows those only; JPEGs without one are counted in the status bar and shown if Settings says so.
+
+## 3b. Name the picks (Part 7)
+
+Ctrl+N opens the Names window. **Name my picks** names them on this computer, one name for the
+picks of a moment. Then: **Confirm the sure**, and for the rest 1, 2 or 3 for a guess, Enter for
+the first, or search another name. Each choice goes on to the next moment that needs a look,
+and photos that look like it get the same name first, now and in later folders.
+**Sort into folders** then moves Imai's copies into `Picks/Birds/<species>` or
+`Picks/Mammals/<species>`, every other animal into `Picks/Others` (`Picks/Others/<your name>` if you
+typed one), and those still to check into `Picks/To name`; **Undo sorting** puts
+them back.
+
 ## 4. Save (Parts 3–4)
 
 The first decision asks for the output folder (closing the chooser keeps the marks and shows a
@@ -168,6 +182,49 @@ verdicts, and show the counts behind them.
 **Over time:** each session's scorecard is saved in Imai's own data folder (never next to the
 photos), so a later version can compare sessions: is the keeper rate rising, has the slowest
 safe shutter speed moved? Export to CSV or JSON for anyone who wants their own charts.
+
+## 4b. Autopick, if you want it
+
+Off until it is turned on in Settings, where you also say how many frames of a moment to pick (1)
+and the lowest score (60). Ctrl+K then shows what it would do, and does it when you say so:
+
+- the best frame of each moment by score, focus deciding between equals, is picked; the rest are
+  rejected;
+- a moment with no good frame keeps its best one undecided for you, and so does a photo that
+  could not be judged;
+- a moment in which you decided anything is not touched.
+
+Its photos are marked "Auto" until you decide them yourself. One Ctrl+Z takes it all back.
+
+## 5b. Field Notes
+
+Worked out behind the culling, and ready when it ends: it opens once, when every photo is
+decided or the picks are saved (Settings can turn that off), and with Ctrl+T at any time. Nothing is measured while a
+photo loads or the user is moving through the photos. The scorecard says what was kept; Field Notes says why the
+rest was lost and what to try next.
+
+- **Focus or movement.** A soft animal is told from a smeared one by its edges: defocus softens
+  opposite directions alike, movement does not.
+- **Lessons** need at least 30 photos, and 12 on each side of any comparison. Each names its
+  numbers, shows up to three of the user's own photos from different bursts, and one thing to
+  try. Three at most.
+- **On the face.** Sharpness is measured on the animal's head where it is found (56 of 57 test
+  photos), otherwise on the animal.
+- **On the eye.** The best frames of each moment and every pick are looked at once more at full size:
+  is the eye itself sharp, soft, soft while the face is sharp, or not seen?
+- **It cannot** judge pose or beauty, or see a miss smaller than the 1920-pixel image it measures in
+  the frames that are not looked at again.
+
+**File → Progress** puts the sessions together, month by month: sharp, out of focus, smeared, and
+where focus is missed. It fills by itself; Field Notes need not be opened.
+
+## 5c. Find a photo again
+
+Ctrl+J, with or without a folder open. Add the folder where the keepers live (once); Imai reads it in
+the background while nothing is being culled, 512 numbers for each photo, and later only what is
+new. Type what the photo shows. A word that is in the photo's folder or file name counts too, so
+photos sorted into species folders are found by species. It always shows the 60 nearest, the best
+first: it cannot say that there is none.
 
 ## 6. How the workflow improves
 

@@ -29,6 +29,8 @@ fn main() -> anyhow::Result<()> {
             .map(std::path::PathBuf::from)
             .filter(|p| p.is_absolute() || p.exists())
             .map(|p| std::path::absolute(&p).unwrap_or(p)),
+        models: imai_app::naming::ModelsFrom::default(),
+        keys: imai_app::ai::KeysFrom::default(),
     };
 
     let mut viewport = egui::ViewportBuilder::default()
@@ -54,7 +56,8 @@ fn main() -> anyhow::Result<()> {
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
-    .context("the Imai window could not start")?;
+    .context("the Imai window could not start")
+    .inspect_err(|e| tracing::error!(op = "open_window", error = %format!("{e:#}"), "no window"))?;
     tracing::info!("Imai closed");
     Ok(())
 }

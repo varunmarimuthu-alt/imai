@@ -107,8 +107,10 @@ fn fs(o: Out) -> @location(0) vec4<f32> {
     }
     let c = px(p);
     if (max(c.r, max(c.g, c.b)) >= u.levels.x) { return u.colour; }
-    if (max(c.r, max(c.g, c.b)) <= u.levels.y) { return u.shadow; }
-    discard;
+    if (max(c.r, max(c.g, c.b)) > u.levels.y) { discard; }
+    // The last way out returns a colour: Direct3D's compiler refuses a function that ends in
+    // a discard.
+    return u.shadow;
 }
 ";
 
@@ -142,12 +144,27 @@ const KEEP: usize = 8;
 #[derive(Debug, Clone, Copy)]
 struct Available;
 
-/// Sets up the overlays for a window with a wgpu renderer (call at creation).
+/// What an error scope caught. On the desktop the answer is there at once.
+fn caught(scope: wgpu::ErrorScopeGuard) -> Option<wgpu::Error> {
+    let mut answer = std::pin::pin!(scope.pop());
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match answer.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(e) => e,
+        std::task::Poll::Pending => None,
+    }
+}
+
+/// Sets up the overlays for a window with a wgpu renderer (call at creation). A graphics driver
+/// that refuses them costs only the overlays, not the program.
 pub fn install(cc: &eframe::CreationContext<'_>) {
     let Some(rs) = cc.wgpu_render_state.as_ref() else {
         return;
     };
     let device = &rs.device;
+    let scopes = [
+        device.push_error_scope(wgpu::ErrorFilter::Validation),
+        device.push_error_scope(wgpu::ErrorFilter::Internal),
+    ];
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("imai overlays"),
         source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -207,6 +224,12 @@ pub fn install(cc: &eframe::CreationContext<'_>) {
         multiview_mask: None,
         cache: None,
     });
+    // Last in, first out.
+    let errors = scopes.into_iter().rev().filter_map(caught);
+    if let Some(e) = errors.fold(None, |first, e| first.or(Some(e))) {
+        tracing::error!(op = "overlays", error = %e, "focus peaking and clipping are not available");
+        return;
+    }
     rs.renderer.write().callback_resources.insert(Resources {
         pipeline,
         layout,

@@ -28,9 +28,9 @@
     clippy::too_many_lines
 )]
 
+use std::io::Cursor;
 mod common;
 
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -58,6 +58,7 @@ fn build(
         settings_dir: settings.map(Path::to_path_buf),
         available_memory: 2 << 30,
         open: open.map(Path::to_path_buf),
+        ..AppOptions::default()
     };
     Harness::builder()
         .with_size([1280.0, 800.0])
@@ -449,4 +450,278 @@ fn screenshots_of_quit_and_both_windows() {
         }
         save(&mut h, &format!("{name}-quit.png"));
     }
+}
+
+#[test]
+#[ignore = "needs a GPU or Mesa lavapipe"]
+fn screenshots_of_naming() {
+    use std::sync::Arc;
+
+    use common::models;
+    for (theme, name) in [(egui::Theme::Dark, "dark"), (egui::Theme::Light, "light")] {
+        let (_tmp, root) = bird_folder(12);
+        // Pretend models tell bright photos from dark ones.
+        for i in 0..5u8 {
+            let grey = if i % 2 == 0 { 225 } else { 35 };
+            std::fs::write(
+                root.join(format!("ZZZ_000{i}.JPG")),
+                imai_raw::fixtures::plain_jpeg(1200, 800, [grey, 150, 120]),
+            )
+            .unwrap();
+        }
+        let fake = Arc::new(models::Fake::default());
+        let options = AppOptions {
+            reduced_motion: true,
+            available_memory: 2 << 30,
+            open: Some(root),
+            models: models::from(&fake),
+            keys: imai_app::ai::KeysFrom(Arc::new(imai_app::ai::SessionKeys::default())),
+            ..AppOptions::default()
+        };
+        let mut h = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .with_pixels_per_point(1.0)
+            .with_theme(theme)
+            .wgpu()
+            .build_eframe(move |cc| {
+                imai_app::gpu::install(cc);
+                ImaiApp::new(&cc.egui_ctx, options.clone())
+            });
+        wait(&mut h);
+        let n = h.state().viewer.as_ref().unwrap().len();
+        for i in (0..n).filter(|i| *i < 3 || *i + 5 >= n) {
+            let v = h.state_mut().viewer.as_mut().unwrap();
+            v.go(i);
+            v.decide(Some(imai_app::session::Decision::Pick), false);
+        }
+        h.step();
+        h.key_press(egui::Key::Escape);
+        h.step();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+        for _ in 0..4 {
+            h.step();
+        }
+        save(&mut h, &format!("{name}-names-start.png"));
+        let ctx = h.ctx.clone();
+        h.state_mut().name_picks(&ctx, false);
+        while h.state().viewer.as_ref().unwrap().names.is_running() {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        h.state_mut().viewer.as_mut().unwrap().go(n - 5);
+        h.key_press(egui::Key::Enter);
+        h.step();
+        h.step();
+        save(&mut h, &format!("{name}-names.png"));
+        h.key_press(egui::Key::Escape);
+        h.step();
+        h.state_mut().settings.ai.on = true;
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+        for _ in 0..4 {
+            h.step();
+        }
+        h.get_by_label("Check that it answers").scroll_to_me();
+        for _ in 0..8 {
+            h.step();
+        }
+        save(&mut h, &format!("{name}-settings-ai.png"));
+        h.key_press(egui::Key::Escape);
+        h.step();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+        h.step();
+        let out = tempfile::tempdir().unwrap();
+        h.state_mut().start_save(&ctx, &out.path().join("Keepers"));
+        h.state_mut()
+            .wait_writes(std::time::Duration::from_secs(20));
+        for _ in 0..4 {
+            h.step();
+        }
+        save(&mut h, &format!("{name}-names-sort.png"));
+    }
+}
+
+/// Pictures of a folder of the owner's choice with the real models, for the documentation:
+/// `IMAI_SHOWCASE` is the folder, its picks are the files whose names start with `P`.
+#[test]
+#[ignore = "needs a folder, the model pack and ONNX Runtime"]
+fn showcase() {
+    let Some(root) = std::env::var_os("IMAI_SHOWCASE").map(PathBuf::from) else {
+        println!("skipped: IMAI_SHOWCASE is not set");
+        return;
+    };
+    // Kept between runs when named, so nothing is measured twice.
+    let temporary = tempfile::tempdir().unwrap();
+    let settings = std::env::var_os("IMAI_SHOWCASE_SETTINGS")
+        .map_or_else(|| temporary.path().to_path_buf(), PathBuf::from);
+    let out = tempfile::tempdir().unwrap();
+    let options = AppOptions {
+        reduced_motion: true,
+        settings_dir: Some(settings),
+        available_memory: 2 << 30,
+        open: Some(root),
+        ..AppOptions::default()
+    };
+    let mut h = Harness::builder()
+        .with_size([1360.0, 860.0])
+        .with_pixels_per_point(1.5)
+        .with_theme(egui::Theme::Dark)
+        .wgpu()
+        .build_eframe(move |cc| {
+            imai_app::gpu::install(cc);
+            ImaiApp::new(&cc.egui_ctx, options.clone())
+        });
+    wait(&mut h);
+    // Opened by hand below, after the picture of the culling itself.
+    h.state_mut().settings.notes_when_done = false;
+    let ctx = h.ctx.clone();
+    h.state_mut().start_save(&ctx, &out.path().join("Keepers"));
+    let long = std::time::Duration::from_mins(5);
+    h.state_mut().wait_writes(long);
+    let settle = |h: &mut Harness<'_, ImaiApp>| {
+        for _ in 0..60 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    // Scored first, so every picture shows the scores.
+    loop {
+        settle(&mut h);
+        let v = h.state().viewer.as_ref().unwrap();
+        if v.scores_complete() && !v.notes.is_running() {
+            break;
+        }
+    }
+    let photos = h.state().viewer.as_ref().unwrap().len();
+    for i in 0..photos {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        v.go(i);
+        let d = if v.current().unwrap().name.starts_with('P') {
+            imai_app::session::Decision::Pick
+        } else {
+            imai_app::session::Decision::Reject
+        };
+        v.decide(Some(d), false);
+    }
+    h.state_mut().wait_writes(long);
+    h.state_mut().viewer.as_mut().unwrap().go_end(false);
+    settle(&mut h);
+    save(&mut h, "showcase-1-culling.png");
+    h.state_mut().open_names(&ctx);
+    h.state_mut().name_picks(&ctx, false);
+    while h.state().viewer.as_ref().unwrap().names.is_running() {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    settle(&mut h);
+    save(&mut h, "showcase-2-names.png");
+    h.key_press(egui::Key::Escape);
+    h.step();
+    h.state_mut().open_notes();
+    loop {
+        settle(&mut h);
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        if v.notes.is_ready() && !v.notes.is_running() && v.notes_jobs().0.is_empty() {
+            break;
+        }
+    }
+    settle(&mut h);
+    save(&mut h, "showcase-3-notes.png");
+    h.set_size(egui::vec2(1360.0, 1900.0));
+    settle(&mut h);
+    save(&mut h, "showcase-4-notes-whole.png");
+}
+
+/// The same for bursts nobody has culled yet: what Autopick offers and what it does.
+/// `IMAI_SHOWCASE_BURSTS` is the folder.
+#[test]
+#[ignore = "needs a folder, the model pack and ONNX Runtime"]
+fn showcase_autopick() {
+    let Some(root) = std::env::var_os("IMAI_SHOWCASE_BURSTS").map(PathBuf::from) else {
+        println!("skipped: IMAI_SHOWCASE_BURSTS is not set");
+        return;
+    };
+    let settings = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut h = build(egui::Theme::Dark, Some(&root), Some(settings.path()));
+    // As the window reports it; the harness assumes less.
+    h.input_mut().max_texture_side = Some(8192);
+    wait(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().start_save(&ctx, &out.path().join("Keepers"));
+    h.state_mut().settings.autopick = true;
+    let settle = |h: &mut Harness<'_, ImaiApp>| {
+        for _ in 0..60 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    loop {
+        settle(&mut h);
+        let v = h.state().viewer.as_ref().unwrap();
+        if v.scores_complete() && !v.notes.is_running() {
+            break;
+        }
+    }
+    // What it chose, for whoever made the folder to check.
+    let v = h.state().viewer.as_ref().unwrap();
+    for (i, p) in v.lib.photos.iter().enumerate() {
+        let best = v.analysis.suggested_in(i) == Some(i);
+        println!("{} {:?} {best}", p.name, v.quality(i).map(|q| q.0));
+    }
+    h.state_mut().open_autopick();
+    settle(&mut h);
+    save(&mut h, "showcase-5-autopick.png");
+    h.state_mut().autopick();
+    h.state_mut().viewer.as_mut().unwrap().jump_suggested();
+    settle(&mut h);
+    save(&mut h, "showcase-6-autopicked.png");
+}
+
+/// Searching a library of the owner's choice (`IMAI_SHOWCASE_LIBRARY`) for `IMAI_SHOWCASE_WORDS`,
+/// with the installed search model; a pretend one if there is none.
+#[test]
+#[ignore = "needs a folder of photos"]
+fn showcase_search() {
+    let Some(root) = std::env::var_os("IMAI_SHOWCASE_LIBRARY").map(PathBuf::from) else {
+        println!("skipped: IMAI_SHOWCASE_LIBRARY is not set");
+        return;
+    };
+    let words = std::env::var("IMAI_SHOWCASE_WORDS").unwrap_or_else(|_| "kingfisher".into());
+    let real = imai_id::pack::installed_models_dir()
+        .is_some_and(|d| imai_id::search::SearchModel::is_installed(&d));
+    let models = if real {
+        imai_app::naming::ModelsFrom::default()
+    } else {
+        common::models::from(&std::sync::Arc::new(common::models::Fake {
+            search: true,
+            ..Default::default()
+        }))
+    };
+    let settings = tempfile::tempdir().unwrap();
+    let options = AppOptions {
+        reduced_motion: true,
+        settings_dir: Some(settings.path().to_path_buf()),
+        available_memory: 2 << 30,
+        models,
+        ..AppOptions::default()
+    };
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_theme(egui::Theme::Dark)
+        .wgpu()
+        .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()));
+    let ctx = h.ctx.clone();
+    h.state_mut().add_to_library(&ctx, &root);
+    h.state_mut().open_search(&ctx);
+    common::pump(&mut h, |h| {
+        let r = h.state().library().reading();
+        r.first().is_some_and(|r| r.all == Some(r.done))
+    });
+    h.get_by_label("Search for").type_text(&words);
+    common::pump(&mut h, |h| {
+        let l = h.state().library();
+        let shown = l.found.as_ref().filter(|f| f.0.text == words);
+        shown.is_some_and(|f| l.pictures.len() == f.1.len())
+    });
+    save(&mut h, "showcase-7-search.png");
 }

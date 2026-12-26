@@ -7,6 +7,8 @@
 //!   (one object per file, or an array for several). Files are only ever read.
 //! - `--histogram` adds the histogram: from the raw data (builds with `--features
 //!   full-decode`), otherwise from the embedded JPEG, with `source` saying which and why.
+//! - `imai-cli search` says how well photos fit some words (see [`search`]).
+//! - `imai-cli models`, `identify` and `accuracy`: wildlife identification (see [`id`]).
 
 #![forbid(unsafe_code)]
 
@@ -16,15 +18,41 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, bail};
 use serde::Serialize;
 
+mod id;
+mod search;
+
 const USAGE: &str = "imai-cli - command-line tools for Imai
 
 Usage:
   imai-cli inspect [--histogram] <file>...   print metadata and previews as JSON
+  imai-cli models [--download <groups>]       show the installed model packs; fetch groups
+  imai-cli identify [options] <photo>...      suggest the species in each photo
+  imai-cli accuracy [options] <folder>        score the packs on folders named by species
+  imai-cli search [--models <folder>] <words> <photo>...
+                                              how well each photo fits the words, best first
+  imai-cli ai [<name>]                       the AIs to choose from; the models one offers
   imai-cli --version                         print the version
   imai-cli --help                            print this help
 
 inspect only reads files. --histogram uses the raw data in builds with --features
-full-decode and the embedded JPEG otherwise (or when the raw data cannot be decoded).";
+full-decode and the embedded JPEG otherwise (or when the raw data cannot be decoded).
+
+Identification options:
+  --models <folder>    the model pack (default: Imai's model folder, else
+                       the pack that came with the program)
+  --groups <a,b>       groups to use (birds, mammals, reptiles, butterflies, amphibians)
+  --place[=<town>]     use the place list: each photo's GPS, else the town typed
+  --online             with --place: GBIF records within 100 km (opt-in; cached)
+  --ai[=<name>]        ask an AI about the photos Imai is unsure of (opt-in): sends a small
+                       crop, the region and the month, unless the AI is on this computer
+  --ai-model <model>   another model than the AI's usual one
+  --ai-url <address>   any other AI that speaks OpenAI's chat/completions form
+  --cpu                do not try the GPU
+  --json               print JSON
+
+accuracy reads <folder>/<species>/..., <folder>/<group>/<species>/...,
+<folder>/insects/<order>/... and <folder>/no animal/...; species may be named by English
+name, scientific name or code. Photos are only read.";
 
 #[derive(Serialize)]
 struct Report {
@@ -115,6 +143,19 @@ fn main() -> anyhow::Result<()> {
                 std::process::exit(2);
             }
         }
+        Some("models") => id::models(&args[1..], &mut out)?,
+        Some("identify") => {
+            if !id::identify(&args[1..], &mut out)? {
+                std::process::exit(2);
+            }
+        }
+        Some("search") => {
+            if !search::search(&args[1..], &mut out)? {
+                std::process::exit(2);
+            }
+        }
+        Some("ai") => id::ai(&args[1..], &mut out)?,
+        Some("accuracy") => id::accuracy(&args[1..], &mut out)?,
         Some(other) => bail!("unknown command {other:?}\n\n{USAGE}"),
     }
     Ok(())

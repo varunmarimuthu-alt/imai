@@ -77,6 +77,8 @@ pub struct Settings {
     pub last_output: Option<String>,
     /// The last folder opened.
     pub last_input: Option<String>,
+    /// The folders of the searchable library.
+    pub library: Vec<String>,
     /// Copy on each decision (live) or only on Save (batch).
     pub save_mode: imai_cull::worker::SaveMode,
     /// Copy rejects into `Rejects/` too.
@@ -111,6 +113,24 @@ pub struct Settings {
     pub first_pass: bool,
     /// …and also reject the soft frames, moved to the end of the filmstrip until confirmed.
     pub first_pass_rejects: bool,
+    /// Naming: the town typed for photos without GPS; empty uses each photo's GPS.
+    pub naming_place: String,
+    /// The second opinion on picks the offline engine is unsure of: off unless turned on.
+    pub ai: crate::ai::AiChoice,
+    /// Learn from the names the user confirms.
+    pub learn: bool,
+    /// Score every photo in the background.
+    pub score: bool,
+    /// Field Notes open by themselves once every photo is decided.
+    pub notes_when_done: bool,
+    /// The score's weights follow the user's picks.
+    pub score_learns: bool,
+    /// The models may run on the graphics card.
+    pub graphics_card: bool,
+    /// Autopick is offered: off unless turned on, as the user decides.
+    pub autopick: bool,
+    /// What Autopick picks.
+    pub autopick_rules: imai_vision::autopick::Rules,
 }
 
 /// An image editor the culled photos go to next. Each reads XMP sidecars its own way.
@@ -184,12 +204,13 @@ impl Default for Settings {
             theme: ThemeSetting::System,
             cache_mb: 0,
             read_ahead: 3,
-            standalone_jpegs: StandaloneJpegs::All,
+            standalone_jpegs: StandaloneJpegs::default(),
             recursive: false,
             auto_advance: true,
             panels: BTreeMap::new(),
             last_output: None,
             last_input: None,
+            library: Vec::new(),
             save_mode: imai_cull::worker::SaveMode::Live,
             copy_rejects: false,
             import_working: None,
@@ -207,6 +228,15 @@ impl Default for Settings {
             space_peek: false,
             first_pass: true,
             first_pass_rejects: false,
+            naming_place: String::new(),
+            ai: crate::ai::AiChoice::default(),
+            learn: true,
+            score: true,
+            notes_when_done: true,
+            score_learns: false,
+            graphics_card: true,
+            autopick: false,
+            autopick_rules: imai_vision::autopick::Rules::default(),
         }
     }
 }
