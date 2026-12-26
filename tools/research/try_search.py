@@ -54,6 +54,7 @@ def main() -> None:
     authors = {a: i for i, a in enumerate(sorted({r["author"] for r in rows}))}
     group = np.array([authors[r["author"]] for r in rows])
     print({k: int((kind == k).sum()) for k in [*KINDS, "plain"]}, len(authors), "authors")
+    KINDS[:] = [k for k in KINDS if (kind == k).sum() >= 20]
     mean = torch.tensor(open_clip.OPENAI_DATASET_MEAN)[:, None, None]
     std = torch.tensor(open_clip.OPENAI_DATASET_STD)[:, None, None]
     for name, path in (("ViT-B-32", "open_clip_b32/open_clip_model.safetensors"),

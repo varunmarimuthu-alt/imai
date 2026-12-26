@@ -21,8 +21,11 @@ QUERIES = {
     "flight": ['deepcat:"Birds in flight"', 'deepcat:"Flying birds"', '"in flight" bird haswbstatement:P6731=Q63348069'],
     "feeding": ['deepcat:"Birds eating"', 'deepcat:"Mammals eating"', 'deepcat:"Animals with prey"',
                 'deepcat:"Birds with prey"', '"feeding on" bird haswbstatement:P6731=Q63348069'],
-    "young": ['deepcat:"Birds feeding juveniles"', 'deepcat:"Birds with juveniles"', 'deepcat:"Mammals with juveniles"',
-              '"with chicks" bird', '"with cub" OR "with calf" wildlife', 'deepcat:"Mother animals with offspring"'],
+    "young": ['@intitle:"feeding" intitle:"chicks"', '@intitle:"birds" intitle:"juveniles" intitle:"feeding"',
+              '@intitle:"with juveniles"', '@intitle:"with cubs"', '@intitle:"with calves"', '@intitle:"with young"',
+              '@intitle:"parental care"', '@intitle:"mother" intitle:"juvenile"', '@intitle:"with chicks"',
+              '"with chicks" bird', '"with cub" lion OR tiger OR bear OR leopard', '"with calf" elephant OR rhino OR deer',
+              '"feeding chick" OR "feeding chicks" OR "feeding young" bird', '"with baby" monkey OR macaque OR langur'],
     "fighting": ['deepcat:"Animals fighting"', 'deepcat:"Birds fighting"', 'deepcat:"Fighting animals"',
                  '"fighting" bird OR deer OR tiger OR elephant wildlife', 'deepcat:"Animal aggression"'],
     "plain": ['"bird" perched haswbstatement:P6731=Q63348069', 'deepcat:"Perched birds"',
@@ -31,20 +34,46 @@ QUERIES = {
 EACH = 110
 
 
+def categories(query: str) -> list[str]:
+    """Names of categories, for a query that starts with @."""
+    q = {"action": "query", "list": "search", "srnamespace": "14", "srlimit": "12", "srsearch": query, "format": "json"}
+    return [h["title"].removeprefix("Category:") for h in ask(q).get("query", {}).get("search", [])]
+
+
+def ask(q: dict) -> dict:
+    """An answer; "too busy" is waited out."""
+    reply: dict = {}
+    for attempt in range(6):
+        reply = json.loads(get(API + "?" + urllib.parse.urlencode(q)))
+        if "error" not in reply:
+            break
+        time.sleep(20 * (attempt + 1))
+    else:
+        print("gave up", q.get("gsrsearch") or q.get("srsearch"), flush=True)
+    return reply
+
+
 def search(query: str, offset: int) -> list[dict]:
     q = {"action": "query", "generator": "search", "gsrnamespace": "6", "gsrlimit": "50", "gsroffset": str(offset),
          "gsrsearch": f"filetype:bitmap {query}", "prop": "imageinfo", "iiprop": "url|extmetadata|size|mime",
          "iiurlwidth": str(WIDTH), "format": "json"}
-    reply = json.loads(get(API + "?" + urllib.parse.urlencode(q)))
-    if "error" in reply:
-        print("error", query, reply["error"], flush=True)
+    reply = ask(q)
     return sorted(reply.get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 0))
 
 
 def main() -> None:
-    out = sys.argv[1]
+    out, only = sys.argv[1], sys.argv[2:]
     rows, seen = [], set()
+    if os.path.exists(os.path.join(out, "photos.json")):
+        with open(os.path.join(out, "photos.json"), encoding="utf-8") as f:
+            rows = [r for r in json.load(f) if r["kind"] not in only]
+        seen = {r["file"] for r in rows}
     for kind, queries in QUERIES.items():
+        if only and kind not in only:
+            continue
+        found = [c for q in queries if q.startswith("@") for c in categories(q[1:])]
+        print(kind, "categories", found, flush=True)
+        queries = [f'incategory:"{c}"' for c in dict.fromkeys(found)] + [q for q in queries if not q.startswith("@")]
         os.makedirs(os.path.join(out, kind), exist_ok=True)
         got: list[dict] = []
         for query in queries:
