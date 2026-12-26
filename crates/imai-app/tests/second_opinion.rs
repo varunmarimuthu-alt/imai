@@ -133,6 +133,9 @@ fn the_ai_is_asked_only_when_on_and_only_about_the_unsure_pick() {
         for e in std::fs::read_dir(d).unwrap().flatten() {
             if e.path().is_dir() {
                 dirs.push(e.path());
+            } else if e.path().extension().is_some_and(|x| x == "lock") {
+                // Held by the window until it closes, and Windows lets nobody read it then.
+                assert_eq!(e.metadata().unwrap().len(), 0);
             } else {
                 files += 1;
                 let text = String::from_utf8_lossy(&std::fs::read(e.path()).unwrap()).into_owned();

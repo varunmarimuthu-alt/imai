@@ -85,6 +85,8 @@ more cores decodes more photos ahead; the owner's was not measured.
 ## Not tested, and what is left
 
 1. **Real NEFs, real misses.** All of the above was seen on web photos and faults made by computer.
+   Reading real NEFs was tried on six free ones (D5600 and D7200, from raw.pixls.us) in CI: all
+   six opened, in 1.9 ms each; no focus point was found in them. None was from a Z 8.
 2. **The eye.** A face in focus with the eye just out of it still counts as sharp.
 3. **Weights.** The learning was tested with made-up picks only; that is why it is off at first.
 4. **The graphics card.** The detector runs on it where Windows allows; its speed was not measured.
