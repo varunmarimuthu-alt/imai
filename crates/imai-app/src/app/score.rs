@@ -33,6 +33,7 @@ impl ImaiApp {
     /// always goes before.
     pub(super) fn poll_scores(&mut self, ctx: &egui::Context) {
         self.weigh();
+        self.models.0.use_graphics_card(self.settings.graphics_card);
         let Some(v) = &mut self.viewer else { return };
         // The Field Notes' own photos go first while its page is open.
         if self.notes_open {
@@ -297,6 +298,10 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, s: &mut Settings) {
     ui.checkbox(
         &mut s.score_learns,
         format!("Let the weights follow my own picks (after {CHOICES} bursts)"),
+    );
+    ui.checkbox(
+        &mut s.graphics_card,
+        "Find animals on the graphics card where it can (from the next folder on)",
     );
     ui.checkbox(
         &mut s.notes_when_done,

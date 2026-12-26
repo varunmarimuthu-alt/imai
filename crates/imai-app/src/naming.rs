@@ -20,6 +20,7 @@ use imai_id::detector::Finder;
 use imai_id::engine::{Engine, Identification, Status, Subject};
 use imai_id::learned::{LOOKS_THE_SAME, Learned, Look, Reference};
 use imai_id::locality::Locality;
+use imai_id::onnx::Device;
 use imai_id::pack::{Group, GroupState, Pack};
 use imai_id::taxonomy::{Species, Taxonomy, normalise};
 use imai_id::workflow::{self, Options, Step};
@@ -335,11 +336,26 @@ pub trait Models: Send + Sync {
     /// # Errors
     /// Why it cannot, in words for the user.
     fn finder(&self) -> Result<Finder, String>;
+
+    /// Whether models may run on the graphics card, from the next time they are loaded.
+    fn use_graphics_card(&self, _on: bool) {}
 }
 
 /// The models installed with Imai, or downloaded to its model folder.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Installed;
+#[derive(Debug, Default)]
+pub struct Installed {
+    processor_only: AtomicBool,
+}
+
+impl Installed {
+    fn device(&self) -> Device {
+        if self.processor_only.load(Ordering::Relaxed) {
+            Device::Cpu
+        } else {
+            Device::Auto
+        }
+    }
+}
 
 fn installed_pack() -> Result<Pack, String> {
     let dir = imai_id::pack::installed_models_dir()
@@ -360,7 +376,7 @@ impl Models for Installed {
             &pack,
             &imai_id::onnx::OnnxLoader {
                 threads,
-                ..Default::default()
+                device: self.device(),
             },
             imai_id::EngineConfig::default(),
         )
@@ -395,10 +411,14 @@ impl Models for Installed {
             &imai_id::onnx::OnnxLoader {
                 // Runs while the user culls: half of the processor stays free for that.
                 threads: spare_threads().div_ceil(2),
-                ..Default::default()
+                device: self.device(),
             },
         )
         .map_err(|e| format!("The model that finds animals could not be started: {e}"))
+    }
+
+    fn use_graphics_card(&self, on: bool) {
+        self.processor_only.store(!on, Ordering::Relaxed);
     }
 }
 
@@ -413,7 +433,7 @@ pub struct ModelsFrom(pub Arc<dyn Models>);
 
 impl Default for ModelsFrom {
     fn default() -> Self {
-        Self(Arc::new(Installed))
+        Self(Arc::new(Installed::default()))
     }
 }
 

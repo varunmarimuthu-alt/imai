@@ -98,6 +98,9 @@ fn err(e: impl std::fmt::Display) -> IdError {
 fn gpu_provider() -> Option<(ort::ep::ExecutionProviderDispatch, &'static str)> {
     #[cfg(windows)]
     {
+        if !directml_is_there() {
+            return None;
+        }
         Some((
             ort::ep::DirectML::default().build().error_on_failure(),
             "DirectML",
@@ -111,6 +114,20 @@ fn gpu_provider() -> Option<(ort::ep::ExecutionProviderDispatch, &'static str)> 
     {
         None
     }
+}
+
+/// ONNX Runtime loads `DirectML.dll` when it is first used, and a missing one would end the
+/// program. The one beside the program is used, else the one Windows has since May 2019.
+#[cfg(windows)]
+fn directml_is_there() -> bool {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.to_path_buf()));
+    let system = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32"));
+    [beside, system]
+        .into_iter()
+        .flatten()
+        .any(|d| d.join("DirectML.dll").is_file())
 }
 
 fn session(path: &Path, threads: usize, gpu: bool) -> Result<(Session, &'static str), IdError> {

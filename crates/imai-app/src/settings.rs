@@ -123,6 +123,8 @@ pub struct Settings {
     pub notes_when_done: bool,
     /// The score's weights follow the user's picks.
     pub score_learns: bool,
+    /// The models may run on the graphics card.
+    pub graphics_card: bool,
     /// Autopick is offered: off unless turned on, as the user decides.
     pub autopick: bool,
     /// What Autopick picks.
@@ -229,6 +231,7 @@ impl Default for Settings {
             score: true,
             notes_when_done: true,
             score_learns: false,
+            graphics_card: true,
             autopick: false,
             autopick_rules: imai_vision::autopick::Rules::default(),
         }

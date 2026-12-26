@@ -656,12 +656,28 @@ pub fn bundled_models_dir() -> Option<PathBuf> {
 }
 
 /// The pack to use when none is named: a downloaded one in Imai's model folder (the user asked
-/// for it, so it comes first), else the one that came with the program.
+/// for it, so it comes first), else the one that came with the program. A downloaded one from
+/// before the program's (Imai 1.x keeps its birds in the same folder) does not come first.
 pub fn installed_models_dir() -> Option<PathBuf> {
     let own = default_models_dir();
-    match &own {
-        Some(d) if d.join(MANIFEST).is_file() => own,
-        _ => bundled_models_dir().or(own),
+    let Some(bundled) = bundled_models_dir() else {
+        return own;
+    };
+    match own {
+        Some(d) if is_as_new(&d, &bundled) => Some(d),
+        _ => Some(bundled),
+    }
+}
+
+/// Whether the pack in `own` can do what the one in `bundled` can, and was not built earlier.
+fn is_as_new(own: &Path, bundled: &Path) -> bool {
+    let read = |d: &Path| {
+        let m = Manifest::parse(&std::fs::read_to_string(d.join(MANIFEST)).ok()?).ok()?;
+        Some((m.pack_format, m.encoder.patches, m.built))
+    };
+    match (read(own), read(bundled)) {
+        (Some(own), Some(bundled)) => own >= bundled,
+        (own, _) => own.is_some(),
     }
 }
 
@@ -863,6 +879,48 @@ pub(crate) mod tests {
         assert_eq!(m.shared_files.len(), 3);
         assert_eq!(m.country_names["IN"], "India");
         assert_eq!(m.url("t.npy"), format!("{RELEASE_BASE}models-v2/t.npy"));
+    }
+
+    #[test]
+    fn an_earlier_versions_models_do_not_come_before_the_programs() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack = |name: &str, v3: bool, patches: bool, built: &str| {
+            let d = dir.path().join(name);
+            std::fs::create_dir(&d).unwrap();
+            let encoder = json!({"file": "e.onnx", "input": "x", "size": 224, "mean": [0,0,0],
+                                 "std": [1,1,1], "logit_scale": 100.0, "patches": patches});
+            let files = json!({"e.onnx": entry(b"e"), "s.csv": entry(b"s"), "t.npy": entry(b"t")});
+            let m = if v3 {
+                json!({"format": 1, "pack_format": 3, "version": "models-v3", "built": built, "packs": {
+                    "shared": {"encoder": encoder, "files": {"e.onnx": entry(b"e")}},
+                    "birds": {"species": "s.csv", "embeddings": "t.npy", "source": "x", "licence": "x",
+                              "species_count": 1, "files": {"s.csv": entry(b"s"), "t.npy": entry(b"t")}}}})
+            } else {
+                json!({"format": 1, "version": "models-v2", "built": built, "classifier": encoder,
+                       "text": {"species": "s.csv", "embeddings": "t.npy", "species_count": 1}, "files": files})
+            };
+            std::fs::write(d.join(MANIFEST), m.to_string()).unwrap();
+            Manifest::parse(&m.to_string()).unwrap();
+            d
+        };
+        let program = pack("program", true, true, "2026-12-26");
+        assert!(!is_as_new(
+            &pack("1.x", false, false, "2027-01-01"),
+            &program
+        ));
+        assert!(!is_as_new(
+            &pack("no head", true, false, "2027-01-01"),
+            &program
+        ));
+        assert!(!is_as_new(
+            &pack("older", true, true, "2026-12-24"),
+            &program
+        ));
+        assert!(is_as_new(
+            &pack("newer", true, true, "2027-01-02"),
+            &program
+        ));
+        assert!(!is_as_new(&dir.path().join("none"), &program));
     }
 
     #[test]

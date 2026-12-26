@@ -24,6 +24,8 @@ README = """Imai, offline package ({version})
 Everything is in this folder: the program, the models and the species lists. Nothing is downloaded and
 nothing is sent anywhere. Your photos are only read.
 
+Start imai (Windows: imai.exe). On Linux, ./install.sh adds it to the applications menu.
+
 To test identification on photos you have already sorted into folders by species:
   Windows: drag the folder onto "Check my photos.bat"
   Linux:   ./check-my-photos.sh <folder>
@@ -43,6 +45,8 @@ setlocal
 chcp 65001 >nul
 set "ORT_DISABLE_TELEMETRY=1"
 cd /d "%~dp0"
+set "OUT=%~dp0report.txt"
+(>>"%OUT%" rem) 2>nul || set "OUT=%USERPROFILE%\\Imai report.txt"
 if "%~1"=="" (
   echo Drag a folder of photos, sorted into folders by species, onto this file.
   pause
@@ -66,8 +70,10 @@ set /p MODEL=Another model than its usual one (Enter for the usual):
 if defined MODEL set "ARGS=%ARGS% --ai-model "%MODEL%""
 :run
 echo Looking at the photos. This can take a few seconds for each one without a graphics card.
-imai-cli.exe accuracy %ARGS% "%~1" > report.txt
-type report.txt
+imai-cli.exe accuracy %ARGS% "%~1" > "%OUT%"
+type "%OUT%"
+echo.
+echo This report is saved as %OUT%
 pause
 """
 SH = """#!/bin/sh
@@ -100,6 +106,10 @@ fi
 """
 
 
+# What onnxruntime.dll needs of Microsoft's C++ runtime. Not every Windows has it.
+CRT = ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+
+
 def copy_checked(src: str, dest: str, want: dict | None) -> None:
     h = hashlib.sha256()
     with open(src, "rb") as r, open(dest, "xb") as w:
@@ -115,6 +125,9 @@ def main() -> None:
     ap.add_argument("--bin", required=True, help="folder with the built imai and imai-cli")
     ap.add_argument("--runtime", required=True, help="the installed onnxruntime Python package")
     ap.add_argument("--pack", required=True)
+    ap.add_argument("--system-directml", action="store_true",
+                    help="leave Microsoft's DirectML.dll out: Windows has one of its own")
+    ap.add_argument("--crt", help="Windows: the folder with Microsoft's C++ runtime, which ONNX Runtime needs")
     ap.add_argument("--out", required=True, help="a folder that does not exist yet")
     a = ap.parse_args()
     os.makedirs(os.path.join(a.out, "models"))
@@ -125,8 +138,10 @@ def main() -> None:
         shutil.copy2(os.path.join(a.bin, f), os.path.join(a.out, f))
     capi = os.path.join(a.runtime, "capi")
     if windows:
-        for f in ("onnxruntime.dll", "DirectML.dll"):
+        for f in ("onnxruntime.dll",) if a.system_directml else ("onnxruntime.dll", "DirectML.dll"):
             shutil.copy2(os.path.join(capi, f), os.path.join(a.out, f))
+        for f in CRT if a.crt else ():
+            shutil.copy2(os.path.join(a.crt, f), os.path.join(a.out, f))
     else:
         libs = [f for f in os.listdir(capi) if f.startswith("libonnxruntime.so")]
         if len(libs) != 1:
@@ -134,7 +149,8 @@ def main() -> None:
         shutil.copy2(os.path.join(capi, libs[0]), os.path.join(a.out, "libonnxruntime.so"))
     for f in ("LICENSE", "ThirdPartyNotices.txt"):
         shutil.copy2(os.path.join(a.runtime, f), os.path.join(a.out, "licences", f"onnxruntime-{f}"))
-    shutil.copy2(os.path.join(ROOT, "LICENSE.txt"), a.out)
+    for f in ("LICENSE.txt", "THIRD-PARTY-NOTICES.txt"):
+        shutil.copy2(os.path.join(ROOT, f), a.out)
 
     with open(os.path.join(a.pack, "manifest.json"), encoding="utf-8") as f:
         manifest = json.load(f)
@@ -156,7 +172,10 @@ def main() -> None:
         write("Check my photos.bat", BAT, end)
     else:
         os.chmod(write("check-my-photos.sh", SH, end), 0o755)
-        for f in ("imai", "imai-cli"):
+        shutil.copy2(os.path.join(ROOT, "packaging", "linux", "install.sh"), a.out)
+        shutil.copy2(os.path.join(ROOT, "assets", "brand", "app-icon", "png", "imai-256.png"),
+                     os.path.join(a.out, "imai.png"))
+        for f in ("imai", "imai-cli", "install.sh"):
             p = os.path.join(a.out, f)
             os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     size = sum(os.path.getsize(os.path.join(r, f)) for r, _d, fs in os.walk(a.out) for f in fs)
