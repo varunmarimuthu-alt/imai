@@ -68,12 +68,37 @@ class Text(torch.nn.Module):
         return self.clip.encode_text(text.to(torch.int64))
 
 
+def small_weights(src: str, out: str) -> None:
+    """Store large weights as 8-bit numbers with a scale for each row; they are turned back when the model is
+    loaded. A quarter of the size, and the answers stay (0.9993 alike at least). Calculating in 8 bits as well
+    would be twice as fast, but changed what sentences mean (0.89)."""
+    import onnx
+    from onnx import helper, numpy_helper
+    m = onnx.load(src)
+    keep, nodes = [], []
+    for t in m.graph.initializer:
+        v = numpy_helper.to_array(t)
+        if v.dtype != np.float32 or v.ndim != 2 or v.size < 10_000:
+            keep.append(t)
+            continue
+        axis = 1 if v.shape[0] <= v.shape[1] * 4 else 0
+        scale = np.maximum(np.abs(v).max(axis=1 - axis), 1e-9) / 127
+        q = np.round(v / (scale[None, :] if axis == 1 else scale[:, None])).clip(-127, 127).astype(np.int8)
+        keep += [numpy_helper.from_array(q, t.name + "_q"), numpy_helper.from_array(scale.astype(np.float32), t.name + "_s")]
+        nodes.append(helper.make_node("DequantizeLinear", [t.name + "_q", t.name + "_s"], [t.name], axis=axis))
+    old = list(m.graph.node)
+    del m.graph.initializer[:], m.graph.node[:]
+    m.graph.initializer.extend(keep)
+    m.graph.node.extend(nodes + old)
+    onnx.checker.check_model(m)
+    onnx.save(m, out)
+
+
 def export(net, sample, name: str, out: str) -> None:
-    from onnxruntime.quantization import QuantType, quantize_dynamic
     full = out + ".full"
     torch.onnx.export(net, (sample,), full, input_names=[name], output_names=["numbers"],
                       opset_version=OPSET, do_constant_folding=True, dynamo=False)
-    quantize_dynamic(full, out, weight_type=QuantType.QInt8, op_types_to_quantize=["MatMul", "Gemm", "Gather"])
+    small_weights(full, out)
     os.remove(full)
 
 
@@ -144,7 +169,7 @@ def main() -> None:
     clip = open_clip.create_model(ARCH, pretrained=path).eval()
     with open(os.path.join(HERE, "behaviour.json"), encoding="utf-8") as f:
         doing = json.load(f)["doing"]
-    build(clip, open_clip.get_tokenizer(ARCH), a.out, f"{ARCH}-{SHA256[:12]}-int8", doing, 0.97)
+    build(clip, open_clip.get_tokenizer(ARCH), a.out, f"{ARCH}-{SHA256[:12]}-int8", doing, 0.995)
     for photo, words in a.expect:
         print(f"{alike(clip, open_clip.get_tokenizer(ARCH), photo, words):.3f}  {photo}  {words}")
 
