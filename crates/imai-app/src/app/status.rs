@@ -78,6 +78,7 @@ impl ImaiApp {
             .as_ref()
             .and_then(|v| v.cull.last_status().cloned());
         let notes = self.notes_text();
+        let key = super::shortcut_text(ui.ctx(), &super::NOTES);
         let (mut open_log, mut open_notes) = (false, false);
         egui::Panel::bottom("status-bar")
             .frame(frame)
@@ -100,7 +101,9 @@ impl ImaiApp {
                                     .sense(egui::Sense::click())
                                     .selectable(false),
                             );
-                            open_notes = r.on_hover_text("Open Field Notes (Ctrl+T)").clicked();
+                            open_notes = r
+                                .on_hover_text(format!("Open Field Notes ({key})"))
+                                .clicked();
                         }
                         if let Some(l) = last {
                             ui.separator();

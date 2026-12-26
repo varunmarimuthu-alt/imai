@@ -246,7 +246,7 @@ pub struct ImaiApp {
     learning_settings: learning::LearningSettings,
     /// The Notes page is open.
     notes_open: bool,
-    /// Field Notes were shown for this folder, or it is too late to show them unasked.
+    /// Field Notes were shown for this folder once everything was decided or saved.
     notes_shown: bool,
     /// When the last photo was decided.
     done_at: Option<Instant>,

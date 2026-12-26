@@ -135,6 +135,10 @@ python tools/build_model_pack.py --sources sources --out modelpack --version mod
 **The router** picks a photo's group by its best match among taxonomic family names. It is checked on 69 photos
 from Wikimedia Commons in every build, before the slow part.
 
+**The head.** The build also gives the encoder a second output, `patches`: what its 14th block saw in each of
+16 × 16 fields (`tools/add_patches.py`; the first output is checked to be unchanged). Imai points at the animal's head
+with it (`crates/imai-id/src/head.rs`). A pack without it still works: the animal is measured instead of its face.
+
 **ONNX Runtime's version matters a little:** the compressed encoder gives slightly different numbers in different
 versions (up to 4% in probability between 1.29 and 1.32). Compare results only between runs with the same version;
 the offline package ships 1.24.4 on both systems.

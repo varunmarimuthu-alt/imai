@@ -356,6 +356,11 @@ impl Analysis {
         self.cache_applied = None;
     }
 
+    /// Makes the measuring wait while a photo to look at is decoded.
+    pub fn hold(&self, on: bool) {
+        self.scorer.hold(on);
+    }
+
     /// Sets what was measured for a photo, as if the scorer had (tests, and a photo measured
     /// again).
     #[doc(hidden)]

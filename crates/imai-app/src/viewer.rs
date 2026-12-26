@@ -1092,6 +1092,9 @@ impl Viewer {
                 .collect();
         let wanted = self.view_wants(wanted);
         self.pipeline.want(&wanted);
+        // The photo on screen and the next ones come before any measuring.
+        self.analysis
+            .hold(self.pipeline.is_busy_with(Level::Screen));
 
         // Upload what is ready, current photo first; a few others per frame so a frame never
         // stalls on uploads.
@@ -2008,7 +2011,7 @@ impl Viewer {
     }
 
     /// Where the Close-up looks: its middle and side in full-preview pixels, and what is there.
-    fn closeup_at(&self, full: Vec2, px: f32) -> (Vec2, f32, &'static str) {
+    pub fn closeup_at(&self, full: Vec2, px: f32) -> (Vec2, f32, &'static str) {
         let short = full.min_elem();
         let actual = px.min(short);
         let head = self.head(self.cur);

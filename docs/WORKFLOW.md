@@ -86,6 +86,9 @@ Bursts, compare and survey views, focus peaking and the like come in later parts
 Focus boxes are shown only where Imai is sure of them: not in automatic AF-area modes (Nikon
 Auto, Canon Auto / Face + Tracking / Whole Area, Sony Wide), not for Canon compacts.
 
+The right panel shows the animal's face for each photo, and the score. A folder with RAW files
+shows those only; JPEGs without one are counted in the status bar and shown if Settings says so.
+
 ## 3b. Name the picks (Part 7)
 
 Ctrl+N opens the Names window. **Name my picks** names them on this computer, one name for the
@@ -194,7 +197,9 @@ Its photos are marked "Auto" until you decide them yourself. One Ctrl+Z takes it
 
 ## 5b. Field Notes
 
-Opens after a save, or with Ctrl+T. The scorecard says what was kept; Field Notes says why the
+Worked out behind the culling, and ready when it ends: it opens once, when every photo is
+decided or the picks are saved (Settings can turn that off), and with Ctrl+T at any time. Nothing is measured while a
+photo loads or the user is moving through the photos. The scorecard says what was kept; Field Notes says why the
 rest was lost and what to try next.
 
 - **Focus or movement.** A soft animal is told from a smeared one by its edges: defocus softens
@@ -202,8 +207,11 @@ rest was lost and what to try next.
 - **Lessons** need at least 30 photos, and 12 on each side of any comparison. Each names its
   numbers, shows up to three of the user's own photos from different bursts, and one thing to
   try. Three at most.
-- **It cannot** judge pose, behaviour or beauty, find the eye, or see a miss smaller than the
-  1920-pixel image it measures.
+- **On the face.** Sharpness is measured on the animal's head where it is found (56 of 57 test
+  photos), otherwise on the animal.
+- **It cannot** judge pose, behaviour or beauty, tell the eye from the rest of the face, or see a
+  miss smaller than the 1920-pixel image it measures (the best frames of a burst are compared at
+  full size).
 
 ## 6. How the workflow improves
 

@@ -346,12 +346,13 @@ impl ImaiApp {
             });
     }
 
-    /// Closing the Saved summary of a save that ran to the end shows the session scorecard:
-    /// culling is done.
+    /// Closing the Saved summary of a save that ran to the end shows Field Notes, unless
+    /// they were read already: culling is done.
     pub(super) fn close_summary(&mut self) {
         let finished = self.summary.take().is_some_and(|s| !s.stopped && !s.sorted);
-        if finished {
+        if finished && self.settings.notes_when_done && !self.notes_shown {
             self.open_notes();
+            self.notes_shown = true;
         }
     }
 }

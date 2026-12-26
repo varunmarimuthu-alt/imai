@@ -113,10 +113,14 @@ and `remove_own` (Imai's recorded files only, refused if changed since), `append
   and measures it (`imai_vision::clarity`) in at most 400 decided photos, drawn by lot from the
   session; `notes::report` turns that into charts and lessons with plain arithmetic.
   `imai-notes-pictures` decodes the example pictures. Stop ends it after the photo in hand.
+- **The head** (`imai_id::head`): the species encoder also gives what it saw in each of 16 × 16
+  fields (the pack's output `patches`); one linear probe (`head_weights.csv`, 1,025 numbers) says
+  which fields look like a head. Within a burst `Finder::look` follows the animal by its head from
+  frame to frame and runs the slow detector again every eighth frame, or when it is lost.
 - **Quality scores** (`app/score.rs`, on the same `imai-notes` thread): once the sharpness is
   measured, every photo is measured for its score (`imai_vision::quality`), nearest to the photo
   shown first. The window tells the worker once a second what comes next, and makes it wait while
-  the photo on screen is decoded. The best frames of each moment are compared again at full size,
+  a photo is decoded and until the photo on screen has been shown for half a second. The best frames of each moment are compared again at full size,
   and the result ranks the moment (`Analysis::set_animal`). `imai_vision::autopick` turns scores
   into picks and rejects; it runs only when the user asks, through the same undoable marks as a
   key press.

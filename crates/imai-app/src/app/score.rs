@@ -134,7 +134,7 @@ impl ImaiApp {
         if since.elapsed() < SETTLED * 3 {
             ctx.request_repaint_after(SETTLED);
         } else if since.elapsed() > READY_WITHIN {
-            self.notes_shown = true;
+            // Too late to come up by themselves.
         } else if v.notes_jobs().0.is_empty() && v.scores_complete() && !self.is_page_open() {
             self.open_notes();
         } else {
@@ -300,7 +300,7 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, s: &mut Settings) {
     );
     ui.checkbox(
         &mut s.notes_when_done,
-        "Open Field Notes when every photo is decided",
+        "Open Field Notes once when culling is done",
     );
     ui.checkbox(
         &mut s.autopick,

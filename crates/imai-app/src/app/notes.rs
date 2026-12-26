@@ -37,7 +37,8 @@ impl ImaiApp {
         v.notes.read(&root, &self.store);
         self.history.read(&self.store);
         self.notes_open = true;
-        self.notes_shown = true;
+        // A look in the middle of the cull is not the one at the end.
+        self.notes_shown |= v.decided().1 >= v.len();
         self.notes_stopped = false;
     }
 

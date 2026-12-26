@@ -63,8 +63,24 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **The animal's face, always in view.** The Close-up panel on the right finds the animal's head
+  and shows the whole of it for every photo; a click shows it at 100 % and back. Until the head
+  is found it shows the focus point. Sharpness is now judged on the face, not the whole body, so
+  a sharp wing no longer hides a soft eye.
+- **Everything runs behind your culling.** Scores and Field Notes are worked out in the
+  background, and wait whenever a photo is loading or you are moving through the photos. The
+  status bar says quietly when Field Notes are ready. They open once, when you have decided
+  every photo or saved your picks (you can turn that off). In a burst Imai follows the animal from frame to frame
+  instead of searching every frame anew, which is about ten times quicker for those frames.
+- **RAW first.** A folder with RAW files shows its RAW files; JPEGs without a RAW are left out,
+  except pre-capture frames, and the status bar says how many. Settings can show them all.
+- **Show photos by score**, or the weakest first, in Filters (Ctrl+F).
+- **Weights that follow your taste, if you like.** Off at first. After 40 bursts Imai can shift
+  the weights of the score a little towards what your own picks had in common.
+- **Two Imai windows no longer disturb each other.** A folder open in one is not opened in the
+  other, and only the first window keeps the settings.
 - **A quality score out of 100.** Imai scores every photo in the background while you cull:
-  sharpness on the animal counts 60, light 20, framing 10 and size in the frame 10, and a photo
+  sharpness on the animal's face counts 60, light 20, framing 10 and size in the frame 10, and a photo
   that is out of focus never scores well however good the light. ISO is shown but never counted.
   The score is on the filmstrip and, part by part, in Info. Field Notes gives your keepers a score
   as a whole and shows what share of the photos you kept, which does not count in it: every
@@ -76,7 +92,7 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   (Ctrl+K) shows how many photos it would pick, reject and leave to you, and does it when you
   say so. It never touches a photo you decided or a moment you began, never rejects a whole
   moment, marks its choices "Auto", and one Ctrl+Z takes all of it back.
-- **Field Notes for your next shoot (Ctrl+T, and after a save).** Once you have culled, Imai looks
+- **Field Notes for your next shoot (Ctrl+T).** Once you have culled, Imai looks
   at what you kept and what you rejected and shows where photos were lost: out of focus,
   smeared by movement, blown highlights, or sharp but not chosen. It gives at most three
   lessons, each with its numbers, your own photos and one thing to try, with charts of sharp

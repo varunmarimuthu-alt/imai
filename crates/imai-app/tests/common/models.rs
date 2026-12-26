@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use imai_app::naming::{Models, ModelsFrom, SpeciesList};
 use imai_id::detector::Finder;
 use imai_id::engine::{Engine, EngineConfig, GroupModel};
+use imai_id::head::{self, HeadFinder};
 use imai_id::locality::Locality;
 use imai_id::model::{FnModel, Tensor};
 use imai_id::npy::Matrix;
@@ -23,6 +24,8 @@ use imai_id::taxonomy::{Species, Taxonomy};
 pub(crate) struct Fake {
     pub(crate) loads: AtomicUsize,
     pub(crate) hold: AtomicBool,
+    /// Also points at a head, up and to the left in the animal.
+    pub(crate) head: bool,
 }
 
 impl Models for Fake {
@@ -44,7 +47,47 @@ impl Models for Fake {
             let found = vec![16.0, 16.0, 48.0, 48.0, 0.9, 0.0];
             vec![("out".into(), Tensor::new(vec![1, 1, 6], found).unwrap())]
         });
-        Ok(Finder::new(Box::new(model), detector_spec()))
+        let finder = Finder::new(Box::new(model), detector_spec());
+        if !self.head {
+            return Ok(finder);
+        }
+        let encoder = FnModel(|_: &Tensor| vec![(head::PATCHES.to_owned(), head_patches())]);
+        let spec = EncoderSpec {
+            patches: true,
+            ..encoder_spec()
+        };
+        Ok(finder.with_head(HeadFinder::new(Box::new(encoder), spec)))
+    }
+}
+
+/// Features of 4 × 4 fields of which only the second in the second row looks like a head.
+#[allow(clippy::cast_precision_loss)]
+fn head_patches() -> Tensor {
+    let w: Vec<f32> = include_str!("../../../imai-id/src/head_weights.csv")
+        .lines()
+        .skip(1)
+        .map(|v| v.parse().unwrap())
+        .collect();
+    let mean = w.iter().sum::<f32>() / w.len() as f32;
+    let data = (0..17)
+        .flat_map(|f| {
+            let sign = if f == 6 { 1.0 } else { 0.0 };
+            w.iter().map(move |v| (v - mean) * sign)
+        })
+        .collect();
+    Tensor::new(vec![1, 17, w.len()], data).unwrap()
+}
+
+fn encoder_spec() -> EncoderSpec {
+    EncoderSpec {
+        file: "e".into(),
+        input: "i".into(),
+        size: 16,
+        mean: [0.0; 3],
+        std: [1.0; 3],
+        logit_scale: 20.0,
+        int8: true,
+        patches: false,
     }
 }
 
@@ -106,16 +149,7 @@ pub(crate) fn engine() -> Engine {
     Engine::new(
         EngineConfig::default(),
         Box::new(encoder),
-        EncoderSpec {
-            file: "e".into(),
-            input: "i".into(),
-            size: 16,
-            mean: [0.0; 3],
-            std: [1.0; 3],
-            logit_scale: 20.0,
-            int8: true,
-            patches: false,
-        },
+        encoder_spec(),
         Some((Box::new(detector), detector_spec())),
         None,
         groups,

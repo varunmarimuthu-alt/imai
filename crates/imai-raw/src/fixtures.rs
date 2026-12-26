@@ -355,18 +355,57 @@ pub mod expect {
     pub const FOCUS: (f64, f64) = (0.75, 0.25);
 }
 
+/// How a pretend photo was taken.
+#[derive(Debug, Clone)]
+pub struct Shot {
+    /// ISO.
+    pub iso: u16,
+    /// Exposure time in seconds, as a fraction.
+    pub shutter: (u32, u32),
+    /// f-number, as a fraction.
+    pub aperture: (u32, u32),
+    /// Focal length in mm, as a fraction.
+    pub focal: (u32, u32),
+    /// Exposure compensation in EV, as a fraction.
+    pub ev: (i32, i32),
+    /// Capture time, as EXIF writes it.
+    pub date: String,
+    /// Sub-seconds.
+    pub subsec: String,
+    /// Lens.
+    pub lens: String,
+}
+
+impl Default for Shot {
+    fn default() -> Self {
+        Self {
+            iso: u16::try_from(expect::ISO).unwrap_or(0),
+            shutter: expect::SHUTTER,
+            aperture: expect::APERTURE,
+            focal: expect::FOCAL,
+            ev: expect::EV,
+            date: expect::DATE.into(),
+            subsec: expect::SUBSEC.into(),
+            lens: expect::LENS.into(),
+        }
+    }
+}
+
 fn exif_ifd(maker: Option<Val>) -> Spec {
-    use expect::{APERTURE, DATE, EV, FOCAL, ISO, LENS, OFFSET, SHUTTER, SUBSEC};
+    exif_of(&Shot::default(), maker)
+}
+
+fn exif_of(shot: &Shot, maker: Option<Val>) -> Spec {
     let mut s = Spec::default()
-        .with(0x829A, Val::Rational(vec![SHUTTER]))
-        .with(0x829D, Val::Rational(vec![APERTURE]))
-        .with(0x8827, Val::Short(vec![u16::try_from(ISO).unwrap_or(0)]))
-        .with(0x9003, Val::Ascii(DATE.into()))
-        .with(0x9011, Val::Ascii(OFFSET.into()))
-        .with(0x9204, Val::SRational(vec![EV]))
-        .with(0x920A, Val::Rational(vec![FOCAL]))
-        .with(0x9291, Val::Ascii(SUBSEC.into()))
-        .with(0xA434, Val::Ascii(LENS.into()));
+        .with(0x829A, Val::Rational(vec![shot.shutter]))
+        .with(0x829D, Val::Rational(vec![shot.aperture]))
+        .with(0x8827, Val::Short(vec![shot.iso]))
+        .with(0x9003, Val::Ascii(shot.date.clone()))
+        .with(0x9011, Val::Ascii(expect::OFFSET.into()))
+        .with(0x9204, Val::SRational(vec![shot.ev]))
+        .with(0x920A, Val::Rational(vec![shot.focal]))
+        .with(0x9291, Val::Ascii(shot.subsec.clone()))
+        .with(0xA434, Val::Ascii(shot.lens.clone()));
     if let Some(m) = maker {
         s = s.with(0x927C, m);
     }
@@ -439,6 +478,16 @@ pub fn nikon_note(
     tag: NefCompressionTag,
     preview: Option<Vec<u8>>,
 ) -> Vec<u8> {
+    note(pre_release, nef_compression, tag, preview, true)
+}
+
+fn note(
+    pre_release: bool,
+    nef_compression: u16,
+    tag: NefCompressionTag,
+    preview: Option<Vec<u8>>,
+    focus: bool,
+) -> Vec<u8> {
     let e = Endian::Big;
     let shooting_mode = 1 | if pre_release { 1 << 11 } else { 0 };
     let mut s = Spec::default()
@@ -452,9 +501,10 @@ pub fn nikon_note(
             s.with(0x0051, Val::Undef(z))
         }
     };
-    let mut s = s
-        .with(0x00A7, Val::Long(vec![123_456]))
-        .with(0x00B7, Val::Undef(nikon_afinfo2_0400(e)));
+    let mut s = s.with(0x00A7, Val::Long(vec![123_456]));
+    if focus {
+        s = s.with(0x00B7, Val::Undef(nikon_afinfo2_0400(e)));
+    }
     if let Some(p) = preview {
         s = s.with(0x0011, Val::Ifd(Box::new(jpeg_pair(Spec::default(), p))));
     }
@@ -482,24 +532,50 @@ pub fn nef_with(
     note_preview: Vec<u8>,
     thumbnail: Vec<u8>,
 ) -> Vec<u8> {
-    let sub0 = jpeg_pair(Spec::default().with(0x00FE, Val::Long(vec![1])), preview);
-    let raw = Spec::default()
-        .with(0x00FE, Val::Long(vec![0]))
-        .with(0x0103, Val::Short(vec![34713]))
-        .with(0x0111, Val::Long(vec![8]))
-        .with(0x0117, Val::Long(vec![16]));
     let note = nikon_note(
         false,
         nef_compression,
         NefCompressionTag::Z51,
         Some(note_preview),
     );
+    nef_of(orientation, preview, thumbnail, note, &Shot::default())
+}
+
+/// A NEF around a photo's own JPEGs, taken as `shot` says, with no focus point recorded: to
+/// try the app on pretend RAW files that look like photos.
+pub fn nef_shot(preview: Vec<u8>, note_preview: Vec<u8>, thumb: Vec<u8>, shot: &Shot) -> Vec<u8> {
+    let note = note(
+        false,
+        13, // High Efficiency
+        NefCompressionTag::Z51,
+        Some(note_preview),
+        false,
+    );
+    nef_of(1, preview, thumb, note, shot)
+}
+
+fn nef_of(
+    orientation: u16,
+    preview: Vec<u8>,
+    thumbnail: Vec<u8>,
+    note: Vec<u8>,
+    shot: &Shot,
+) -> Vec<u8> {
+    let sub0 = jpeg_pair(Spec::default().with(0x00FE, Val::Long(vec![1])), preview);
+    let raw = Spec::default()
+        .with(0x00FE, Val::Long(vec![0]))
+        .with(0x0103, Val::Short(vec![34713]))
+        .with(0x0111, Val::Long(vec![8]))
+        .with(0x0117, Val::Long(vec![16]));
     let i0 = jpeg_pair(
         ifd0("NIKON CORPORATION", "NIKON Z 8", orientation),
         thumbnail,
     )
     .with(0x014A, Val::SubIfds(vec![sub0, raw]))
-    .with(0x8769, Val::Ifd(Box::new(exif_ifd(Some(Val::Undef(note))))))
+    .with(
+        0x8769,
+        Val::Ifd(Box::new(exif_of(shot, Some(Val::Undef(note))))),
+    )
     .with(0x8825, Val::Ifd(Box::new(gps_ifd())));
     tiff(Endian::Little, 42, &[i0])
 }
