@@ -33,7 +33,7 @@ lines of a file name are the ones that count. Each line is one JSON object:
 | `op` | What |
 | --- | --- |
 | `session` | Version, system, processors, photos, decided and kept, the weights, and how long photos took to be on screen (`half`, `nine_of_ten`, `slowest`, in ms) |
-| `photo` | For each decided photo: file name, `you` (pick or reject), score, sharpness, verdict, whether it was judged on the face, where face and animal are (fractions of the frame), rank in its moment, best in focus, camera and settings, whether a focus point was recorded and the RAW data could be read, the suggested and the confirmed name |
+| `photo` | For each decided photo: file name, `you` (pick or reject), score, sharpness, verdict, the eye, what the animal does, whether it was judged on the face, where face and animal are (fractions of the frame), rank in its moment, best in focus, camera and settings, whether a focus point was recorded and the RAW data could be read, the suggested and the confirmed name |
 | `model` | Which model runs where (graphics card or processor) |
 | `scoring` | How many photos were measured, and ms for each |
 

@@ -35,6 +35,9 @@ want them gone.
 
 ## How it is built
 
+The search model is made on the way by `tools/build_search_model.py` from LAION's OpenCLIP ViT-B/32 (MIT), pinned by
+revision and checksum, and is part of the installer only.
+
 `.github/workflows/installer.yml` builds the program, fetches the published models named in
 `packaging/models.lock`, checks each file, and makes the installer (`packaging/windows/imai.iss`, Inno Setup) and
 the Linux package. It then installs, starts, updates and removes them. A `v2.*` tag attaches them to the release.

@@ -210,9 +210,21 @@ rest was lost and what to try next.
   try. Three at most.
 - **On the face.** Sharpness is measured on the animal's head where it is found (56 of 57 test
   photos), otherwise on the animal.
-- **It cannot** judge pose, behaviour or beauty, tell the eye from the rest of the face, or see a
-  miss smaller than the 1920-pixel image it measures (the best frames of a burst are compared at
-  full size).
+- **On the eye.** The best frames of each moment and every pick are looked at once more at full size:
+  is the eye itself sharp, soft, soft while the face is sharp, or not seen?
+- **It cannot** judge pose or beauty, or see a miss smaller than the 1920-pixel image it measures in
+  the frames that are not looked at again.
+
+**File → Progress** puts the sessions together, month by month: sharp, out of focus, smeared, and
+where focus is missed. It fills by itself; Field Notes need not be opened.
+
+## 5c. Find a photo again
+
+Ctrl+J, with or without a folder open. Add the folder where the keepers live (once); Imai reads it in
+the background while nothing is being culled, 512 numbers for each photo, and later only what is
+new. Type what the photo shows. A word that is in the photo's folder or file name counts too, so
+photos sorted into species folders are found by species. It always shows the 60 nearest, the best
+first: it cannot say that there is none.
 
 ## 6. How the workflow improves
 

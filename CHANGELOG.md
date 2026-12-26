@@ -63,6 +63,18 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **Search my photos (Ctrl+J).** Add the folders where you keep your photos, then type what you are
+  looking for: "kingfisher in flight", "two elephants". Imai looks through the folders once, on
+  this computer, while you are not culling; the names of your species folders help. A click opens
+  the photo in its folder. Your photos are only read and nothing is sent.
+- **Is the eye sharp?** The best frames of each moment and your picks are looked at again at full
+  size, on the eye itself. Info says whether it is sharp, soft, soft while the face is sharp, or
+  not seen (closed or turned away). A soft eye lowers the score, decides the best frame in focus,
+  and is brought up in the last pass.
+- **What the animal does.** BEHAVIOUR-LIST is shown in Info, and Filters and Search can show only
+  those photos. It is a guess, meant for finding photos, and never changes a score.
+- **Progress over the months** (File → Progress): sharp, out of focus and smeared photos month by
+  month, and where focus is missed: by lens, shutter speed, size of the animal and autofocus mode.
 - **An installer.** For Windows, and a package for Linux, with every model inside: nothing to
   download, no administrator needed. "Cull with Imai 2" can be added to the right-click menu of
   folders and cards. Imai 1.x stays beside it. See `docs/INSTALL.md`.

@@ -128,6 +128,7 @@ def main() -> None:
     ap.add_argument("--system-directml", action="store_true",
                     help="leave Microsoft's DirectML.dll out: Windows has one of its own")
     ap.add_argument("--crt", help="Windows: the folder with Microsoft's C++ runtime, which ONNX Runtime needs")
+    ap.add_argument("--search", help="the folder made by build_search_model.py")
     ap.add_argument("--out", required=True, help="a folder that does not exist yet")
     a = ap.parse_args()
     os.makedirs(os.path.join(a.out, "models"))
@@ -160,6 +161,9 @@ def main() -> None:
             raise SystemExit(f"unsafe name {name}")
         copy_checked(os.path.join(a.pack, name), os.path.join(a.out, "models", name), entry)
     shutil.copy2(os.path.join(a.pack, "manifest.json"), os.path.join(a.out, "models", "manifest.json"))
+
+    if a.search:
+        shutil.copytree(a.search, os.path.join(a.out, "models", "search"))
 
     def write(name: str, text: str, newline: str) -> str:
         path = os.path.join(a.out, name)

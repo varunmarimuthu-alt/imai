@@ -7,6 +7,7 @@
 //!   (one object per file, or an array for several). Files are only ever read.
 //! - `--histogram` adds the histogram: from the raw data (builds with `--features
 //!   full-decode`), otherwise from the embedded JPEG, with `source` saying which and why.
+//! - `imai-cli search` says how well photos fit some words (see [`search`]).
 //! - `imai-cli models`, `identify` and `accuracy`: wildlife identification (see [`id`]).
 
 #![forbid(unsafe_code)]
@@ -18,6 +19,7 @@ use anyhow::{Context as _, bail};
 use serde::Serialize;
 
 mod id;
+mod search;
 
 const USAGE: &str = "imai-cli - command-line tools for Imai
 
@@ -26,6 +28,8 @@ Usage:
   imai-cli models [--download <groups>]       show the installed model packs; fetch groups
   imai-cli identify [options] <photo>...      suggest the species in each photo
   imai-cli accuracy [options] <folder>        score the packs on folders named by species
+  imai-cli search [--models <folder>] <words> <photo>...
+                                              how well each photo fits the words, best first
   imai-cli ai [<name>]                       the AIs to choose from; the models one offers
   imai-cli --version                         print the version
   imai-cli --help                            print this help
@@ -142,6 +146,11 @@ fn main() -> anyhow::Result<()> {
         Some("models") => id::models(&args[1..], &mut out)?,
         Some("identify") => {
             if !id::identify(&args[1..], &mut out)? {
+                std::process::exit(2);
+            }
+        }
+        Some("search") => {
+            if !search::search(&args[1..], &mut out)? {
                 std::process::exit(2);
             }
         }

@@ -29,6 +29,9 @@ Imai 2 is a rewrite in Rust for Windows and Linux (macOS later), now in beta: it
 - **A quality score out of 100** for every photo, and **Field Notes (Ctrl+T)**: what cost you
   photos, and what to try next time. Both are worked out while you cull and never hold you up.
   ISO is shown, never counted.
+- **Is the eye sharp?** Told for the best frames and your picks, at full size.
+- **Search my photos (Ctrl+J):** find any photo by what it shows, in your own words, on your own
+  computer. **Progress** shows month by month where focus is missed.
 - **Autopick, only if you turn it on:** Imai picks and rejects by the score when you ask, and one
   Ctrl+Z takes it back.
 

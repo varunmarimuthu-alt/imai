@@ -224,15 +224,14 @@ impl Viewer {
             Pos2::new((min.x + crop.x) / full.x, (min.y + crop.y) / full.y),
         );
         painter.image(tex.id(), rect, uv, Color32::WHITE);
-        let what = match self.eye(self.cur) {
-            Eye::Seen(..) | Eye::NotSeen => {
-                let eye = self.eye(self.cur).text().unwrap_or_default();
-                format!("{what} · eye {eye}")
-            }
-            Eye::Small(_) | Eye::Unknown => what.to_owned(),
+        let eye = match self.eye(self.cur) {
+            Eye::NotSeen => " · eye not seen",
+            e if e.is_sharp() == Some(true) => " · eye sharp",
+            e if e.is_sharp() == Some(false) => " · eye soft",
+            _ => "",
         };
         let note = if full_tex.is_some() {
-            format!("{what} at {:.0} %", px / crop.y.max(1.0) * 100.0)
+            format!("{what} at {:.0} %{eye}", px / crop.y.max(1.0) * 100.0)
         } else {
             format!("{what} · loading the full preview…")
         };

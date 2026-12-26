@@ -124,6 +124,15 @@ and `remove_own` (Imai's recorded files only, refused if changed since), `append
   and the result ranks the moment (`Analysis::set_animal`). `imai_vision::autopick` turns scores
   into picks and rejects; it runs only when the user asks, through the same undoable marks as a
   key press.
+- **The eye** (`imai_id::head`, `imai_vision::clarity::eye`): a second probe on the same `patches`
+  (`eye_weights.csv`) finds the eye in a crop of the face at full size, and its edges are measured
+  against the face's.
+- **The library** (`imai-library`, `imai_app::finder`): starts when the Search window is first
+  opened. Lists the user's library folders, reads what is new, one photo at a time, and answers
+  searches in between; it waits while a photo is decoded, scores or names are worked out, or
+  keepers are saved. `imai_id::search` holds the model (OpenCLIP ViT-B/32, `models/search`), its
+  tokenizer and the behaviour weights; the `imai-notes` thread uses its photo half for the
+  behaviour shown while culling. `imai-library-pictures` decodes the found photos' thumbnails.
 - **RAW render** (`imai-raw-render`): R renders the current frame from its raw data (rawler's
   develop), one at a time.
 - **File manager** (`imai-show-output`): Ctrl+E starts the system's file manager on the output
