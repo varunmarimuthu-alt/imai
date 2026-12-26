@@ -7,25 +7,19 @@ on:
     paths: ["tools/research/**", ".github/workflows/research.yml"]
 permissions:
   contents: read
+  actions: read
 jobs:
-  clip:
+  try:
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: python -m pip install huggingface-hub==2.8.0
-      - run: |
-          python - <<'PY'
-          from huggingface_hub import HfApi, hf_hub_download
-          for repo in ("laion/CLIP-ViT-B-16-DataComp.XL-s13B-b90K", "laion/CLIP-ViT-B-32-laion2B-s34B-b79K",
-                       "laion/CLIP-ViT-B-32-DataComp.XL-s13B-b90K"):
-              i = HfApi().model_info(repo, files_metadata=True)
-              print(repo, i.sha, (i.card_data or {}).get("license"), [(s.rfilename, s.size) for s in i.siblings])
-          repo = "laion/CLIP-ViT-B-16-DataComp.XL-s13B-b90K"
-          hf_hub_download(repo, "open_clip_pytorch_model.bin", local_dir="clip/open_clip_b16")
-          hf_hub_download("laion/CLIP-ViT-B-32-DataComp.XL-s13B-b90K", "open_clip_model.safetensors", local_dir="clip/open_clip_b32")
-          PY
-      - uses: actions/upload-artifact@v4
-        with: { name: clip, path: clip/*/open_clip*, retention-days: 14, compression-level: 0 }
+      - uses: actions/download-artifact@v4
+        with: { name: behaviour, path: photos, run-id: 51972668064, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: clip, path: clip, run-id: 51973677031, github-token: "${{ github.token }}" }
+      - run: ls photos clip clip/*
+      - run: python -m pip install -r tools/requirements-pack.txt scikit-learn==1.9.0 --extra-index-url https://download.pytorch.org/whl/cpu
+      - run: python tools/research/try_search.py photos clip
