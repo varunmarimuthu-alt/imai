@@ -95,7 +95,7 @@ pub(crate) fn harness_with(
 }
 
 /// Steps frames (real time passes, so workers make progress) until `done`, or panics after
-/// 30 s.
+/// two minutes: a slow machine runs several of these at once.
 pub(crate) fn pump(
     h: &mut Harness<'_, ImaiApp>,
     mut done: impl FnMut(&mut Harness<'_, ImaiApp>) -> bool,
@@ -107,7 +107,7 @@ pub(crate) fn pump(
             h.step();
             return;
         }
-        assert!(t.elapsed() < Duration::from_secs(30), "timed out waiting");
+        assert!(t.elapsed() < Duration::from_mins(2), "timed out waiting");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
