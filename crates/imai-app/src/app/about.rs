@@ -237,6 +237,7 @@ impl ImaiApp {
 
 pub(super) const CREDITS: &[(&str, &str)] = &[
     ("Inter typeface", "SIL Open Font License 1.1"),
+    ("OpenCLIP and CLIP, for searching", "MIT License"),
     ("egui and eframe", "MIT or Apache-2.0"),
     ("Rust standard library", "MIT or Apache-2.0"),
 ];
