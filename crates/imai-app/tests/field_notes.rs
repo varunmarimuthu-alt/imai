@@ -250,7 +250,7 @@ fn the_culling_log_says_what_imai_thought_and_what_the_user_did_and_nothing_priv
     let (_tmp, root) = folder();
     let settings = tempfile::tempdir().unwrap();
     let mut h = open(&root, settings.path());
-    assert!(h.state().viewer.as_ref().unwrap().cull_log().is_empty());
+    assert_eq!(h.state().viewer.as_ref().unwrap().cull_log().len(), 0);
     all_scored(&mut h);
     decide(&mut h, 0..4);
     let v = h.state().viewer.as_ref().unwrap();
