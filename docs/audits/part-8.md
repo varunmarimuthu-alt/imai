@@ -26,6 +26,14 @@ Issue #11; asked for by the owner on 26 December 2026. Built on Part 12 (#40).
 - **Not signed.** Windows warns about an unknown publisher. A signing certificate costs money and is the
   owner's decision.
 
+## Found on the way
+
+**The window of Imai 2 ended at once on Windows with Direct3D 12**, since Part 5: the overlays' shader
+ended in `discard`, which Direct3D's compiler refuses. No test had opened the window on Windows; the
+overlays were tested on Linux only, and the crash was in no log. Now the shader is right, a refused
+one costs only the overlays, crashes are logged, CI compares the overlays on Direct3D, and the
+installer's test opens the window.
+
 ## Checklist
 
 1. **Automatic.** As in `installer.yml` and `rust.yml`.

@@ -66,6 +66,9 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
 - **An installer.** For Windows, and a package for Linux, with every model inside: nothing to
   download, no administrator needed. "Cull with Imai 2" can be added to the right-click menu of
   folders and cards. Imai 1.x stays beside it. See `docs/INSTALL.md`.
+- **Fixed: Imai 2 could close at once on Windows.** Where Windows drew the window with Direct3D 12,
+  its compiler refused the focus-peaking drawing and the program ended. A driver that refuses it
+  now costs only the overlays. A crash is written to the error log.
 - The graphics card can be turned off for finding animals, in Settings.
 - **A log that helps improve Imai.** File → Open log folder shows it. `culling.….jsonl` holds, for
   each photo you decided, what Imai thought (score, focus, face, best of its burst, name) next to

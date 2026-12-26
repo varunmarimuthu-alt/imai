@@ -55,6 +55,10 @@ jobs:
       - name: Fuzz targets still compile (they live outside the workspace)
         if: runner.os == 'Linux'
         run: cargo check --manifest-path crates/imai-raw/fuzz/Cargo.toml --bins
+      - name: GPU overlays on Direct3D, as on the users' computers
+        if: runner.os == 'Windows'
+        env: { WGPU_BACKEND: dx12 }
+        run: cargo test --locked -p imai-app --test gpu_overlays --test audit_gpu -- --ignored
       - name: Release build of imai
         run: cargo build --release --locked -p imai-app --bin imai
       - name: Smoke-check imai-cli
