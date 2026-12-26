@@ -63,6 +63,10 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **An installer.** For Windows, and a package for Linux, with every model inside: nothing to
+  download, no administrator needed. "Cull with Imai 2" can be added to the right-click menu of
+  folders and cards. Imai 1.x stays beside it. See `docs/INSTALL.md`.
+- The graphics card can be turned off for finding animals, in Settings.
 - **A log that helps improve Imai.** File → Open log folder shows it. `culling.….jsonl` holds, for
   each photo you decided, what Imai thought (score, focus, face, best of its burst, name) next to
   what you did, and how long things took. File names only, never folders or GPS; nothing is sent.

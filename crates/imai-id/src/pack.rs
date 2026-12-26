@@ -887,8 +887,11 @@ pub(crate) mod tests {
         let pack = |name: &str, v3: bool, patches: bool, built: &str| {
             let d = dir.path().join(name);
             std::fs::create_dir(&d).unwrap();
-            let encoder = json!({"file": "e.onnx", "input": "x", "size": 224, "mean": [0,0,0],
-                                 "std": [1,1,1], "logit_scale": 100.0, "patches": patches});
+            let mut encoder = json!({"file": "e.onnx", "input": "x", "size": 224, "mean": [0,0,0],
+                                 "std": [1,1,1], "logit_scale": 100.0});
+            if patches {
+                encoder["patches"] = json!("patches");
+            }
             let files = json!({"e.onnx": entry(b"e"), "s.csv": entry(b"s"), "t.npy": entry(b"t")});
             let m = if v3 {
                 json!({"format": 1, "pack_format": 3, "version": "models-v3", "built": built, "packs": {
