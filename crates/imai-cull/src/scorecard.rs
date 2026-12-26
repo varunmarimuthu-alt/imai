@@ -141,7 +141,7 @@ pub struct Scorecard {
 }
 
 /// A group's name and its sort key.
-type Group = (String, i64);
+pub type Group = (String, i64);
 /// How a breakdown finds a photo's group.
 type GroupOf = fn(&Shot) -> Option<Group>;
 
@@ -294,8 +294,9 @@ fn named(s: Option<&str>) -> Option<Group> {
     Some((s, 0))
 }
 
+/// A focal length's band and its order.
 #[allow(clippy::cast_possible_truncation)] // focal lengths are far below i64::MAX
-fn focal_band(mm: f64) -> Group {
+pub fn focal_band(mm: f64) -> Group {
     const BANDS: [(f64, &str); 6] = [
         (100.0, "under 100 mm"),
         (200.0, "100–199 mm"),
@@ -310,7 +311,7 @@ fn focal_band(mm: f64) -> Group {
 
 /// To the nearest whole stop, fastest first: "1/2000 s", … "1/60 s or slower".
 #[allow(clippy::cast_possible_truncation)] // log2 of a shutter time is small
-fn shutter_stop(t: f64) -> Option<Group> {
+pub fn shutter_stop(t: f64) -> Option<Group> {
     if !(t.is_finite() && t > 0.0) {
         return None;
     }
@@ -344,7 +345,7 @@ fn aperture_group(f: f64) -> Option<Group> {
 
 /// To the nearest whole stop: ISO 100, 200, 400, … 12 800 and higher.
 #[allow(clippy::cast_possible_truncation)] // log2 of an ISO is small
-fn iso_stop(iso: u32) -> Group {
+pub fn iso_stop(iso: u32) -> Group {
     let stops = (f64::from(iso.max(1)) / 100.0).log2().round() as i64;
     let stops = stops.clamp(0, 7);
     let v = 100u32 << stops;

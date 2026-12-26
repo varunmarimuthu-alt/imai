@@ -12,7 +12,7 @@ SPDX-FileCopyrightText = "2026 Varun Marimuthu"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
 [[annotations]]
-path = ["assets/brand/**", ".github/**", "docs/**", "Cargo.lock", "*.json", "*.txt", "*.md"]
+path = ["assets/brand/**", ".github/**", "docs/**", "Cargo.lock", "*.json", "*.txt", "*.md", "crates/imai-id/src/*.csv"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Varun Marimuthu"
 SPDX-License-Identifier = "GPL-3.0-or-later"

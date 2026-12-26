@@ -4,10 +4,118 @@
 
 All notable changes. Versions follow `major.minor.patch`.
 
+## Unreleased — 2.0.0-alpha.6 wildlife identification (engine)
+
+The identification engine and its test tool; the app shows its suggestions in Part 7.
+
+- **Birds and mammals, for now.** Imai names the species of birds and mammals. Every other
+  animal (insects, spiders, reptiles, frogs) is **Others**, in one folder of its own; type what it
+  is and it gets `Others/Tree frog`. The lists for the rest stay in the package for a later version.
+- **One look, two questions.** Each photo's subject is found (the animal under the camera's
+  focus point; for small insects the detector misses, two crops around the focus point), and
+  one look at it decides the group and then the top 3 species. When the group is unclear,
+  both are tried and the better kept.
+- **Places help, never forbid.** With a place (the photo's GPS, or a town you type), species
+  recorded in that country count for more; with the online option (off unless you choose it),
+  species recorded within 100 km. A species is never ruled out, and an unusual first guess is
+  always left for you to check.
+- **Honest results.** Each photo is *identified* (sure enough to sort without asking),
+  *check*, or *no animal*, and a moment's answer is shared by all its frames; standalone JPEGs, pre-capture frames included, are identified like RAWs.
+- **The same answers as Imai 1.6.** On the same photo the new engine agrees with the old one
+  well within 1% in probability (0.001% on the photos tested so far).
+- **Model packs, checked.** The groups you choose are read from Imai's model folder, every file
+  checked against its checksum; a missing or damaged group is named, with the command to
+  download it again.
+- **`imai-cli accuracy <folder>`** scores the installed packs on folders named by species (or
+  group/species, `others`, `no animal`): first guess, top 3, sorted without asking and
+  how often that was right, check, missed, no animal and speed, per group and overall, with
+  and without the place list. `imai-cli identify` and `imai-cli models` are new too.
+- **A complete offline package.** One folder with the program and every model: no installer, no
+  download, no network. Drag a folder of sorted photos onto `Check my photos` for the report.
+- **Finds more animals.** The detector is now MegaDetector v5a, the one Vaanam uses: it found the
+  animal in 57 of 73 test photos where the one before found 36.
+- **Birds from AviList**, the checklist eBird, IOC and BirdLife now share, with an open licence.
+  eBird names and codes still work. Birds that lately moved genus (Shikra, Besra, the bitterns) are
+  no longer called unusual where they are common.
+- **Picks of a moment decide together.** A very sure sharpest frame settles its moment; otherwise
+  up to three frames are weighed as one, and frames that surely disagree are left to you.
+- **An optional second opinion, from the AI you choose.** Gemini, Claude, ChatGPT's models, Mistral,
+  Grok, OpenRouter and others with your own key, or an open model on your own computer (Ollama, LM
+  Studio, llama.cpp), where nothing leaves it. Only photos Imai is unsure of are asked about, with a
+  small crop, the region and the month. An answer counts when it agrees with one of Imai's guesses
+  or is very sure, and is usual for the place. If the AI fails, the offline answers stand.
+- **Picks are never brushed off.** When the detector finds nothing and there is no focus point, the
+  whole frame is looked at, and the photo is left for you to check instead of called empty.
+- **Proper English names** for mammals: the name most lists agree
+  on, not the first one found; the others are understood too.
+- **Fixes from a whole-code audit.** Cleaning up leftover temporary files no longer looks
+  inside a folder mounted within the output folder (it could have removed a file from the
+  card if the card was mounted there). When an import has to number a copy because the name
+  is taken, the backup copy gets the same number.
+
 ## Unreleased — 2.0.0-alpha.5 photographer's aids
 
 Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
 
+- **Name your picks (Ctrl+N).** After culling, one button names the picks on your computer,
+  nothing sent anywhere. The picks of a moment get one name. Sure names can be confirmed all at
+  once; for the others choose from up to three guesses (1, 2, 3; Enter takes the first), search
+  another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
+  empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
+  you can stop at any time. Needs the full package with the species models inside.
+- **A log that helps improve Imai.** File → Open log folder shows it. `culling.….jsonl` holds, for
+  each photo you decided, what Imai thought (score, focus, face, best of its burst, name) next to
+  what you did, and how long things took. File names only, never folders or GPS; nothing is sent.
+- **The animal's face, always in view.** The Close-up panel on the right finds the animal's head
+  and shows the whole of it for every photo; a click shows it at 100 % and back. Until the head
+  is found it shows the focus point. Sharpness is now judged on the face, not the whole body, so
+  a sharp wing no longer hides a soft eye.
+- **Everything runs behind your culling.** Scores and Field Notes are worked out in the
+  background, and wait whenever a photo is loading or you are moving through the photos. The
+  status bar says quietly when Field Notes are ready. They open once, when you have decided
+  every photo or saved your picks (you can turn that off). In a burst Imai follows the animal from frame to frame
+  instead of searching every frame anew, which is about ten times quicker for those frames.
+- **RAW first.** A folder with RAW files shows its RAW files; JPEGs without a RAW are left out,
+  except pre-capture frames, and the status bar says how many. Settings can show them all.
+- **Show photos by score**, or the weakest first, in Filters (Ctrl+F).
+- **Weights that follow your taste, if you like.** Off at first. After 40 bursts Imai can shift
+  the weights of the score a little towards what your own picks had in common.
+- **Two Imai windows no longer disturb each other.** A folder open in one is not opened in the
+  other, and only the first window keeps the settings.
+- **A quality score out of 100.** Imai scores every photo in the background while you cull:
+  sharpness on the animal's face counts 60, light 20, framing 10 and size in the frame 10, and a photo
+  that is out of focus never scores well however good the light. ISO is shown but never counted.
+  The score is on the filmstrip and, part by part, in Info. Field Notes gives your keepers a score
+  as a whole and shows what share of the photos you kept, which does not count in it: every
+  moment counts once, however long the burst.
+- **The best frame of a burst in focus.** Compared on the animal itself, the closest ones again
+  at full size, and marked "Best focus" in amber; Info names the best of a burst of several
+  moments.
+- **Autopick, only if you want it.** Off until you turn it on in Settings. Then File → Autopick
+  (Ctrl+K) shows how many photos it would pick, reject and leave to you, and does it when you
+  say so. It never touches a photo you decided or a moment you began, never rejects a whole
+  moment, marks its choices "Auto", and one Ctrl+Z takes all of it back.
+- **Field Notes for your next shoot (Ctrl+T).** Once you have culled, Imai looks
+  at what you kept and what you rejected and shows where photos were lost: out of focus,
+  smeared by movement, blown highlights, or sharp but not chosen. It gives at most three
+  lessons, each with its numbers, your own photos and one thing to try, with charts of sharp
+  photos by shutter speed, ISO, focal length and autofocus mode, a map of where you focused on
+  the animal, how much brighter you could have exposed, and progress from session to session.
+  A high ISO is never held against you: grain can be reduced later.
+  All on your computer; your photos are only read.
+- **Imai learns from you.** Each name you confirm or correct helps with the next photos, at once
+  in this folder and later in others: photos that look like it get your name first. It never
+  sorts a photo by a look-alike without asking. Everything stays on your computer; Settings
+  shows what was learned and can forget it.
+- **A second opinion, if you want one** (Settings, off at first). Imai can ask an AI of your
+  choice about the picks it is not sure of: Claude, Gemini, ChatGPT and others with your own
+  key, or an open model on your own computer. Settings says exactly what is sent. Your key is
+  kept in your system's password store, never in Imai's files.
+- **Sort into species folders.** In the Names window, one button puts the copies of your named
+  picks into `Picks/Birds/Indian Pitta` and so on; those still to check go to `Picks/To name`.
+  Imai moves its own copies, so it takes a moment even for large RAWs and the card need not be
+  in. A photo you have already edited stays where it is with its edits, and Undo sorting puts
+  everything back. The originals are never touched. A session with sorted photos cannot be opened by an older Imai 2 alpha.
 - **Quit asks first** when keepers are still being copied or imported, or when your picks have
   not been copied to an output folder yet, whether you use the menu, Ctrl+Q or the window's own
   close button. Your marks are always kept.
