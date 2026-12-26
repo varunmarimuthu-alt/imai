@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.parse
@@ -18,26 +19,29 @@ from fetch_test_photos import API, get, shareable  # noqa: E402
 
 WIDTH = 1280
 QUERIES = {
-    "flight": ['deepcat:"Birds in flight"', 'deepcat:"Flying birds"', '"in flight" bird haswbstatement:P6731=Q63348069'],
-    "feeding": ['deepcat:"Birds eating"', 'deepcat:"Mammals eating"', 'deepcat:"Animals with prey"',
-                'deepcat:"Birds with prey"', '"feeding on" bird haswbstatement:P6731=Q63348069'],
-    "young": ['@intitle:"feeding" intitle:"chicks"', '@intitle:"birds" intitle:"juveniles" intitle:"feeding"',
-              '@intitle:"with juveniles"', '@intitle:"with cubs"', '@intitle:"with calves"', '@intitle:"with young"',
-              '@intitle:"parental care"', '@intitle:"mother" intitle:"juvenile"', '@intitle:"with chicks"',
-              '"with chicks" bird', '"with cub" lion OR tiger OR bear OR leopard', '"with calf" elephant OR rhino OR deer',
-              '"feeding chick" OR "feeding chicks" OR "feeding young" bird', '"with baby" monkey OR macaque OR langur'],
-    "fighting": ['deepcat:"Animals fighting"', 'deepcat:"Birds fighting"', 'deepcat:"Fighting animals"',
-                 '"fighting" bird OR deer OR tiger OR elephant wildlife', 'deepcat:"Animal aggression"'],
-    "plain": ['"bird" perched haswbstatement:P6731=Q63348069', 'deepcat:"Perched birds"',
-              'mammal wildlife portrait haswbstatement:P6731=Q63348069', 'deer OR monkey OR squirrel haswbstatement:P6731=Q63348069'],
+    "feeding": ['@intitle:"with prey" intitle:"eating"', '@intitle:"eating fish" birds', '@intitle:"with fish" birds',
+                '@intitle:"eating" Panthera', '@intitle:"eating" Cervidae OR Elephantidae', '@intitle:"with prey"',
+                '@intitle:"with insects" birds', '@intitle:"feeding" Nectariniidae OR Meropidae OR Alcedo',
+                '@intitle:"eating" birds', '"with fish" kingfisher OR heron OR egret OR osprey OR pelican',
+                '"with prey" bird OR eagle OR owl OR kestrel', '"with insect" bee-eater OR flycatcher OR drongo',
+                '"eating" monkey OR squirrel OR deer OR elephant wildlife', '"with kill" tiger OR leopard OR lion OR dhole'],
+    "fighting": ['@intitle:"fighting" Cervus OR Dama OR Capreolus', '@intitle:"fighting" birds', '@intitle:"sparring"',
+                 '@intitle:"fighting" Loxodonta OR Elephas', '@intitle:"fighting" Panthera OR Ursus', '@intitle:"fighting" gulls',
+                 '@intitle:"fighting" Antilope OR Impala OR Giraffa OR Equus', '@intitle:"agonistic"',
+                 '"fighting" blackbuck OR chital OR nilgai OR gaur OR impala OR giraffe', '"sparring" elk OR deer OR elephant',
+                 '"fighting" gull OR heron OR egret OR eagle OR coot OR crane', '"fighting" zebra OR wildebeest OR seal OR bear',
+                 '"squabble" OR "squabbling" bird'],
 }
-EACH = 110
+NOT = re.compile(r"\b(bulls?|cocks?|dogs?|men|man|war|soldiers?|police|museum|paint|statue|mosaic|game|film|fish market|people"
+                 r"|insects? eating|spiders?|humans?|women|children|restaurant|competition|stamps?|relief|sculpt)", re.I)
+EACH = 200
 
 
 def categories(query: str) -> list[str]:
     """Names of categories, for a query that starts with @."""
-    q = {"action": "query", "list": "search", "srnamespace": "14", "srlimit": "12", "srsearch": query, "format": "json"}
-    return [h["title"].removeprefix("Category:") for h in ask(q).get("query", {}).get("search", [])]
+    q = {"action": "query", "list": "search", "srnamespace": "14", "srlimit": "20", "srsearch": query, "format": "json"}
+    return [h["title"].removeprefix("Category:") for h in ask(q).get("query", {}).get("search", [])
+            if not NOT.search(h["title"])]
 
 
 def ask(q: dict) -> dict:
@@ -66,7 +70,7 @@ def main() -> None:
     rows, seen = [], set()
     if os.path.exists(os.path.join(out, "photos.json")):
         with open(os.path.join(out, "photos.json"), encoding="utf-8") as f:
-            rows = [r for r in json.load(f) if r["kind"] not in only]
+            rows = json.load(f)
         seen = {r["file"] for r in rows}
     for kind, queries in QUERIES.items():
         if only and kind not in only:
@@ -80,7 +84,7 @@ def main() -> None:
             before = len(got)
             for offset in (0, 50):
                 pages = search(query, offset)
-                time.sleep(2)
+                time.sleep(6)
                 for page in pages:
                     ii = (page.get("imageinfo") or [{}])[0]
                     meta = ii.get("extmetadata", {})
@@ -88,7 +92,8 @@ def main() -> None:
                     row = {"file": page["title"].removeprefix("File:"), "url": ii.get("thumburl") or ii.get("url"),
                            "licence": val("LicenseShortName"), "author": val("Artist")[:200], "kind": kind,
                            "query": query, "categories": val("Categories")[:600]}
-                    if (ii.get("mime") != "image/jpeg" or ii.get("width", 0) < 1000 or row["file"] in seen
+                    if (ii.get("mime") != "image/jpeg" or ii.get("width", 0) < 1300 or row["file"] in seen or NOT.search(row["file"])
+                            or "/thumb/" not in (row["url"] or "")
                             or not shareable(row)):
                         continue
                     # A few of one photographer at most, or their style would be learned.
@@ -101,7 +106,7 @@ def main() -> None:
             print(kind, query, len(got) - before, flush=True)
         step = max(1, len(got) // EACH)
         for n, row in enumerate(got[::step][:EACH]):
-            name = f"{kind}_{n:03}.jpg"
+            name = f"{kind}_b{n:03}.jpg"
             try:
                 data = get(row["url"])
             except Exception as ex:  # noqa: BLE001 - one photo less
@@ -110,7 +115,7 @@ def main() -> None:
             with open(os.path.join(out, kind, name), "wb") as f:
                 f.write(data)
             rows.append(row | {"name": name})
-            time.sleep(1)
+            time.sleep(1.5)
         with open(os.path.join(out, "photos.json"), "w", encoding="utf-8") as f:
             json.dump(rows, f, indent=1, ensure_ascii=False)
         print(kind, len([r for r in rows if r["kind"] == kind]), "photos", flush=True)

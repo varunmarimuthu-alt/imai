@@ -4,7 +4,7 @@ name: Research (temporary)
 on:
   push:
     branches: ["rs/part-13-eye-search-progress"]
-    paths: ["tools/train_behaviour.py", ".github/workflows/research.yml"]
+    paths: ["tools/research/**"]
 permissions:
   contents: read
   actions: read
@@ -21,4 +21,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: clip, path: clip, run-id: 51973677031, github-token: "${{ github.token }}" }
       - run: python -m pip install -r tools/requirements-pack.txt scikit-learn==1.9.0 --extra-index-url https://download.pytorch.org/whl/cpu
-      - run: python tools/train_behaviour.py photos "$(find clip -name open_clip_model.safetensors)"
+      - run: gh release download models-v3 --pattern detector.onnx --dir pack
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - name: With the photos there are
+        run: python tools/research/try_crop.py photos "$(find clip -name open_clip_model.safetensors)" pack
+      - run: python tools/research/fetch_behaviour.py photos feeding fighting
+      - uses: actions/upload-artifact@v4
+        with: { name: behaviour, path: photos, retention-days: 14, compression-level: 0 }
+      - name: With more
+        run: python tools/research/try_crop.py photos "$(find clip -name open_clip_model.safetensors)" pack
