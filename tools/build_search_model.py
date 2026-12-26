@@ -107,17 +107,13 @@ def build(clip, tokenize, out: str, model_id: str, doing: dict, least: float) ->
 
 
 def whole(photo: str) -> np.ndarray:
-    """A photo as the model's input, whole in a grey square, as imai-id prepares it (search.rs)."""
+    """A photo as the model's input, whole and squeezed into a square, as imai-id prepares it (search.rs)."""
     import open_clip
     from PIL import Image as Pil
     img = Pil.open(photo).convert("RGB")
-    long = max(img.size)
-    w, h = (max(1, v * SIZE // long) for v in img.size)
-    x = np.zeros((SIZE, SIZE, 3), np.float32)
-    left, top = (SIZE - w) // 2, (SIZE - h) // 2
-    small = np.asarray(img.resize((w, h), Pil.Resampling.BICUBIC), np.float32) / 255
-    x[top:top + h, left:left + w] = (small - open_clip.OPENAI_DATASET_MEAN) / open_clip.OPENAI_DATASET_STD
-    return x.transpose(2, 0, 1)
+    x = np.asarray(img.resize((SIZE, SIZE), Pil.Resampling.BICUBIC), np.float32) / 255
+    x = (x - open_clip.OPENAI_DATASET_MEAN) / open_clip.OPENAI_DATASET_STD
+    return x.astype(np.float32).transpose(2, 0, 1)
 
 
 def alike(clip, tokenize, photo: str, words: str) -> float:

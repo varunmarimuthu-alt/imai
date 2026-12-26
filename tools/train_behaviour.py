@@ -27,6 +27,9 @@ SAYS = {"flight": ["a bird in flight", "a bird flying with its wings spread"],
         "feeding": ["an animal eating", "a bird with food in its beak", "a predator with its prey"],
         "young": ["a mother with her young", "a bird feeding its chicks", "an animal with its baby"],
         "fighting": ["two animals fighting", "birds fighting"]}
+ANIMAL = ["a bird", "a wild mammal", "a wild animal", "birds", "a flock of birds"]
+OTHER = ["a landscape", "a building", "a painting", "a statue", "an old drawing", "people", "a man", "a boat",
+         "a stamp", "a museum object", "an insect", "a spider", "a pet at home", "a frog"]
 WRONG = 0.03          # of the photos of anything else
 LEAST = 0.40          # of its own photos a behaviour must find, or it is left out
 FOLDS, ROUNDS = 5, 4
@@ -61,12 +64,23 @@ def main() -> None:
     clip = open_clip.create_model(ARCH, pretrained=a.model).eval()
     tok = open_clip.get_tokenizer(ARCH)
     x = numbers(clip, a.photos, rows)
+
+    def fits_best(says: list[str]) -> np.ndarray:
+        with torch.no_grad():
+            t = torch.nn.functional.normalize(clip.encode_text(tok([f"a photo of {s}" for s in says])), dim=-1)
+        return (x @ t.numpy().T).max(1)
+
+    # The categories of Commons also hold landscapes, statues and dinners.
+    animal = fits_best(ANIMAL) > fits_best(OTHER)
+    for k in [*KINDS, "plain"]:
+        print("not wild animals:", k, [r["file"][:40] for r, w in zip(rows, animal, strict=True) if not w and r["kind"] == k])
+    rows = [r for r, w in zip(rows, animal, strict=True) if w]
+    x, kind, group = x[animal], kind[animal], group[animal]
+    print("kept", {k: int((kind == k).sum()) for k in [*KINDS, "plain"]})
     doing = {}
     for k in KINDS:
         own = kind == k
-        with torch.no_grad():
-            said = torch.nn.functional.normalize(clip.encode_text(tok([f"a photo of {s}" for s in SAYS[k]])), dim=-1)
-        fits = (x @ said.numpy().T).max(1)
+        fits = fits_best(SAYS[k])
         # A bird that eats may also fly: photos labelled otherwise that fit this too are neither.
         both = ~own & (kind != "plain") & (fits > np.median(fits[own]))
         use = ~both

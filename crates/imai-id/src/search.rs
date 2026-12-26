@@ -284,7 +284,7 @@ impl SearchModel {
     /// If the model fails.
     pub fn photo(&mut self, img: &Rgb) -> Result<Vec<f32>, IdError> {
         let n = self.size;
-        let input = Tensor::new(vec![1, 3, n, n], padded(img, n, self.mean, self.std))
+        let input = Tensor::new(vec![1, 3, n, n], squeezed(img, n, self.mean, self.std))
             .ok_or_else(|| bad("input"))?;
         numbers(self.image.as_mut(), &input)
     }
@@ -350,24 +350,20 @@ fn numbers(model: &mut dyn Model, input: &Tensor) -> Result<Vec<f32>, IdError> {
     Ok(v)
 }
 
-/// The whole photo in a square, with grey above and below or beside it, so nothing is cut off.
-fn padded(img: &Rgb, n: usize, mean: [f32; 3], std: [f32; 3]) -> Vec<f32> {
-    let long = img.width.max(img.height).max(1);
-    let to = |v: usize| (v * n / long).clamp(1, n);
-    let (w, h) = (to(img.width), to(img.height));
-    let small = resize(img, w, h, Filter::Bicubic);
-    let (left, top) = ((n - w) / 2, (n - h) / 2);
-    // Grey is what the model takes for nothing: zero after taking off the mean.
-    let mut out = vec![0.0; 3 * n * n];
-    for y in 0..h {
-        for x in 0..w {
-            for c in 0..3 {
-                let v = f32::from(small.pixels[(y * w + x) * 3 + c]) / 255.0;
-                out[c * n * n + (top + y) * n + left + x] = (v - mean[c]) / std[c];
-            }
-        }
-    }
-    out
+/// The whole photo squeezed into a square: nothing is cut off, and the animal stays larger than
+/// with bars above and below. On test photos this told behaviour a little better than either.
+fn squeezed(img: &Rgb, n: usize, mean: [f32; 3], std: [f32; 3]) -> Vec<f32> {
+    let small = resize(img, n, n, Filter::Bicubic);
+    (0..3)
+        .flat_map(|c| {
+            small
+                .pixels
+                .iter()
+                .skip(c)
+                .step_by(3)
+                .map(move |v| (f32::from(*v) / 255.0 - mean[c]) / std[c])
+        })
+        .collect()
 }
 
 /// Numbers in a byte each, for keeping: likeness changes by less than a hundredth.
@@ -487,8 +483,15 @@ mod tests {
 
     #[test]
     fn a_wide_photo_is_seen_whole() {
-        let v = padded(&Rgb::filled(100, 50, [255; 3]), 32, [0.0; 3], [1.0; 3]);
-        assert_eq!(v.iter().filter(|x| **x > 0.9).count(), 3 * 32 * 16);
-        assert!(v[0].abs() < 1e-6 && v[8 * 32] > 0.9);
+        let mut img = Rgb::filled(100, 50, [0, 0, 255]);
+        for y in 0..50 {
+            // Red at the right edge.
+            img.pixels[(y * 100 + 99) * 3] = 255;
+            img.pixels[(y * 100 + 98) * 3] = 255;
+        }
+        let v = squeezed(&img, 32, [0.5; 3], [0.5; 3]);
+        assert_eq!(v.len(), 3 * 32 * 32);
+        assert!(v[..32 * 32].chunks(32).all(|r| r[0] < -0.9 && r[31] > 0.0));
+        assert!(v[2 * 32 * 32..].iter().all(|b| *b > 0.9));
     }
 }
