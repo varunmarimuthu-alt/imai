@@ -4,7 +4,8 @@
 //! Imai's own files: settings and session records. The one helper outside `GuardedWriter`
 //! allowed to write (CLAUDE.md rule 2), reviewed and listed in SECURITY.md.
 //!
-//! - Writes only inside Imai's settings folder and its `sessions` subfolder, to file names it
+//! - Writes only inside Imai's settings folder and its subfolders for each folder's records (`sessions`, `analysis`,
+//!   `scorecards`, `names`, `learned`, `coach`), to file names it
 //!   builds itself (plain ASCII, no separators).
 //! - Each write goes to a temporary name in the same folder, is flushed with `fsync`, then
 //!   renamed over the previous version of the same file. Replacing is allowed here, and only
@@ -90,8 +91,17 @@ impl Store {
         let thread = std::thread::Builder::new()
             .name("imai-store".into())
             .spawn(move || {
+                // Files that are there but could not be read (locked, a failing disk).
+                let mut unread = std::collections::HashSet::new();
                 for msg in rx {
                     match msg {
+                        Msg::Write { sub, name, .. } if unread.contains(&(sub, name.clone())) => {
+                            tracing::error!(
+                                op = "save_settings",
+                                file = %name,
+                                "not saved: what the file holds could not be read"
+                            );
+                        }
                         Msg::Write { sub, name, bytes } => {
                             let dir = sub.map_or_else(|| root.clone(), |s| root.join(s));
                             if let Err(e) = write_atomic(&dir, &name, &bytes) {
@@ -107,7 +117,14 @@ impl Store {
                             let _ = done.send(());
                         }
                         Msg::Read { sub, name, reply } => {
-                            let _ = reply.send(load_from(Some(&root), sub, &name));
+                            let read = load_from(Some(&root), sub, &name);
+                            // Writing over it would lose what it holds.
+                            if read.is_err() {
+                                unread.insert((sub, name));
+                            } else {
+                                unread.remove(&(sub, name));
+                            }
+                            let _ = reply.send(read.unwrap_or_default());
                         }
                     }
                 }
@@ -126,7 +143,7 @@ impl Store {
     /// Reads `name` (in `sub`, if given). Small files only; called before the window opens
     /// (settings). Session records are read with [`Store::read_later`].
     pub fn load(&self, sub: Option<&str>, name: &str) -> Option<Vec<u8>> {
-        load_from(self.dir.as_deref(), sub, name)
+        load_from(self.dir.as_deref(), sub, name).unwrap_or_default()
     }
 
     /// Reads `name` (in `sub`, if given) on the store's thread, after every write queued
@@ -188,14 +205,25 @@ impl Drop for Store {
 }
 
 /// Reads `name` (in `sub`, if given) from Imai's folder `dir`: read-only, Imai's own file
-/// names only.
-fn load_from(dir: Option<&Path>, sub: Option<&str>, name: &str) -> Option<Vec<u8>> {
-    let dir = dir?;
+/// names only. `Ok(None)` if there is none.
+fn load_from(
+    dir: Option<&Path>,
+    sub: Option<&str>,
+    name: &str,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let Some(dir) = dir else { return Ok(None) };
     if !allowed_name(name) || sub.is_some_and(|s| !allowed_name(&format!("{s}.json"))) {
-        return None;
+        return Ok(None);
     }
     let path = sub.map_or_else(|| dir.join(name), |s| dir.join(s).join(name));
-    std::fs::read(path).ok()
+    match std::fs::read(path) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => {
+            tracing::error!(op = "read_settings", file = %name, error = %e, "not read");
+            Err(e)
+        }
+    }
 }
 
 /// Writes `bytes` to `dir/name` through a flushed temporary file and a rename.
@@ -255,6 +283,16 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        // What is there but cannot be read (here: a folder in its place) is never written over.
+        std::fs::create_dir(dir.path().join("sessions/s3.json")).unwrap();
+        let r = s.read_later(Some("sessions"), "s3.json");
+        assert!(r.recv().unwrap().is_none());
+        s.save(Some("sessions"), "s3.json", b"[3]".to_vec());
+        s.flush();
+        std::fs::remove_dir(dir.path().join("sessions/s3.json")).unwrap();
+        s.save(Some("sessions"), "s3.json", b"[3]".to_vec());
+        s.flush();
+        assert!(!dir.path().join("sessions/s3.json").exists());
         // Replacing keeps one file and no temporary names.
         s.save(None, "settings.json", b"{\"a\":2}".to_vec());
         s.flush();

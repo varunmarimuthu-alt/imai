@@ -23,7 +23,9 @@ use crate::session::{self, Cull, Decision, Filter, Pointer};
 use crate::theme::{self, UNIT, tokens};
 use imai_cull::book::Edit;
 
+pub mod coach;
 mod develop;
+pub mod names;
 mod overlays;
 pub mod passes;
 pub mod views;
@@ -45,6 +47,8 @@ pub struct Opened {
     pub pointer: Pointer,
     /// The folder's saved measurements (sharpness and clipping), if any.
     pub analysis: Option<Vec<u8>>,
+    /// The names given to the folder's picks, if any.
+    pub names: crate::naming::Names,
 }
 
 impl Opening {
@@ -56,6 +60,7 @@ impl Opening {
         standalone: StandaloneJpegs,
         saved: Receiver<Option<Vec<u8>>>,
         analysis: Receiver<Option<Vec<u8>>>,
+        names: Receiver<Option<Vec<u8>>>,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let r = root.clone();
@@ -71,6 +76,10 @@ impl Opening {
                             removable,
                             pointer: Pointer::parse(&r, saved.as_deref()),
                             analysis: analysis.recv().ok().flatten(),
+                            names: crate::naming::Names::new(
+                                &r,
+                                names.recv().ok().flatten().as_deref(),
+                            ),
                         }
                     })
                     .map_err(|e| {
@@ -262,6 +271,15 @@ pub struct Viewer {
     pub card_bytes: Arc<CardBytes>,
     /// Sharpness, bursts, moments, ranks and suggestions.
     pub analysis: crate::analysis::Analysis,
+    /// The names of the picks, and the run that finds them.
+    pub names: crate::naming::Names,
+    rows: names::CachedRows,
+    /// What the coach measured.
+    pub coach: crate::coach::Coach,
+    coach_report: Option<([u64; 4], Arc<crate::coach::report::Report>)>,
+    coach_todo: Option<([u64; 3], Arc<Vec<crate::coach::assess::Job>>, usize)>,
+    /// The coach's generation the focus comparison was last worked out from, and when.
+    focus_from: Option<([u64; 2], Instant)>,
     /// The longest gap between frames of a burst, in seconds (a setting).
     pub burst_gap: f64,
     /// When the analysis was last saved to Imai's data folder.
@@ -303,6 +321,7 @@ impl Viewer {
             removable,
             pointer,
             analysis: saved_analysis,
+            names,
         } = opened;
         let cull = Cull::new(pointer, cull.0, cull.1);
         let mode = if removable {
@@ -429,6 +448,12 @@ impl Viewer {
             view: views::View::Single,
             view_tiles: Vec::new(),
             analysis: crate::analysis::Analysis::new(scorer, saved_analysis.as_deref()),
+            names,
+            rows: None,
+            coach: crate::coach::Coach::default(),
+            coach_report: None,
+            coach_todo: None,
+            focus_from: None,
             burst_gap: imai_vision::BURST_GAP_DEFAULT,
             analysis_saved: Instant::now(),
             paths,
@@ -678,7 +703,7 @@ impl Viewer {
             })
             .copied();
         let all = self.all_photos();
-        self.cull.apply(vec![(k, edit)], &all);
+        self.apply_edits(vec![(k, edit)], &all);
         if advance && let Some(i) = next {
             self.go(i);
         }
@@ -693,7 +718,7 @@ impl Viewer {
             .map(|p| (session::key(p), edit))
             .collect();
         let all = self.all_photos();
-        self.cull.apply(edits, &all);
+        self.apply_edits(edits, &all);
     }
 
     /// Every photo, shown and hidden (hidden ones are still saved if marked).
@@ -746,6 +771,7 @@ impl Viewer {
         self.flagged_last.clear();
         self.view = views::View::Single;
         self.analysis.invalidate();
+        self.coach.resorted();
         self.facet_ranges = None;
     }
 
@@ -957,6 +983,7 @@ impl Viewer {
                 if present && self.card_gone {
                     tracing::info!("card is back");
                     self.pipeline.retry_failed();
+                    self.coach.retry();
                 }
                 if !present && !self.card_gone {
                     tracing::warn!(op = "watch_card", "card removed during culling");
@@ -1419,12 +1446,14 @@ impl Viewer {
                     painter.galley(r.min + Vec2::new(3.0, 0.0), galley, Color32::WHITE);
                 }
             }
-            // Sharpness: the score bottom right; the suggested frame of a moment in amber top
-            // right, soft frames marked; a line under a burst's frames, broken between moments.
+            // Bottom right the quality score, on the accent colour; until it is known, the
+            // sharpness on black. The best frame of a moment in amber top right, soft frames
+            // marked; a line under a burst's frames, broken between moments.
             let place = self.analysis.place(idx).cloned().unwrap_or_default();
-            if let Some(score) = place.score {
+            let quality = self.quality(idx).map(|q| q.0);
+            if let Some(score) = quality.or(place.score) {
                 let font = egui::FontId::proportional(11.0);
-                let galley = painter.layout_no_wrap(score.to_string(), font, Color32::WHITE);
+                let galley = painter.layout_no_wrap(score.to_string(), font, Color32::PLACEHOLDER);
                 let size = galley.size() + Vec2::new(6.0, 1.0);
                 let r = Rect::from_min_size(
                     Pos2::new(
@@ -1433,11 +1462,16 @@ impl Viewer {
                     ),
                     size,
                 );
-                painter.rect_filled(r, CornerRadius::same(3), Color32::from_black_alpha(170));
-                painter.galley(r.min + Vec2::new(3.0, 0.0), galley, Color32::WHITE);
+                let (fill, ink) = if quality.is_some() {
+                    (p.accent, theme::on_accent(&p))
+                } else {
+                    (Color32::from_black_alpha(170), Color32::WHITE)
+                };
+                painter.rect_filled(r, CornerRadius::same(3), fill);
+                painter.galley(r.min + Vec2::new(3.0, 0.0), galley, ink);
             }
             let tag = if place.marks.suggested {
-                Some(("Suggested", tokens::SUGGEST, Color32::BLACK))
+                Some(("Best focus", tokens::SUGGEST, Color32::BLACK))
             } else if place.marks.soft {
                 Some(("Soft", Color32::from_black_alpha(170), Color32::WHITE))
             } else {
@@ -1514,7 +1548,11 @@ impl Viewer {
             // Badges.
             let mut bx = cell.min.x + UNIT / 2.0;
             let pre = photo.meta.as_ref().is_some_and(|m| m.pre_capture);
-            for (show, text) in [(photo.kind == Kind::Jpeg, "JPEG"), (pre, "Pre-capture")] {
+            for (show, text) in [
+                (photo.kind == Kind::Jpeg, "JPEG"),
+                (pre, "Pre-capture"),
+                (self.is_auto(idx), "Auto"),
+            ] {
                 if !show {
                     continue;
                 }
@@ -1524,10 +1562,10 @@ impl Viewer {
                     Pos2::new(bx, cell.min.y + UNIT / 2.0),
                     galley.size() + Vec2::new(6.0, 2.0),
                 );
-                let fill = if text == "JPEG" {
-                    Color32::from_black_alpha(170)
-                } else {
+                let fill = if text == "Pre-capture" {
                     tokens::SUGGEST.gamma_multiply(0.9)
+                } else {
+                    Color32::from_black_alpha(170)
                 };
                 painter.rect_filled(r, CornerRadius::same(3), fill);
                 painter.galley(r.min + Vec2::new(3.0, 1.0), galley, Color32::WHITE);
@@ -1560,12 +1598,16 @@ impl Viewer {
     /// The facts for the session scorecard: every shown photo, its decision, settings, burst
     /// and sharpness.
     pub fn scorecard(&self) -> imai_cull::scorecard::Scorecard {
+        imai_cull::scorecard::build(&self.shots(), self.lib.skipped.len())
+    }
+
+    /// Every shown photo's facts, for the scorecard and the coach.
+    pub(crate) fn shots(&self) -> Vec<imai_cull::scorecard::Shot> {
         let mut sizes: HashMap<usize, usize> = HashMap::new();
         for b in self.analysis.places().iter().filter_map(|pl| pl.burst) {
             *sizes.entry(b).or_default() += 1;
         }
-        let shots: Vec<imai_cull::scorecard::Shot> = self
-            .lib
+        self.lib
             .photos
             .iter()
             .enumerate()
@@ -1599,8 +1641,7 @@ impl Viewer {
                 }
                 s
             })
-            .collect();
-        imai_cull::scorecard::build(&shots, self.lib.skipped.len())
+            .collect()
     }
 
     /// The Info panel's rows.
@@ -1610,6 +1651,11 @@ impl Viewer {
             return Vec::new();
         };
         let mut rows = vec![("File", photo.rel.clone())];
+        if self.cull.decision(photo) == Some(Decision::Pick)
+            && let Some(e) = self.names.get(&session::photo_id(photo))
+        {
+            rows.push(("Name", e.info()));
+        }
         let Some(i) = photo.meta.as_ref().and_then(|m| m.inspection.as_ref()) else {
             rows.push(("", "Reading…".to_owned()));
             return rows;
@@ -1683,6 +1729,21 @@ impl Viewer {
             (_, Some(None)) => "Could not be measured".to_owned(),
             _ => "Measuring…".to_owned(),
         };
+        if let Some((score, parts)) = self.quality(self.cur) {
+            let names = ["sharpness", "light", "framing", "size"];
+            let each = [
+                parts.sharpness,
+                Some(parts.light),
+                parts.framing,
+                parts.size,
+            ];
+            let words: Vec<String> = names
+                .iter()
+                .zip(each)
+                .filter_map(|(n, v)| Some(format!("{n} {}", v?)))
+                .collect();
+            rows.push(("Score", format!("{score} / 100 · {}", words.join(", "))));
+        }
         rows.push(("Sharpness", sharp));
         let frames = self.analysis.moment_frames(self.cur);
         if frames.len() > 1 {
@@ -1691,11 +1752,12 @@ impl Viewer {
             let rank = match (place.rank, place.of_best) {
                 (Some(1), _) => "the sharpest".to_owned(),
                 (Some(r), Some(b)) => format!("{} sharpest · {b} % of the best", ordinal(r)),
+                (Some(r), None) => format!("{} sharpest", ordinal(r)),
                 _ => "ranking…".to_owned(),
             };
             let mut text = format!("frame {pos} of {n} · {rank}");
             if place.marks.suggested {
-                text.push_str(" · suggested");
+                text.push_str(" · best in focus");
             } else if place.marks.soft {
                 text.push_str(" · looks soft");
             }
@@ -1713,7 +1775,20 @@ impl Viewer {
                 .split
                 .map(|sp| format!(" · new moment after {}", sp.describe()))
                 .unwrap_or_default();
-            let text = format!("moment {k} of {} · {frames} frames{after}", moments.len());
+            let best = match self.best_of_burst(self.cur) {
+                Some(b) if b == self.cur => " · this one is the best in focus".to_owned(),
+                Some(b) => self
+                    .lib
+                    .photos
+                    .get(b)
+                    .map(|p| format!(" · best in focus: {}", p.name))
+                    .unwrap_or_default(),
+                None => String::new(),
+            };
+            let text = format!(
+                "moment {k} of {} · {frames} frames{after}{best}",
+                moments.len()
+            );
             rows.push(("Burst", text));
         }
         if let Some(Some(mm)) = measured

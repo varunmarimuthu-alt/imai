@@ -34,6 +34,9 @@ pub enum Command {
     /// Make the output match the marks for all these photos now (the Save command, and any
     /// photo whose marks changed while in batch mode).
     SaveAll(Vec<Source>),
+    /// Put these picks into their species folders inside `Picks/` now (`None`: back to the
+    /// usual place), in either mode. Reported and stopped like [`Command::SaveAll`].
+    Sort(Vec<(Source, Marks, Option<String>)>),
     /// Change the mode and settings.
     Settings(SaveMode, SessionSettings),
     /// Write these new files at the top of the output folder (the scorecard's CSV and JSON),
@@ -62,7 +65,15 @@ impl std::fmt::Display for StartError {
 pub enum Report {
     /// Something was written, found, removed or failed.
     Event(Event),
-    /// A [`Command::SaveAll`] ended: every photo done, or stopped part-way.
+    /// A photo's copy went into another species folder, or out of them: the one it is in now
+    /// (`None`: its usual place, or not copied).
+    Placed {
+        /// The photo's id.
+        id: String,
+        /// Its folder inside `Picks/`.
+        folder: Option<String>,
+    },
+    /// A [`Command::SaveAll`] or [`Command::Sort`] ended: every photo done, or stopped part-way.
     SaveDone {
         /// Stopped before the end.
         stopped: bool,
@@ -221,7 +232,7 @@ fn run(
                     ledger.set_marks(src, *marks);
                     changed = true;
                     if mode == SaveMode::Live {
-                        for e in ledger.reconcile(w, src) {
+                        for e in reconcile(w, &mut ledger, src, tx) {
                             send(e);
                         }
                     }
@@ -229,38 +240,31 @@ fn run(
                 }
             }
             Command::SaveAll(sources) => {
-                // `stop` is cleared by the sender before it queues the save, so a Stop pressed
-                // while this waited behind other commands still counts.
-                progress.total.store(sources.len(), Ordering::Relaxed);
-                progress.done.store(0, Ordering::Relaxed);
-                for e in ledger.retry_orphans(w) {
-                    send(e);
-                }
-                let mut stopped = false;
-                let mut last_save = std::time::Instant::now();
-                for (n, src) in sources.iter().enumerate() {
-                    if progress.stop.load(Ordering::Relaxed) {
-                        stopped = true;
-                        break;
-                    }
-                    for e in ledger.reconcile(w, src) {
-                        send(e);
-                    }
-                    changed = true;
-                    progress.done.fetch_add(1, Ordering::Relaxed);
-                    // A long save keeps the session on disk as it goes, so a crash or power
-                    // cut forgets no copy already made.
-                    if (n + 1) % 25 == 0 || last_save.elapsed() > Duration::from_secs(5) {
-                        save_session(w, &mut ledger, &send);
-                        last_save = std::time::Instant::now();
-                    }
-                    repaint();
-                }
-                if changed {
-                    save_session(w, &mut ledger, &send);
-                    changed = false;
-                }
-                let _ = tx.send(Report::SaveDone { stopped });
+                save_many(
+                    w,
+                    &mut ledger,
+                    sources.len(),
+                    tx,
+                    progress,
+                    repaint,
+                    |l, n| reconcile(w, l, &sources[n], tx),
+                );
+            }
+            Command::Sort(items) => {
+                save_many(
+                    w,
+                    &mut ledger,
+                    items.len(),
+                    tx,
+                    progress,
+                    repaint,
+                    |l, n| {
+                        let (src, marks, folder) = &items[n];
+                        l.set_marks(src, *marks);
+                        l.set_folder(&src.id(), folder.clone());
+                        reconcile(w, l, src, tx)
+                    },
+                );
             }
             Command::Export(files) => {
                 for (name, bytes) in files {
@@ -292,6 +296,68 @@ fn run(
         let _ = tx.send(Report::Idle);
         repaint();
     }
+}
+
+/// Reconciles one photo, and tells when its copy went into or out of a species folder.
+fn reconcile(
+    w: &GuardedWriter,
+    ledger: &mut Ledger,
+    src: &Source,
+    tx: &Sender<Report>,
+) -> Vec<Event> {
+    let id = src.id();
+    let before = ledger.placed_in(&id);
+    let events = ledger.reconcile(w, src);
+    let folder = ledger.placed_in(&id);
+    if folder != before {
+        let _ = tx.send(Report::Placed { id, folder });
+    }
+    events
+}
+
+/// Makes the output match the ledger for `total` photos, one at a time with `one`, saying how far it is; can be stopped.
+/// `stop` is cleared by the sender before it queues the command, so a Stop pressed while this
+/// waited behind other commands still counts.
+fn save_many(
+    w: &GuardedWriter,
+    ledger: &mut Ledger,
+    total: usize,
+    tx: &Sender<Report>,
+    progress: &Progress,
+    repaint: &(dyn Fn() + Send + Sync),
+    mut one: impl FnMut(&mut Ledger, usize) -> Vec<Event>,
+) {
+    let send = |e: Event| {
+        let _ = tx.send(Report::Event(e));
+    };
+    progress.total.store(total, Ordering::Relaxed);
+    progress.done.store(0, Ordering::Relaxed);
+    for e in ledger.retry_orphans(w) {
+        send(e);
+    }
+    let mut stopped = false;
+    let mut last_save = std::time::Instant::now();
+    for n in 0..total {
+        if progress.stop.load(Ordering::Relaxed) {
+            stopped = true;
+            break;
+        }
+        for e in one(ledger, n) {
+            send(e);
+        }
+        progress.done.fetch_add(1, Ordering::Relaxed);
+        // A long save keeps the session on disk as it goes, so a crash or power cut forgets no
+        // copy already made.
+        if (n + 1) % 25 == 0 || last_save.elapsed() > Duration::from_secs(5) {
+            save_session(w, ledger, &send);
+            last_save = std::time::Instant::now();
+        }
+        repaint();
+    }
+    if total > 0 {
+        save_session(w, ledger, &send);
+    }
+    let _ = tx.send(Report::SaveDone { stopped });
 }
 
 fn save_session(w: &GuardedWriter, ledger: &mut Ledger, send: &dyn Fn(Event)) {

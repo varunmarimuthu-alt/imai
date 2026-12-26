@@ -39,7 +39,9 @@ chooser) through `sysinfo`, which reads system information only.
 | Removing Imai's own earlier copy when a decision changes or is cleared, and Imai's own XMP when it no longer holds a rating or label | the output folder | `GuardedWriter::remove_own` |
 | Removing leftover temporary files (`.imai-tmp-*`, older than ten minutes) from a crash or a pulled drive | the output folder; the import's working folder | `GuardedWriter::clean_stale_temps` |
 | Imported photos and their sidecars, renamed (`{date}_{seq}_{name}` by default) and filed by date; `imai-imports.json` (each import's card name, size, hash and new name, and the next sequence number) | the working folder you choose; the copies also in the backup folder, if chosen | `imai_cull::import` through `GuardedWriter` |
-| Settings (`settings.json`: theme, cache size, which panels are open, the right panel's width and the filmstrip's height, image editors, last folders, saving and import choices) and the last scorecard of each folder (`scorecards/scorecard-<hash>.json`), each folder's measurements (`analysis/analysis-<hash>.json`: sharpness and clipping figures keyed by each photo's path within the folder, size and capture time; no pixels, no full paths, no GPS; failures are not kept, and entries for files no longer in the folder are dropped), and folder records (`sessions/session-<hash>.json`: each opened folder's output folder and its marks, kept until an output folder is chosen and as a spare copy) | `%APPDATA%\Imai` (Windows), `$XDG_CONFIG_HOME/imai` or `~/.config/imai` (Linux) | `imai_app::storage`: Imai-built ASCII names only, temporary file + `fsync` + rename, on its own thread |
+| Settings (`settings.json`: theme, cache size, which panels are open, the right panel's width and the filmstrip's height, image editors, last folders, saving and import choices, and the town typed for naming) and the last scorecard of each folder (`scorecards/scorecard-<hash>.json`), each folder's measurements (`analysis/analysis-<hash>.json`: sharpness and clipping figures keyed by each photo's path within the folder, size and capture time; no pixels, no full paths, no GPS; failures are not kept, and entries for files no longer in the folder are dropped), the names given to its picks (`names/names-<hash>.json`: suggestions and confirmed names keyed by each photo's path within the folder and size, and an embedding per moment, a few hundred numbers saying what it looks like; no pixels, no GPS), what was measured for the scores and the coach (`coach/coach-<hash>.json`: sharpness, the animal's place in the frame and exposure, and which photos Autopick decided, keyed by each photo's path within the folder, size and capture time; `coach/history.json`: the day, score and counts of each session; no pixels, no GPS), what was learned from confirmed names (`learned/learned.json`: names, embeddings, the photo's path within its folder and a hash of the folder's path; no pixels, no GPS, no full paths; can be forgotten from Settings; a damaged one is set aside as `learned-damaged.json`), and folder records (`sessions/session-<hash>.json`: each opened folder's output folder and its marks, kept until an output folder is chosen and as a spare copy) | `%APPDATA%\Imai` (Windows), `$XDG_CONFIG_HOME/imai` or `~/.config/imai` (Linux) | `imai_app::storage`: Imai-built ASCII names only, temporary file + `fsync` + rename, on its own thread |
+| Model packs: `manifest.json` and the files of the groups you choose (ONNX models, species lists, text embeddings, country lists, the gazetteer), each checked against its SHA-256 before it replaces anything, the manifest last | `%LOCALAPPDATA%\Imai\models` (Windows), `~/Library/Caches/Imai/models` (macOS), `$XDG_CACHE_HOME/imai/models` or `~/.cache/imai/models` (Linux) | `imai_id::download` through `imai_id::own_files` (Imai-built ASCII names only, temporary file + `fsync` + rename; nothing kept from a failed download), only with `imai-cli models --download` (the app's installer comes in Part 8) |
+| GBIF nearby lists (`gbif_<group>_<lat>_<lon>_<km>.json`: the species indices recorded within 100 km of a point rounded to 0.1°, kept 180 days), only when you opt in to online lists | the `gbif` folder beside the model folder | `imai_id::lists::nearby_list` through `imai_id::own_files` |
 | Logs: `imai.*.log` (rolling daily, last 14 kept) and the error log `errors.*.jsonl` (warnings and errors as JSON lines, last 90 kept; file names only, never full paths or GPS; see docs/LOGGING.md) | `%LOCALAPPDATA%\Imai\logs` (Windows), `~/Library/Logs/Imai` (macOS), `$XDG_STATE_HOME/imai/logs` or `~/.local/state/imai/logs` (Linux and other Unix) | `imai_app::logging` |
 
 Developer tools that are not shipped also write, only to paths given on their command line:
@@ -85,6 +87,14 @@ incomplete by an interrupted write is ended before new rows are added.
   `-3`, …), and the photo's sidecars follow the same number;
 - before a copy, the photo is checked against the size it had when the folder was listed, so a
   second card with the same file names is not copied in its place;
+- sorting into species folders moves Imai's own copies inside the output folder
+  (`GuardedWriter::move_own`): the new name is made with a hard link, which fails if the name
+  exists, before the old one goes (check-then-rename without hard links). Only a plain file of
+  the recorded size with no other name is moved. A photo stays where it is if its sidecar was
+  edited or another program's file lies beside it. A move cut short by a crash is recognised by
+  its contents the next time. Where moving is not possible, a new verified copy is made first and
+  the earlier one is then removed, unless both names turn out to be one file. Folder names keep
+  only letters, digits, spaces and `'()-`, and pass the same checks as every destination;
 - removals are confined to Imai's own copies under `Picks/` and `Rejects/` (and its own
   sidecars there), whatever the session file says;
 - an output folder that is the mount point of a drive (on Linux, read from
@@ -96,12 +106,23 @@ incomplete by an interrupted write is ended before new rows are added.
 
 ## Network
 
-Imai 2 makes **no network connections**. Each future network feature is opt-in and is listed
-here before it ships:
+Imai 2 makes **no network connections** unless you opt in. Each network feature is opt-in and is
+listed here before it ships:
 
 | What | From | Sent | Checked by | Opt-in |
 | --- | --- | --- | --- | --- |
-| (none in the app) | | | | |
+| Species recorded near a place (GBIF occurrence facets), to weight identification towards local species | `https://api.gbif.org/v1/occurrence/search` only (`imai_id::download::Https` refuses any other URL) | the group's GBIF taxon keys and the place rounded to 0.1° (about 11 km); nothing about the photo, file or user | HTTPS with the system's certificate store (rustls, `rustls-platform-verifier`); at most 8 MB read; the reply must parse as JSON, only species already in the installed list are used, and fewer than 20 species means the offline country list is used instead | `--online` with `--place` in `imai-cli` (the app's setting comes in Part 7); cached 180 days per 0.1° square |
+| Model packs (re)downloaded from Imai's own GitHub releases | `https://github.com/varunmarimuthu-alt/imai/releases/download/` only (and the GitHub download host it redirects to) | nothing but the request | HTTPS as above; each file's size and SHA-256 must match the manifest, or nothing of it is kept | `imai-cli models --download <groups>` (the installer comes in Part 8) |
+| A second opinion on photos the offline engine is unsure of, from the one AI the user names, with the user's own key | only the address of the AI chosen (`imai_id::ai::SERVICES`: Google, Anthropic, OpenAI, Mistral, xAI, OpenRouter, DeepInfra, Together, Groq; or Ollama, LM Studio or llama.cpp on this computer), or the address the user gives with `--ai-url`. HTTPS only, except to this computer (`localhost`, `127.0.0.1`, `::1`); redirects are not followed | per unsure photo: a crop around the animal, at most 1,024 px, encoded afresh from pixels so it holds no metadata; the region and country; the month; Imai's own guesses. Never the photo, its name, its coordinates or the town. Not sent at all: photos in which the detector saw no animal but perhaps a person. The key goes in a header and is never logged or printed. `imai-cli` reads it from the environment; the app keeps it in the system's password store (Windows Credential Manager, or the Secret Service on Linux) under "Imai", or only in memory where there is none, and never in a file of its own. A key for an address of the user's own is kept for that address only. Listing an AI's models sends only the key | HTTPS as above; at most 8 MB read; the reply must parse, and a name counts only if it is in the installed lists (`imai_id::second::weigh`). It never does more than change a suggestion | `--ai` in `imai-cli`, which first says who is asked and what is sent; in the app, Settings → Second opinion, off by default, which says the same beside the switch, and the Names window says so before a run |
+
+**ONNX Runtime's own telemetry is off.** Microsoft's official builds report usage. Imai turns that off as soon
+as the library is loaded (`with_telemetry(false)`) and ships version 1.24.4, because later Linux builds (seen with
+1.32) write a device ID and a usage record under `~/.cache/Microsoft` before a program can turn it off. The offline
+package is tested with the network cut off, and the test fails if anything is written outside its folder.
+
+Without these options identification is wholly offline: the models, species lists, country lists and
+gazetteer are in the installed pack, or beside the program in the offline package, and no photo, embedding,
+file name or location leaves the computer.
 
 Continuous integration (not the app) downloads public-domain sample files from raw.pixls.us in
 the manual `raw-samples` workflow, each checked against its published SHA-256.
