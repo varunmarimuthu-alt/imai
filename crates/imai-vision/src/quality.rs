@@ -171,16 +171,93 @@ impl Parts {
     /// The score, 0 to 100. `None` when the sharpness could not be told. What else could not
     /// be told leaves the rest to share its weight.
     pub fn score(&self) -> Option<u8> {
+        self.score_by(WEIGHTS)
+    }
+
+    /// The score with other weights, such as those of [`learn`].
+    pub fn score_by(&self, weights: [u32; 4]) -> Option<u8> {
         let sharp = u32::from(self.sharpness?);
         let parts = [self.sharpness, Some(self.light), self.framing, self.size];
         let (sum, weight) = parts
             .iter()
-            .zip(WEIGHTS)
+            .zip(weights)
             .filter_map(|(p, w)| Some((u32::from((*p)?) * w, w)))
             .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
         let mean = (sum + weight / 2) / weight.max(1);
         u8::try_from(mean.min(sharp + HEADROOM)).ok()
     }
+}
+
+/// How the photographer's picks of one moment differ from its rejects: mean part by mean part,
+/// each -1 to 1. A part that could not be told on both sides counts as alike. `None` without
+/// both picks and rejects.
+pub fn choice(picks: &[Parts], rejects: &[Parts]) -> Option<[f32; 4]> {
+    let part = |p: &Parts, k: usize| match k {
+        0 => p.sharpness,
+        1 => Some(p.light),
+        2 => p.framing,
+        _ => p.size,
+    };
+    #[allow(clippy::cast_precision_loss)] // frames of a burst
+    let mean = |v: &[Parts], k: usize| {
+        let all: Vec<f32> = v.iter().filter_map(|p| part(p, k)).map(f32::from).collect();
+        (!all.is_empty()).then(|| all.iter().sum::<f32>() / all.len() as f32)
+    };
+    if picks.is_empty() || rejects.is_empty() {
+        return None;
+    }
+    let mut out = [0.0; 4];
+    for (k, o) in out.iter_mut().enumerate() {
+        if let (Some(a), Some(b)) = (mean(picks, k), mean(rejects, k)) {
+            *o = (a - b) / 100.0;
+        }
+    }
+    Some(out)
+}
+
+/// Moments with both picks and rejects before the weights follow the photographer.
+pub const CHOICES: usize = 40;
+/// The least each part keeps, whatever the picks say: sharpness always matters most.
+const FLOOR: [f32; 4] = [0.4, 0.05, 0.03, 0.03];
+/// The most a part can gain.
+const FAR: f32 = 0.2;
+
+/// Weights that explain the photographer's choices (from [`choice`]) better than [`WEIGHTS`],
+/// without going far from them. `None` with fewer than [`CHOICES`].
+#[allow(clippy::cast_precision_loss)] // a few hundred moments
+pub fn learn(choices: &[[f32; 4]]) -> Option<[u32; 4]> {
+    if choices.len() < CHOICES {
+        return None;
+    }
+    let start = WEIGHTS.map(|w| w as f32 / 100.0);
+    let mut w = start;
+    // Logistic regression on "the picks score higher", held near the usual weights.
+    for _ in 0..500 {
+        let mut slope = [0.0f32; 4];
+        for d in choices {
+            let ahead: f32 = d.iter().zip(w).map(|(d, w)| d * w).sum();
+            let wrong = 1.0 / (1.0 + (10.0 * ahead).exp());
+            for (s, d) in slope.iter_mut().zip(d) {
+                *s += 10.0 * wrong * d / choices.len() as f32;
+            }
+        }
+        for k in 0..4 {
+            let to = w[k] + 0.02 * (slope[k] - 4.0 * (w[k] - start[k]));
+            w[k] = to.clamp(FLOOR[k], start[k] + FAR);
+        }
+        // They add up to 1, the sharpness never below its floor.
+        let rest: f32 = w[1..].iter().sum();
+        let most = 1.0 - w[0].max(FLOOR[0]);
+        for v in &mut w[1..] {
+            *v *= most / rest;
+        }
+        w[0] = 1.0 - most;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 100
+    let mut out = w.map(|v| (v * 100.0).round() as u32);
+    // They add up to 100: rounding goes to the sharpness.
+    out[0] = 100 - out[1..].iter().sum::<u32>();
+    Some(out)
 }
 
 #[cfg(test)]
@@ -280,5 +357,33 @@ mod tests {
         );
         assert!((bird.lights - 120.0).abs() < 1.0, "{bird:?}");
         assert_eq!(Parts::of(None, Verdict::Unknown, None, bird).light, 100);
+    }
+
+    #[test]
+    fn the_weights_follow_the_picks_but_not_far_and_not_on_a_few() {
+        // Picks that are larger in the frame, and no sharper.
+        let size = [0.0, 0.0, 0.0, 0.5];
+        assert_eq!(learn(&[size; CHOICES - 1]), None);
+        let w = learn(&[size; CHOICES]).unwrap_or(WEIGHTS);
+        assert!(w[3] > WEIGHTS[3] + 5 && w[0] >= 40, "{w:?}");
+        assert_eq!(w.iter().sum::<u32>(), 100);
+        // Picks no different from rejects teach nothing.
+        assert_eq!(learn(&[[0.0; 4]; 100]), Some(WEIGHTS));
+        // Picks that are worse than the rejects cannot turn the score round.
+        let w = learn(&[[-1.0, 0.2, 0.0, 0.0]; 300]).unwrap_or(WEIGHTS);
+        assert!(w[0] >= 40, "{w:?}");
+    }
+
+    #[test]
+    fn a_choice_needs_both_sides() {
+        let p = |s: u8| Parts {
+            sharpness: Some(s),
+            light: 100,
+            framing: None,
+            size: Some(50),
+        };
+        assert_eq!(choice(&[p(90)], &[]), None);
+        let d = choice(&[p(90), p(70)], &[p(30)]).unwrap_or_default();
+        assert!((d[0] - 0.5).abs() < 1e-6 && d[1..] == [0.0; 3], "{d:?}");
     }
 }

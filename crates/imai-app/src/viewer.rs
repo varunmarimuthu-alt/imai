@@ -61,6 +61,7 @@ impl Opening {
         saved: Receiver<Option<Vec<u8>>>,
         analysis: Receiver<Option<Vec<u8>>>,
         names: Receiver<Option<Vec<u8>>>,
+        free: Receiver<bool>,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let r = root.clone();
@@ -68,6 +69,12 @@ impl Opening {
             .name("imai-open".into())
             .spawn(move || {
                 let removable = imai_raw::media::is_removable(&r);
+                // Two windows on one folder would write over each other's marks.
+                if !free.recv().unwrap_or(true) {
+                    let e = "it is open in another Imai window".to_owned();
+                    let _ = tx.send(Err(e));
+                    return;
+                }
                 let result = library::list(&r, recursive)
                     .map(|entries| {
                         let saved = saved.recv().ok().flatten();
@@ -280,6 +287,8 @@ pub struct Viewer {
     notes_todo: Option<([u64; 3], Arc<Vec<crate::notes::assess::Job>>, usize)>,
     /// The Field Notes' generation the focus comparison was last worked out from, and when.
     focus_from: Option<([u64; 2], Instant)>,
+    /// What the parts of the quality score weigh.
+    pub weights: [u32; 4],
     /// The Close-up shows 100 %, not the whole face.
     closeup_actual: bool,
     /// The longest gap between frames of a burst, in seconds (a setting).
@@ -456,6 +465,7 @@ impl Viewer {
             notes_report: None,
             notes_todo: None,
             focus_from: None,
+            weights: imai_vision::quality::WEIGHTS,
             closeup_actual: false,
             burst_gap: imai_vision::BURST_GAP_DEFAULT,
             analysis_saved: Instant::now(),

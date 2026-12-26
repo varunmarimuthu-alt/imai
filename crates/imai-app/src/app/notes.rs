@@ -9,7 +9,6 @@ use egui::{
     pos2, vec2,
 };
 use imai_cull::xmp::Label;
-use imai_vision::quality::WEIGHTS;
 
 use super::{ImaiApp, UNIT, floating, section, state_dot};
 use crate::notes::report::{Chart, ENOUGH, KEEPERS, Kind, Lesson, Report, Summary};
@@ -221,7 +220,7 @@ fn status(
 fn page(ui: &mut Ui, v: &Viewer, r: &Report, sessions: &[&Summary], act: &mut Option<Act>) {
     let p = theme::current(ui.ctx());
     section(ui, &p, "Your score");
-    rating(ui, &p, r);
+    rating(ui, &p, r, v.weights);
     let auto = v.autopicked();
     if auto > 0 {
         let text = format!(
@@ -316,7 +315,7 @@ fn page(ui: &mut Ui, v: &Viewer, r: &Report, sessions: &[&Summary], act: &mut Op
 
 /// The session's score, what it is made of, and the share of keepers beside it.
 #[allow(clippy::many_single_char_names)] // p, r, s, q, v
-fn rating(ui: &mut Ui, p: &Palette, r: &Report) {
+fn rating(ui: &mut Ui, p: &Palette, r: &Report, weights: [u32; 4]) {
     let s = &r.summary;
     let keepers = format!(
         "You kept {} of {} photos ({:.0} %). This does not count in the score: bursts are meant \
@@ -351,7 +350,7 @@ fn rating(ui: &mut Ui, p: &Palette, r: &Report) {
                 .spacing([1.5 * UNIT, UNIT / 2.0])
                 .show(ui, |ui| {
                     let names = ["Sharpness", "Light", "Framing", "Size in the frame"];
-                    for ((name, part), weight) in names.iter().zip(q.parts).zip(WEIGHTS) {
+                    for ((name, part), weight) in names.iter().zip(q.parts).zip(weights) {
                         let Some(v) = part else { continue };
                         ui.label(RichText::new(*name).small());
                         bar(ui, p, f32::from(v) / 100.0, p.accent);

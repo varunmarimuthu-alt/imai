@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use imai_cull::book::Decision;
 use imai_cull::scorecard::{Shot, focal_band, iso_stop, shutter_stop};
 use imai_vision::clarity::Verdict;
-use imai_vision::quality::{Light, Parts};
+use imai_vision::quality::{self, Light, Parts};
 use serde::{Deserialize, Serialize};
 
 /// Photos before any lesson is given.
@@ -84,6 +84,8 @@ pub struct Photo<'a> {
     pub index: usize,
     /// Its moment.
     pub moment: usize,
+    /// Autopick decided it.
+    pub auto: bool,
     /// Settings and the user's decision.
     pub shot: &'a Shot,
     /// The camera's focus point, as fractions of the frame.
@@ -169,7 +171,7 @@ pub struct Lesson {
 }
 
 /// A session in a line, kept to show progress.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Summary {
     /// The day of the first photo, `2026-12-20`; empty if unknown.
     pub day: String,
@@ -190,6 +192,9 @@ pub struct Summary {
     /// See `kept`.
     #[serde(default)]
     pub decided: usize,
+    /// How the picks of each moment differ from its rejects ([`quality::choice`]).
+    #[serde(default)]
+    pub choices: Vec<[f32; 4]>,
 }
 
 /// The Field Notes' page.
@@ -245,7 +250,7 @@ pub fn kind(p: &Photo<'_>) -> Kind {
 }
 
 /// Builds the page from the decided photos.
-pub fn build(photos: &[Photo<'_>]) -> Report {
+pub fn build(photos: &[Photo<'_>], weights: [u32; 4]) -> Report {
     let told: Vec<&Photo<'_>> = photos
         .iter()
         .filter(|p| p.seen.verdict != Verdict::Unknown)
@@ -259,8 +264,9 @@ pub fn build(photos: &[Photo<'_>]) -> Report {
         movement: of(is_movement),
         ..Summary::default()
     };
-    let rating = rating(photos);
+    let rating = rating(photos, weights);
     let summary = Summary {
+        choices: choices(photos),
         score: rating.map(|r| r.score),
         ..summary
     };
@@ -305,15 +311,38 @@ pub fn build(photos: &[Photo<'_>]) -> Report {
     }
 }
 
+/// Moments of a session kept to learn from.
+const MOST_CHOICES: usize = 200;
 /// Keepers before the session gets a score.
 pub const KEEPERS: usize = 5;
 
-fn rating(photos: &[Photo<'_>]) -> Option<Rating> {
+/// How the user's picks differ from the rejects, moment by moment, to learn the weights from.
+fn choices(photos: &[Photo<'_>]) -> Vec<[f32; 4]> {
+    let mut moments: BTreeMap<usize, [Vec<Parts>; 2]> = BTreeMap::new();
+    for p in photos {
+        let side = match p.shot.decision {
+            Some(Decision::Pick) => 0,
+            Some(Decision::Reject) => 1,
+            None => continue,
+        };
+        // Autopick's choices would only teach the score itself.
+        if !p.auto && p.seen.parts().score().is_some() {
+            moments.entry(p.moment).or_default()[side].push(p.seen.parts());
+        }
+    }
+    moments
+        .into_values()
+        .filter_map(|[picks, rejects]| quality::choice(&picks, &rejects))
+        .take(MOST_CHOICES)
+        .collect()
+}
+
+fn rating(photos: &[Photo<'_>], weights: [u32; 4]) -> Option<Rating> {
     let mut moments: BTreeMap<usize, Vec<(Parts, u8)>> = BTreeMap::new();
     for p in photos {
         if p.shot.decision == Some(Decision::Pick) {
             let parts = p.seen.parts();
-            if let Some(score) = parts.score() {
+            if let Some(score) = parts.score_by(weights) {
                 moments.entry(p.moment).or_default().push((parts, score));
             }
         }
@@ -772,12 +801,13 @@ mod tests {
                 .map(|(index, (shot, seen, focus))| Photo {
                     index,
                     moment: shot.burst_id.unwrap_or(1000 + index),
+                    auto: false,
                     shot,
                     focus: *focus,
                     seen: *seen,
                 })
                 .collect();
-            build(&photos)
+            build(&photos, quality::WEIGHTS)
         }
     }
 
@@ -825,7 +855,7 @@ mod tests {
         assert_eq!(titles(&r), Vec::<&str>::new());
         assert_eq!(r.good.as_deref(), Some("80 of 84 (95 %) are sharp."));
         assert_eq!(
-            build(&[]),
+            build(&[], quality::WEIGHTS),
             Report {
                 kinds: Kind::ALL.into_iter().map(|k| (k, 0)).collect(),
                 ..Report::default()

@@ -445,6 +445,7 @@ impl Notes {
 #[derive(Default)]
 pub struct History {
     sessions: BTreeMap<String, Summary>,
+    generation: u64,
     reading: Option<Receiver<Option<Vec<u8>>>>,
     asked: bool,
 }
@@ -467,6 +468,7 @@ impl History {
             Err(TryRecvError::Disconnected) => None,
         };
         self.reading = None;
+        self.generation += 1;
         self.sessions = bytes
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
@@ -483,11 +485,23 @@ impl History {
             return;
         }
         self.sessions.insert(key, s);
+        self.generation += 1;
         store.save(
             Some(FOLDER),
             HISTORY,
             serde_json::to_vec(&self.sessions).unwrap_or_default(),
         );
+    }
+
+    /// How the user's picks differed from the rejects, the latest sessions last.
+    pub fn choices(&self) -> Vec<[f32; 4]> {
+        let all = self.last(usize::MAX);
+        all.iter().flat_map(|s| s.choices.iter().copied()).collect()
+    }
+
+    /// Changes when a session is added or changed.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// The last `n` sessions, oldest first.

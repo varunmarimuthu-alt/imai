@@ -94,6 +94,15 @@ impl Viewer {
         choose(decided, if all { usize::MAX } else { MOST })
     }
 
+    /// Scores by these weights from now on.
+    pub fn set_weights(&mut self, weights: [u32; 4]) {
+        if self.weights != weights {
+            self.weights = weights;
+            // Everything worked out from the scores is out of date.
+            self.notes.generation += 1;
+        }
+    }
+
     /// Photos decided by Autopick.
     pub fn autopicked(&self) -> usize {
         (0..self.lib.photos.len())
@@ -249,7 +258,7 @@ impl Viewer {
     /// A photo's quality score and its parts, once measured.
     pub fn quality(&self, i: usize) -> Option<(u8, Parts)> {
         let parts = self.notes.get(&id(self.lib.photos.get(i)?))?.parts();
-        Some((parts.score()?, parts))
+        Some((parts.score_by(self.weights)?, parts))
     }
 
     /// The head in photo `i`, if it was found: middle and half its size, as fractions of the
@@ -338,7 +347,7 @@ impl Viewer {
                 Frame {
                     // A photo not placed yet stands alone.
                     moment: self.analysis.place(i).map_or(usize::MAX - i, |a| a.moment),
-                    score: seen.and_then(|a| a.parts().score()),
+                    score: seen.and_then(|a| a.parts().score_by(self.weights)),
                     sharp: seen.is_some_and(|a| a.verdict == Verdict::Sharp),
                     focus: keys.get(&p.id).copied().unwrap_or(0.0),
                     decided: self.cull.decision(p).is_some(),
@@ -399,13 +408,14 @@ impl Viewer {
                         .analysis
                         .place(index)
                         .map_or(usize::MAX - index, |a| a.moment),
+                    auto: self.is_auto(index),
                     shot: &shots[index],
                     focus: focus.map(|(x, y)| (x as f32, y as f32)),
                     seen,
                 })
             })
             .collect();
-        let mut r = report::build(&photos);
+        let mut r = report::build(&photos, self.weights);
         r.summary.day = self
             .lib
             .photos

@@ -53,6 +53,9 @@ impl ImaiApp {
                 parts.push(n.clone());
             }
         }
+        if self.store.is_second() {
+            parts.push("another Imai window is open: it keeps the settings".to_owned());
+        }
         if !self.status.is_empty() {
             parts.push(self.status.clone());
         }

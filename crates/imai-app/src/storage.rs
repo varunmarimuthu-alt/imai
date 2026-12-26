@@ -10,6 +10,7 @@
 //! - Each write goes to a temporary name in the same folder, is flushed with `fsync`, then
 //!   renamed over the previous version of the same file. Replacing is allowed here, and only
 //!   here, because these are Imai's own files, never photos.
+//! - `imai.lock` and `sessions/session-<hash>.lock`, empty, keep two Imai windows apart.
 //! - Writes run on a background thread ([`Store::save`] only queues), never the UI thread.
 //!
 //! Folders:
@@ -19,7 +20,8 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 
 /// Imai's settings folder, if one can be determined (absolute paths only, as for logs).
 pub fn settings_dir() -> Option<PathBuf> {
@@ -62,6 +64,11 @@ enum Msg {
         name: String,
         bytes: Vec<u8>,
     },
+    /// Take the folder whose session record is `name`, and let go of the one before.
+    Claim {
+        name: String,
+        reply: mpsc::Sender<bool>,
+    },
     Flush(mpsc::Sender<()>),
     Read {
         sub: Option<&'static str>,
@@ -75,6 +82,32 @@ pub struct Store {
     dir: Option<PathBuf>,
     tx: Option<mpsc::Sender<Msg>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// Another Imai window keeps the settings.
+    second: Arc<AtomicBool>,
+}
+
+/// A lock on `name` in `dir`, held while the file is open and let go by the system when Imai
+/// ends, however it ends. `Err` if another window has it. A disk that knows no locks counts as
+/// free.
+fn lock(dir: &Path, name: &str) -> Result<Option<std::fs::File>, ()> {
+    let open = || {
+        std::fs::create_dir_all(dir)?;
+        let mut o = std::fs::OpenOptions::new();
+        o.create(true).truncate(false).write(true);
+        o.open(dir.join(name))
+    };
+    let Ok(f) = open() else { return Ok(None) };
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(()),
+        Err(std::fs::TryLockError::Error(_)) => Ok(None),
+    }
+}
+
+/// Files of the whole app, not of one folder: only the first window writes them, or two would
+/// take turns losing what the other has learned.
+fn is_shared(sub: Option<&str>, name: &str) -> bool {
+    sub.is_none_or(|s| s == "learned") || name == "history.json"
 }
 
 impl Store {
@@ -85,14 +118,20 @@ impl Store {
                 dir: None,
                 tx: None,
                 thread: None,
+                second: Arc::default(),
             };
         };
         let (tx, rx) = mpsc::channel::<Msg>();
+        let second = Arc::new(AtomicBool::new(false));
+        let is_second = Arc::clone(&second);
         let thread = std::thread::Builder::new()
             .name("imai-store".into())
             .spawn(move || {
                 // Files that are there but could not be read (locked, a failing disk).
                 let mut unread = std::collections::HashSet::new();
+                let mine = lock(&root, "imai.lock");
+                is_second.store(mine.is_err(), Ordering::Relaxed);
+                let mut folder = None;
                 for msg in rx {
                     match msg {
                         Msg::Write { sub, name, .. } if unread.contains(&(sub, name.clone())) => {
@@ -101,6 +140,21 @@ impl Store {
                                 file = %name,
                                 "not saved: what the file holds could not be read"
                             );
+                        }
+                        Msg::Write { sub, name, .. } if mine.is_err() && is_shared(sub, &name) => {
+                            tracing::info!(
+                                op = "save_settings",
+                                file = %name,
+                                "left to the other window"
+                            );
+                        }
+                        Msg::Claim { name, reply } => {
+                            // Let go first: it may be the same one.
+                            drop(folder.take());
+                            let stem = name.trim_end_matches(".json");
+                            let got = lock(&root.join("sessions"), &format!("{stem}.lock"));
+                            let _ = reply.send(got.is_ok());
+                            folder = got.ok().flatten();
                         }
                         Msg::Write { sub, name, bytes } => {
                             let dir = sub.map_or_else(|| root.clone(), |s| root.join(s));
@@ -137,6 +191,7 @@ impl Store {
             dir,
             tx: thread.as_ref().map(|_| tx),
             thread,
+            second,
         }
     }
 
@@ -165,6 +220,29 @@ impl Store {
         });
         if !queued {
             let _ = reply.send(None);
+        }
+        rx
+    }
+
+    /// Whether another Imai window was open first and keeps the settings.
+    pub fn is_second(&self) -> bool {
+        self.second.load(Ordering::Relaxed)
+    }
+
+    /// Takes the folder whose session record is `name`, letting go of the one before. The
+    /// answer is `false` if another window has it.
+    pub fn claim(&self, name: &str) -> mpsc::Receiver<bool> {
+        let (reply, rx) = mpsc::channel();
+        let queued = allowed_name(name)
+            && self.tx.as_ref().is_some_and(|tx| {
+                tx.send(Msg::Claim {
+                    name: name.to_owned(),
+                    reply: reply.clone(),
+                })
+                .is_ok()
+            });
+        if !queued {
+            let _ = reply.send(true);
         }
         rx
     }
@@ -302,5 +380,43 @@ mod tests {
             .collect();
         assert!(names.iter().all(|n| !n.contains(".tmp-")), "{names:?}");
         assert_eq!(s.load(None, "settings.json").unwrap(), b"{\"a\":2}");
+    }
+
+    #[test]
+    fn two_windows_do_not_write_over_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            let s = Store::new(Some(dir.path().to_path_buf()));
+            s.flush();
+            s
+        };
+        let (first, second) = (open(), open());
+        assert!(!first.is_second() && second.is_second());
+        for s in [&second, &first] {
+            let who = if s.is_second() { "2" } else { "1" };
+            s.save(None, "settings.json", who.into());
+            s.save(Some("learned"), "learned.json", who.into());
+            s.flush();
+        }
+        second.save(None, "settings.json", b"2".to_vec());
+        second.save(Some("sessions"), "session-2.json", b"2".to_vec());
+        second.flush();
+        assert_eq!(first.load(None, "settings.json").unwrap(), b"1");
+        assert_eq!(first.load(Some("learned"), "learned.json").unwrap(), b"1");
+        // Each folder's own files are the window's that has it open.
+        assert_eq!(
+            first.load(Some("sessions"), "session-2.json").unwrap(),
+            b"2"
+        );
+        let got = |s: &Store, n: &str| s.claim(n).recv().unwrap();
+        assert!(got(&first, "session-a.json"));
+        assert!(!got(&second, "session-a.json"));
+        assert!(got(&second, "session-b.json"));
+        assert!(got(&first, "session-a.json"), "its own again");
+        assert!(got(&first, "session-c.json"));
+        assert!(got(&second, "session-a.json"), "let go");
+        // Closed, the next window is the first again.
+        drop((first, second));
+        assert!(!open().is_second());
     }
 }

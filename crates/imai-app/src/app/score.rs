@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Align2, Button, DragValue, RichText, Ui, Vec2};
 use imai_vision::autopick::{Choice, Rules};
+use imai_vision::quality::{self, CHOICES, WEIGHTS};
 
 use super::{AUTOPICK, ImaiApp, UNIT, floating, section, shortcut_text, state_dot};
 use crate::notes::report::ENOUGH;
@@ -31,6 +32,7 @@ impl ImaiApp {
     /// Measures what is not scored yet, nearest to the photo shown first; the photo on screen
     /// always goes before.
     pub(super) fn poll_scores(&mut self, ctx: &egui::Context) {
+        self.weigh();
         let Some(v) = &mut self.viewer else { return };
         // The Field Notes' own photos go first while its page is open.
         if self.notes_open {
@@ -43,6 +45,7 @@ impl ImaiApp {
         if !v.ready {
             return;
         }
+        v.set_weights(self.weights);
         let root = v.lib.root.clone();
         v.notes.read(&root, &self.store);
         if v.notes.no_finder.is_some()
@@ -94,6 +97,21 @@ impl ImaiApp {
             self.scores_saved = Instant::now();
             v.notes.save(&root, &self.store);
         }
+    }
+
+    /// Works out what the parts of the score weigh, when that may have changed.
+    pub(super) fn weigh(&mut self) {
+        let from = (self.settings.score_learns, self.history.generation());
+        if self.weights_from == Some(from) {
+            return;
+        }
+        self.weights_from = Some(from);
+        self.weights = if self.settings.score_learns {
+            self.history.read(&self.store);
+            quality::learn(&self.history.choices()).unwrap_or(WEIGHTS)
+        } else {
+            WEIGHTS
+        };
     }
 
     /// Once the user has decided every photo, Field Notes open by themselves, once, if they are
@@ -275,6 +293,10 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, s: &mut Settings) {
         )
         .small()
         .color(p.text2),
+    );
+    ui.checkbox(
+        &mut s.score_learns,
+        format!("Let the weights follow my own picks (after {CHOICES} bursts)"),
     );
     ui.checkbox(
         &mut s.notes_when_done,

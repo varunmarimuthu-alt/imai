@@ -252,6 +252,9 @@ pub struct ImaiApp {
     done_at: Option<Instant>,
     /// The Autopick window is open.
     autopick_open: bool,
+    /// What the parts of the score weigh, and what that was worked out from.
+    weights: [u32; 4],
+    weights_from: Option<(bool, u64)>,
     autopick_plan: Option<score::Plan>,
     /// When the scores were last saved while they come in.
     scores_saved: Instant,
@@ -325,6 +328,8 @@ impl ImaiApp {
             notes_shown: false,
             done_at: None,
             autopick_open: false,
+            weights: imai_vision::quality::WEIGHTS,
+            weights_from: None,
             autopick_plan: None,
             scores_saved: Instant::now(),
             scored: None,
@@ -397,6 +402,7 @@ impl ImaiApp {
         let names = self
             .store
             .read_later(Some("names"), &crate::naming::Names::record_name(&dir));
+        let dir_name = dir.clone();
         self.opening = Some(Opening::start(
             dir,
             self.settings.recursive,
@@ -404,6 +410,7 @@ impl ImaiApp {
             saved,
             analysis,
             names,
+            self.store.claim(&session::record_name(&dir_name)),
         ));
     }
 

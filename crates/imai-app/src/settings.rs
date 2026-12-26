@@ -121,6 +121,8 @@ pub struct Settings {
     pub score: bool,
     /// Field Notes open by themselves once every photo is decided.
     pub notes_when_done: bool,
+    /// The score's weights follow the user's picks.
+    pub score_learns: bool,
     /// Autopick is offered: off unless turned on, as the user decides.
     pub autopick: bool,
     /// What Autopick picks.
@@ -226,6 +228,7 @@ impl Default for Settings {
             learn: true,
             score: true,
             notes_when_done: true,
+            score_learns: false,
             autopick: false,
             autopick_rules: imai_vision::autopick::Rules::default(),
         }

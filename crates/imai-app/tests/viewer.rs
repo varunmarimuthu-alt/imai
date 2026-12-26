@@ -1110,6 +1110,7 @@ fn filters_by_iso_lens_and_time_join_the_decision_filter() {
         iso: Some((lo, hi)),
         lens: Some(lens),
         time: None,
+        ..Facets::default()
     });
     assert_eq!(
         v.order().len(),
