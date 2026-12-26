@@ -169,21 +169,24 @@ fn nothing_is_measured_while_the_user_moves_through_the_photos() {
 }
 
 #[test]
-fn the_close_up_shows_the_face_and_a_click_shows_it_at_actual_size() {
+fn the_close_up_shows_the_whole_face() {
     let (_tmp, root) = folder();
     let settings = tempfile::tempdir().unwrap();
     let mut h = open(&root, settings.path());
     all_scored(&mut h);
     let v = h.state_mut().viewer.as_mut().unwrap();
     v.go(0);
-    let [x, y, r] = v.head(0).expect("the head was found");
-    assert!(x < 0.5 && y < 0.5 && r > 0.0, "{x} {y} {r}");
+    let [x, y, half] = v.head(0).expect("the head was found");
+    assert!(x < 0.5 && y < 0.5 && half > 0.0, "{x} {y} {half}");
     assert!(v.is_on_head(0));
     let (at, wide, what) = v.closeup_at(egui::Vec2::new(640.0, 480.0), 100.0);
     assert_eq!(what, "The face");
     assert!((at.x / 640.0 - x).abs() < 0.01 && (at.y / 480.0 - y).abs() < 0.01);
     // The whole of it is seen.
-    assert!(wide >= 2.0 * r * 640.0 || wide >= 480.0, "{wide} for {r}");
+    assert!(
+        wide >= 2.0 * half * 640.0 || wide >= 480.0,
+        "{wide} for {half}"
+    );
     h.step();
     h.step();
     h.get_by_label_contains("The face at");

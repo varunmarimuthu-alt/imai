@@ -49,9 +49,9 @@ use widgets::{
 };
 pub use widgets::{shortcut_text, window_id};
 
-/// The right-hand panel's order, top to bottom: the histogram first, then the camera and lens
-/// settings, then the close-up.
-const SIDE_ORDER: [&str; 3] = ["histogram", "info", "close-up"];
+/// The right-hand panel's order, top to bottom: the animal's face first, then the histogram, then
+/// the camera and lens settings.
+const SIDE_ORDER: [&str; 3] = ["close-up", "histogram", "info"];
 
 /// The right-hand panel's narrowest: room for the Info rows.
 const SIDE_MIN: f32 = 30.0 * UNIT;

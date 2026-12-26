@@ -149,12 +149,17 @@ impl Store {
                             );
                         }
                         Msg::Claim { name, reply } => {
-                            // Let go first: it may be the same one.
-                            drop(folder.take());
+                            if folder.as_ref().is_some_and(|(n, _)| *n == name) {
+                                let _ = reply.send(true);
+                                continue;
+                            }
                             let stem = name.trim_end_matches(".json");
                             let got = lock(&root.join("sessions"), &format!("{stem}.lock"));
                             let _ = reply.send(got.is_ok());
-                            folder = got.ok().flatten();
+                            // Refused, the window goes on with the folder it has.
+                            if let Ok(file) = got {
+                                folder = Some((name, file));
+                            }
                         }
                         Msg::Write { sub, name, bytes } => {
                             let dir = sub.map_or_else(|| root.clone(), |s| root.join(s));
@@ -230,7 +235,7 @@ impl Store {
     }
 
     /// Takes the folder whose session record is `name`, letting go of the one before. The
-    /// answer is `false` if another window has it.
+    /// answer is `false` if another window has it: then the one before is kept.
     pub fn claim(&self, name: &str) -> mpsc::Receiver<bool> {
         let (reply, rx) = mpsc::channel();
         let queued = allowed_name(name)
@@ -413,6 +418,11 @@ mod tests {
         assert!(!got(&second, "session-a.json"));
         assert!(got(&second, "session-b.json"));
         assert!(got(&first, "session-a.json"), "its own again");
+        assert!(!got(&first, "session-b.json"));
+        assert!(
+            !got(&second, "session-a.json"),
+            "kept when another is refused"
+        );
         assert!(got(&first, "session-c.json"));
         assert!(got(&second, "session-a.json"), "let go");
         // Closed, the next window is the first again.

@@ -55,7 +55,10 @@ fn encode(img: &RgbImage) -> std::io::Result<Vec<u8>> {
 
 fn shot(raw: &RawFile) -> Shot {
     let m = raw.metadata();
-    let mut s = Shot::default();
+    let mut s = Shot {
+        ev: (0, 1),
+        ..Shot::default()
+    };
     if let Some(iso) = m.iso.and_then(|i| u16::try_from(i).ok()) {
         s.iso = iso;
     }

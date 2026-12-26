@@ -571,6 +571,8 @@ fn showcase() {
             ImaiApp::new(&cc.egui_ctx, options.clone())
         });
     wait(&mut h);
+    // Opened by hand below, after the picture of the culling itself.
+    h.state_mut().settings.notes_when_done = false;
     let ctx = h.ctx.clone();
     h.state_mut().start_save(&ctx, &out.path().join("Keepers"));
     let long = std::time::Duration::from_mins(5);

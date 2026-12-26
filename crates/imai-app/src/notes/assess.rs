@@ -96,10 +96,10 @@ fn open(bytes: &CardBytes, mode: ReadMode, job: &Job) -> Option<RawFile> {
 const CLOSER_PX: (f64, f64) = (400.0, 1200.0);
 
 /// Compares the focus at full size: on the head; if that was not found, on the focus point if it
-/// is on the animal (with eye detection, that is the eye), else in the middle of the animal. The best frames of a burst
-/// differ by less than the smaller picture shows.
+/// is on the animal (with eye detection, that is the eye), else in the middle of the animal. The
+/// best frames of a burst differ by less than the smaller picture shows. `None` if the photo
+/// cannot be read.
 #[allow(clippy::many_single_char_names)] // places in the image
-/// `None` if the photo cannot be read.
 fn closer(bytes: &CardBytes, mode: ReadMode, job: &Job, before: Assessed) -> Option<Assessed> {
     let mut out = Assessed {
         closer_tried: true,

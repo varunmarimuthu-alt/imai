@@ -160,7 +160,7 @@ photo ──imai-raw (read-only)──▶ photo::load: largest embedded JPEG, Pi
                                  thumbnail to 3000 px, EXIF orientation, focus point, GPS
    │
    ▼
-detector (MegaDetector V6) ── animal under the focus point ── or two crops at the focus point
+detector (MegaDetector v5a) ── animal under the focus point ── or two crops at the focus point
    │
    ▼
 image encoder (BioCLIP 2, int8): crop + mirror → one normalised embedding (kept per photo)

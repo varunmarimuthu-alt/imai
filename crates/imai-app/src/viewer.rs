@@ -2037,9 +2037,11 @@ impl Viewer {
     /// 100 % and back.
     pub fn closeup_panel(&mut self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
-        // As wide as the panel (which the user sizes), within reason.
-        let side = ui.available_width().clamp(16.0 * UNIT, 64.0 * UNIT);
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+        // As wide as the panel (which the user sizes), within reason, and three quarters as
+        // high, so the histogram and the settings stay in view below it.
+        let wide = ui.available_width().clamp(16.0 * UNIT, 64.0 * UNIT);
+        let shape = Vec2::new(wide, wide * 0.75);
+        let (rect, response) = ui.allocate_exact_size(shape, Sense::click());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::same(tokens::RADIUS / 2), p.bg);
         let Some(photo) = self.current().cloned() else {
@@ -2063,17 +2065,16 @@ impl Viewer {
             return;
         };
         let full = self.full_size().unwrap_or_else(|| tex.resolution_vec2());
-        let px = side * ui.ctx().pixels_per_point();
-        let (center, wide, what) = self.closeup_at(full, px);
-        let crop = Vec2::splat(wide).min(full);
-        let min = (center - crop / 2.0).clamp(Vec2::ZERO, full - crop);
+        let px = shape.y * ui.ctx().pixels_per_point();
+        let (center, high, what) = self.closeup_at(full, px);
+        let (min, crop) = cut_out(full, shape, center, high);
         let uv = Rect::from_min_max(
             Pos2::new(min.x / full.x, min.y / full.y),
             Pos2::new((min.x + crop.x) / full.x, (min.y + crop.y) / full.y),
         );
         painter.image(tex.id(), rect, uv, Color32::WHITE);
         let note = if full_tex.is_some() {
-            format!("{what} at {:.0} %", px / wide.max(1.0) * 100.0)
+            format!("{what} at {:.0} %", px / crop.y.max(1.0) * 100.0)
         } else {
             format!("{what} · loading the full preview…")
         };
@@ -2084,6 +2085,16 @@ impl Viewer {
             "Click for 100 %"
         });
     }
+}
+
+/// The part of a photo of size `full` to show in a box shaped like `shape`: `high` pixels high
+/// around `center` and as much wider as the box is, within the photo. Its corner and size.
+fn cut_out(full: Vec2, shape: Vec2, center: Vec2, high: f32) -> (Vec2, Vec2) {
+    let fits = (full.x / shape.x).min(full.y / shape.y);
+    // Rounding may leave it a hair wider than the photo.
+    let size = (shape * (high / shape.y).min(fits)).min(full);
+    let corner = (center - size / 2.0).clamp(Vec2::ZERO, full - size);
+    (corner, size)
 }
 
 /// How much of the face's surroundings the Close-up shows, as times its size.
@@ -2172,5 +2183,22 @@ mod tests {
         assert_eq!(trim(6.3, 1), "6.3");
         assert_eq!(trim(8.0, 1), "8");
         assert_eq!(trim(600.0, 0), "600");
+    }
+
+    #[test]
+    fn the_close_up_stays_within_the_photo_whatever_the_panel() {
+        // Regression: rounding made the part a hair wider than the photo, which ended the app.
+        for w in 0..700u16 {
+            let shape = Vec2::new(1.0, 0.75) * (128.0 + f32::from(w) * 0.551);
+            for full in [Vec2::new(1337.0, 1920.0), Vec2::new(8256.0, 5504.0)] {
+                for high in [full.min_elem(), 400.0] {
+                    let (min, size) = cut_out(full, shape, full * 0.98, high);
+                    assert!(min.x >= 0.0 && min.y >= 0.0, "{shape:?} {min:?}");
+                    let far = min + size;
+                    assert!(far.x <= full.x + 0.01 && far.y <= full.y + 0.01);
+                    assert!((size.x / size.y - shape.x / shape.y).abs() < 0.001);
+                }
+            }
+        }
     }
 }
