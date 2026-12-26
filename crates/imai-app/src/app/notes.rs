@@ -27,6 +27,7 @@ enum Act {
     Stop,
     Resume,
     Scorecard,
+    Progress,
 }
 
 impl ImaiApp {
@@ -42,6 +43,20 @@ impl ImaiApp {
         self.notes_stopped = false;
     }
 
+    /// Keeps this folder's summary for the Progress page, if Field Notes has looked at every
+    /// decided photo it wants to: also when the page was never opened.
+    pub(super) fn keep_session(&mut self) {
+        let Some(v) = self.viewer.as_mut().filter(|v| v.ready) else {
+            return;
+        };
+        if !v.notes.is_ready() || v.decided().1 < ENOUGH || !v.notes_jobs().0.is_empty() {
+            return;
+        }
+        let root = v.lib.root.clone();
+        let summary = v.notes_report().summary.clone();
+        self.history.keep(&root, summary, &self.store);
+    }
+
     /// Whether the Notes page is open.
     pub fn is_notes_open(&self) -> bool {
         self.notes_open
@@ -49,6 +64,7 @@ impl ImaiApp {
 
     /// Takes in measurements, starts what is wanted, and keeps the results.
     pub(super) fn poll_notes(&mut self, ctx: &egui::Context) {
+        self.history.read(&self.store);
         self.history.poll();
         let Some(v) = &mut self.viewer else { return };
         v.notes.poll(ctx);
@@ -146,6 +162,10 @@ impl ImaiApp {
                 self.notes_open = false;
                 self.open_scorecard();
             }
+            Some(Act::Progress) => {
+                self.notes_open = false;
+                self.open_progress();
+            }
             None => {}
         }
         if !open {
@@ -207,6 +227,9 @@ fn status(
         }
         if ui.link("All the numbers").clicked() {
             *act = Some(Act::Scorecard);
+        }
+        if ui.link("Over the months").clicked() {
+            *act = Some(Act::Progress);
         }
     });
     if let Some(why) = &v.notes.no_finder {

@@ -12,6 +12,7 @@
 //! per session in `notes/history.json`, to show progress.
 
 pub mod assess;
+pub mod progress;
 pub mod report;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};

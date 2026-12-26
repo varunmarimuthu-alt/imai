@@ -81,6 +81,8 @@ impl ImaiApp {
                 self.close_summary();
             } else if self.scorecard.is_some() {
                 self.scorecard = None;
+            } else if self.progress_open {
+                self.progress_open = false;
             } else if self.notes_open {
                 self.notes_open = false;
             } else if self.autopick_open {
@@ -162,7 +164,7 @@ impl ImaiApp {
             self.open_last_pass();
         }
         // These pages cover the photo: nobody decides about one they cannot see.
-        if self.notes_open || self.autopick_open || self.summary.is_some() {
+        if self.notes_open || self.progress_open || self.autopick_open || self.summary.is_some() {
             return;
         }
         self.names_keys(ctx);

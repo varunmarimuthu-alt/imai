@@ -107,6 +107,13 @@ impl ImaiApp {
         {
             self.open_scorecard();
         }
+        if ui
+            .button("Progress")
+            .on_hover_text("Sharp photos and missed focus, month by month")
+            .clicked()
+        {
+            self.open_progress();
+        }
         ui.separator();
         if ui
             .add_enabled(has, menu_item(ctx, "Filters…", Some(&FILTERS)))

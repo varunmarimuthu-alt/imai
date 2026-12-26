@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::models::{Fake, from};
-use common::scene::photo;
+use common::scene::{photo, taken_at};
 use common::{harness_with, pump, wait_ready};
 use egui::Key;
 use egui_kittest::Harness;
@@ -268,5 +268,44 @@ fn the_culling_log_says_what_imai_thought_and_what_the_user_did_and_nothing_priv
     let text = lines.iter().map(ToString::to_string).collect::<String>();
     let folder = root.parent().unwrap().to_string_lossy().into_owned();
     assert!(!text.contains(&folder) && !text.contains("Card"), "{text}");
+    h.state_mut().finish();
+}
+
+#[test]
+fn progress_is_kept_without_opening_field_notes_and_needs_no_folder() {
+    let (_tmp, root) = folder();
+    for i in 0..u32::try_from(PHOTOS).unwrap() {
+        let p = root.join(format!("DSC_{i:04}.JPG"));
+        let dated = taken_at(&std::fs::read(&p).unwrap(), i * 1000);
+        std::fs::write(p, dated).unwrap();
+    }
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = open(&root, settings.path());
+    h.state_mut().settings.notes_when_done = false;
+    h.state_mut().open_progress();
+    h.step();
+    h.step();
+    h.get_by_label_contains("Nothing here yet");
+    h.key_press(Key::Escape);
+    h.step();
+    assert!(!h.state().is_progress_open());
+    all_scored(&mut h);
+    decide(&mut h, 0..PHOTOS);
+    pump(&mut h, |h| {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        !v.notes.is_running() && v.notes_jobs().0.is_empty()
+    });
+    h.state_mut().finish();
+    drop(h);
+    let mut h = harness_with(
+        egui::Theme::Dark,
+        None,
+        Some(settings.path()),
+        from(&Arc::new(Fake::default())),
+    );
+    h.state_mut().open_progress();
+    pump(&mut h, |h| h.query_by_label("Dec 2026").is_some());
+    h.get_by_label_contains("33 % out of focus");
+    h.get_by_label("Size of the animal in the frame");
     h.state_mut().finish();
 }

@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 
+use super::progress::{self, Cut, Tally};
 use imai_cull::book::Decision;
 use imai_cull::scorecard::{Shot, focal_band, iso_stop, shutter_stop};
 use imai_vision::clarity::Verdict;
@@ -195,6 +196,21 @@ pub struct Summary {
     /// How the picks of each moment differ from its rejects ([`quality::choice`]).
     #[serde(default)]
     pub choices: Vec<[f32; 4]>,
+    /// The photos told apart by their settings, for progress over the months.
+    #[serde(default)]
+    pub cuts: Vec<Cut>,
+}
+
+impl Summary {
+    /// Its photos and what became of them.
+    pub fn tally(&self) -> Tally {
+        Tally {
+            told: self.told,
+            sharp: self.sharp,
+            focus: self.focus,
+            movement: self.movement,
+        }
+    }
 }
 
 /// The Field Notes' page.
@@ -267,6 +283,7 @@ pub fn build(photos: &[Photo<'_>], weights: [u32; 4]) -> Report {
     let rating = rating(photos, weights);
     let summary = Summary {
         choices: choices(photos),
+        cuts: cuts(&told),
         score: rating.map(|r| r.score),
         ..summary
     };
@@ -389,6 +406,43 @@ fn on_animal(p: &Photo<'_>) -> Option<(f32, f32)> {
     let (at, [x0, y0, x1, y1]) = (p.focus?, p.seen.animal?);
     let (wide, high) = (x1 - x0, y1 - y0);
     (wide > 0.0 && high > 0.0).then(|| ((at.0 - x0) / wide, (at.1 - y0) / high))
+}
+
+/// How the photos came out by lens, shutter speed, size in the frame and autofocus mode.
+fn cuts(told: &[&Photo<'_>]) -> Vec<Cut> {
+    let mut out: Vec<Cut> = Vec::new();
+    for p in told {
+        let s = p.shot;
+        let of = [
+            s.lens.clone().map(|l| (l, 0)),
+            s.shutter_s.and_then(shutter_stop),
+            size(p).map(progress::size_band),
+            s.af_mode.clone().map(|m| (m, 0)),
+        ];
+        for (by, group) in progress::KINDS.iter().zip(of) {
+            let Some((label, order)) = group else {
+                continue;
+            };
+            let i = out
+                .iter()
+                .position(|c| c.by == *by && c.label == label)
+                .unwrap_or_else(|| {
+                    out.push(Cut {
+                        by: (*by).to_owned(),
+                        label,
+                        order,
+                        tally: Tally::default(),
+                    });
+                    out.len() - 1
+                });
+            let t = &mut out[i].tally;
+            t.told += 1;
+            t.sharp += usize::from(p.seen.verdict == Verdict::Sharp);
+            t.focus += usize::from(is_focus(p.seen.verdict));
+            t.movement += usize::from(is_movement(p.seen.verdict));
+        }
+    }
+    out
 }
 
 fn charts(told: &[&Photo<'_>]) -> Vec<Chart> {

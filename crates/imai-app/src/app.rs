@@ -17,6 +17,7 @@ mod menus;
 mod names;
 mod notes;
 mod passes;
+mod progress;
 mod quit;
 mod saving;
 mod score;
@@ -241,6 +242,9 @@ pub struct ImaiApp {
     keys: crate::ai::KeysFrom,
     /// The second opinion's part of Settings.
     ai_settings: ai::AiSettings,
+    /// The Progress page is open, and what it was worked out from.
+    progress_open: bool,
+    progress: Option<(u64, crate::notes::progress::Progress)>,
     /// What the culling log was last written from.
     logged: Option<[u64; 5]>,
     /// What was learned from confirmed names, for every folder.
@@ -329,6 +333,8 @@ impl ImaiApp {
             notes_open: false,
             notes_shown: false,
             logged: None,
+            progress_open: false,
+            progress: None,
             done_at: None,
             autopick_open: false,
             weights: imai_vision::quality::WEIGHTS,
@@ -380,6 +386,7 @@ impl ImaiApp {
             let root = v.lib.root.clone();
             v.notes.save(&root, &self.store);
         }
+        self.keep_session();
         self.log_cull();
         self.logged = None;
         self.viewer = None;
@@ -649,6 +656,7 @@ impl ImaiApp {
     /// A page or window that asks for the user's attention is open.
     fn is_page_open(&self) -> bool {
         self.notes_open
+            || self.progress_open
             || self.autopick_open
             || self.summary.is_some()
             || self.scorecard.is_some()
@@ -953,6 +961,7 @@ impl eframe::App for ImaiApp {
         self.draw_names_window(&ctx);
         self.poll_notes(&ctx);
         self.draw_notes(&ctx);
+        self.draw_progress(&ctx);
         self.poll_scores(&ctx);
         self.draw_autopick(&ctx);
         if self.show_filters {
@@ -991,6 +1000,7 @@ impl ImaiApp {
                 self.store.save(Some("analysis"), &name, bytes);
             }
         }
+        self.keep_session();
         self.log_cull();
         if let Some(w) = &mut self.import {
             w.finish();
