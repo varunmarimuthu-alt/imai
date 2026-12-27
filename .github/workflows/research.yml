@@ -11,7 +11,7 @@ permissions:
 jobs:
   try:
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -24,11 +24,19 @@ jobs:
           python3 - <<'P'
           import json
           r = json.load(open("photos/photos.json"))
-          want = [p for p in r if p["kind"] == "plain"][:2]
+          names = ["heron", "kingfisher", "shikra", "drongo", "bee-eater", "roller", "langur", "chital", "axis axis", "gaur", "tiger", "elephant", "myna", "bulbul", "barbet", "owl", "eagle"]
+          want, seen = [], set()
+          for p in r:
+              n = next((n for n in names if n in p["file"].lower()), None)
+              if p["kind"] == "plain" and n and n not in seen:
+                  seen.add(n); want.append(p)
+          want = want[:6]
           print([p["file"] for p in want])
           open("try.txt", "w").write("\n".join(f"photos/{p['kind']}/{p['name']}" for p in want) + "\n")
           P
-          export RUSTUP_TOOLCHAIN=stable IMAI_TEST_OLLAMA=qwen3-vl:2b-instruct
-          while read -r f; do
-            IMAI_TEST_PHOTO="$PWD/$f" cargo test -p imai-id --all-features --lib a_real_ollama -- --ignored --nocapture
+          export RUSTUP_TOOLCHAIN=stable
+          for m in 4b 8b; do export IMAI_TEST_OLLAMA=qwen3-vl:$m-instruct
+          while read -r f; do echo "PHOTO $m $f"
+            IMAI_TEST_PHOTO="$PWD/$f" cargo test -p imai-id --all-features --lib a_real_ollama -- --ignored --nocapture || true
           done < try.txt
+          done
