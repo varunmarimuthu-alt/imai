@@ -251,7 +251,7 @@ fn a_picture_and_a_question_are_copied_and_the_answer_is_pasted_back() {
     step(&mut h);
     step(&mut h);
     let picture = copied.iter().find_map(|c| match c {
-        egui::OutputCommand::CopyImage(i) => Some(i.size()),
+        egui::OutputCommand::CopyImage(i) => Some(i.resolution()),
         _ => None,
     });
     let words = copied.iter().find_map(|c| match c {

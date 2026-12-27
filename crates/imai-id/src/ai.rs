@@ -145,7 +145,8 @@ pub const SERVICES: &[Service] = &[
     Service {
         key: "ollama",
         name: "Ollama",
-        base: "http://localhost:11434/v1",
+        // Ollama listens there only, and "localhost" may mean another address first.
+        base: "http://127.0.0.1:11434/v1",
         form: Form::Chat,
         key_variable: "",
         // The kind that answers at once instead of thinking aloud for minutes first.

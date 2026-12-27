@@ -266,6 +266,10 @@ fn closing_in_the_middle_of_a_run_does_not_hang() {
 fn without_the_models_the_window_says_what_to_do() {
     struct Missing;
     impl imai_app::naming::Models for Missing {
+        fn places(&self) -> Result<imai_id::locality::Locality, String> {
+            Err("not installed".into())
+        }
+
         fn engine(&self) -> Result<(imai_id::Engine, imai_id::locality::Locality), String> {
             Err("The species models are not installed.".into())
         }

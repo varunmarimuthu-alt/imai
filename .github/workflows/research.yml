@@ -19,6 +19,7 @@ jobs:
       - run: curl -fsSL https://ollama.com/install.sh | sh
       - run: |
           rustup toolchain install stable --profile minimal
+          (ollama serve > /dev/null 2>&1 &)
           for i in $(seq 30); do curl -s http://localhost:11434/api/version && break; sleep 1; done
           python3 - <<'P'
           import json
