@@ -6,7 +6,8 @@
 //! answer is worth. The name must be a species of an installed list, and it counts as
 //! *identified* only when it agrees with one of the offline guesses, or is given with great
 //! confidence, and is not unusual for the place. Everything else stays *check*, with the
-//! suggestion shown first.
+//! suggestion shown first. A model on the user's own computer never settles a photo: those tried
+//! were at least 95% sure of nearly every wrong name.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
@@ -88,6 +89,11 @@ pub trait SecondOpinion: Sync {
 
     /// Who it is, for the user: "Google Gemini".
     fn name(&self) -> &str;
+
+    /// Whether its answer may settle a photo. If not, it only adds a suggestion.
+    fn settles(&self) -> bool {
+        true
+    }
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -152,6 +158,44 @@ fn find(eng: &Engine, n: &Named) -> Option<(Group, usize)> {
         .iter()
         .filter(|name| !name.is_empty())
         .find_map(|name| eng.find(name))
+}
+
+/// The offline result with `opinion`'s answer taken into account, for what it is worth.
+pub fn hear(
+    eng: &Engine,
+    opinion: &dyn SecondOpinion,
+    local: &Identification,
+    answer: &Answer,
+    priors: &BTreeMap<Group, Vec<f32>>,
+) -> Identification {
+    let who = opinion.name();
+    let weighed = weigh(eng, local, answer, priors, who);
+    if opinion.settles() {
+        return weighed;
+    }
+    // Only a suggestion: Imai's own first guess stays first, the suggestion comes after it.
+    let mut r = if local.best().is_some() {
+        local.clone()
+    } else {
+        weighed.clone()
+    };
+    r.status = Status::Check;
+    let first = answer.species.first();
+    let suggested = first.and_then(|n| find(eng, n)).and_then(|(group, index)| {
+        let guesses = (weighed.subject == Subject::Species(group)).then_some(&weighed.guesses)?;
+        guesses.iter().find(|g| g.index == index).cloned()
+    });
+    let Some(s) = suggested else {
+        r.note = weighed.note;
+        return r;
+    };
+    r.note = format!("{who} suggests {}", s.species.common);
+    if r.subject == weighed.subject && r.guesses.first().is_some_and(|g| g.index != s.index) {
+        r.guesses.retain(|g| g.index != s.index);
+        r.guesses.insert(1, s);
+        r.guesses.truncate(eng.config.top_k);
+    }
+    r
 }
 
 /// The offline result with the second opinion taken into account.

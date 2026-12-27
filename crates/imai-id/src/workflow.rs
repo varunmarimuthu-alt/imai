@@ -5,7 +5,7 @@
 //! being picks, they are in focus, so a moment is settled by its best frame when that frame is
 //! very sure, and by up to three frames together when it is not. Everything runs offline first.
 //! Then, only if the user turned it on, the moments still unsure go to the second opinion, a few
-//! at a time, and each answer is weighed ([`crate::second::weigh`]). A service that is down, out of
+//! at a time, and each answer is weighed ([`crate::second::hear`]). A service that is down, out of
 //! quota or refuses the key costs nothing but the second opinion: the offline answers stand.
 //!
 //! Meant for a worker thread: progress goes to a callback, which can also stop the run.
@@ -24,7 +24,7 @@ use crate::locality::{Locality, PlacePriors};
 use crate::pack::Group;
 use crate::photo::{self, Photo};
 use crate::places::Place;
-use crate::second::{Question, SecondOpinion, weigh};
+use crate::second::{Question, SecondOpinion, hear};
 use crate::taxonomy::Species;
 
 /// A first frame this sure needs no other frame.
@@ -397,7 +397,7 @@ fn ask(
                 Ok(a) => {
                     answered += 1;
                     let m = &mut report.moments[w.index];
-                    m.id = weigh(eng, &m.id, &a, places.priors(w.priors), who.name());
+                    m.id = hear(eng, who, &m.id, &a, places.priors(w.priors));
                     m.by = By::Second;
                     report.settled += usize::from(m.id.status == Status::Identified);
                 }

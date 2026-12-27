@@ -18,7 +18,7 @@ use imai_id::model::{FnModel, Tensor};
 use imai_id::npy::Matrix;
 use imai_id::pack::{DetectorSpec, EncoderSpec, Group};
 use imai_id::photo::Photo;
-use imai_id::second::{Answer, Named, NoAnswer, Question, SecondOpinion, weigh};
+use imai_id::second::{Answer, Named, NoAnswer, Question, SecondOpinion, hear, weigh};
 use imai_id::taxonomy::{Species, Taxonomy};
 use imai_id::workflow::{self, By, Options, Step};
 
@@ -285,6 +285,36 @@ fn an_answer_is_worth_what_the_lists_and_the_place_say() {
         (Status::Check, "Tester sees no animal")
     );
     assert_eq!(r.guesses, local.guesses, "what was known is kept");
+}
+
+#[test]
+fn an_ai_on_this_computer_only_suggests() {
+    struct Here;
+    impl SecondOpinion for Here {
+        fn ask(&self, _: &Question, _: &AtomicBool) -> Result<Answer, NoAnswer> {
+            Err(NoAnswer::Refused("not asked here".into()))
+        }
+        fn name(&self) -> &'static str {
+            "Tester"
+        }
+        fn settles(&self) -> bool {
+            false
+        }
+    }
+    let mut eng = engine();
+    let none = BTreeMap::new();
+    let local = eng
+        .identify(&Rgb::filled(64, 64, [20; 3]), None, &none)
+        .unwrap();
+    let own = local.best().unwrap().species.common.clone();
+    for name in ["Drongo", "Robin", own.as_str()] {
+        let r = hear(&eng, &Here, &local, &says(name, 1.0), &none);
+        assert_eq!(r.status, Status::Check, "however sure it is");
+        assert_eq!(r.best().unwrap().species.common, own, "Imai's stays first");
+        assert_eq!(r.note, format!("Tester suggests {name}"));
+        assert!(r.guesses.iter().take(2).any(|g| g.species.common == name));
+        assert_eq!(r.guesses.len(), local.guesses.len());
+    }
 }
 
 #[test]

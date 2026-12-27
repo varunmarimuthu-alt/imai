@@ -13,7 +13,23 @@ Issue #46; asked for by the owner on 27 December 2026: "Add both and add ollama 
 | Copy the picture and a question for any AI app; find the species in the answer pasted back | `a_picture_and_a_question_are_copied_and_the_answer_is_pasted_back`, `species_are_found_in_what_an_ai_says` |
 | Set Ollama up from Settings: is it there, which model, download | `ollama_downloads_a_model_and_says_how_far_it_is`, `settings_says_when_ollama_is_not_there`, and `a_real_ollama_answers` against a real one |
 
-REAL
+## A real Ollama
+
+Tried on a build machine with Ollama 0.40.26, through Imai's own code: finding it, downloading a model, asking.
+All worked. The answers on clear bird photos from Wikimedia Commons:
+
+| Model | First guess right | Right among its guesses | Time a photo, no graphics card |
+| --- | --- | --- | --- |
+| Qwen3-VL 8B | 2 of 6 | 3 of 6 | 2.5 to 3 min |
+| Qwen3-VL 4B | 0 of 6 (one with the right scientific name) | 1 of 6 more | 1.7 to 2 min |
+| Qwen3-VL 2B | 0 of 2 | 0 of 2 | about 1 min |
+
+Two of the six are African species. Nearly every first guess came with 95% certainty or more, right or wrong. What followed:
+
+- An AI on this computer no longer settles a photo, not even when it agrees: it was shown Imai's guesses, so agreeing says
+  little. Before this, 90% was enough to sort a bird by its word alone.
+  `an_ai_on_this_computer_only_suggests`.
+- The 2B model is no longer offered, and Settings says what to expect.
 
 ## Checklist
 
@@ -29,4 +45,4 @@ REAL
 ## Not tested
 
 - Pasting a picture into each AI app, which is up to the app and the system's clipboard.
-- How often each Ollama model is right on the owner's species.
+- More than eight photos, a graphics card, or the owner's own photos with Ollama.
