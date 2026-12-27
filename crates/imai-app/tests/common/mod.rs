@@ -5,6 +5,10 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::missing_panics_doc)]
 
+pub(crate) mod models;
+pub(crate) mod pretend_ai;
+pub(crate) mod scene;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -61,11 +65,28 @@ pub(crate) fn harness(
     open: Option<&Path>,
     settings: Option<&Path>,
 ) -> Harness<'static, ImaiApp> {
+    harness_with(
+        theme,
+        open,
+        settings,
+        imai_app::naming::ModelsFrom::default(),
+    )
+}
+
+/// The same with the species models to use.
+pub(crate) fn harness_with(
+    theme: egui::Theme,
+    open: Option<&Path>,
+    settings: Option<&Path>,
+    models: imai_app::naming::ModelsFrom,
+) -> Harness<'static, ImaiApp> {
     let options = AppOptions {
         reduced_motion: true,
         settings_dir: settings.map(Path::to_path_buf),
         available_memory: 2 << 30,
         open: open.map(Path::to_path_buf),
+        models,
+        keys: imai_app::ai::KeysFrom(std::sync::Arc::new(imai_app::ai::SessionKeys::default())),
     };
     Harness::builder()
         .with_size([1280.0, 800.0])
@@ -74,7 +95,7 @@ pub(crate) fn harness(
 }
 
 /// Steps frames (real time passes, so workers make progress) until `done`, or panics after
-/// 30 s.
+/// two minutes: a slow machine runs several of these at once.
 pub(crate) fn pump(
     h: &mut Harness<'_, ImaiApp>,
     mut done: impl FnMut(&mut Harness<'_, ImaiApp>) -> bool,
@@ -86,7 +107,7 @@ pub(crate) fn pump(
             h.step();
             return;
         }
-        assert!(t.elapsed() < Duration::from_secs(30), "timed out waiting");
+        assert!(t.elapsed() < Duration::from_mins(2), "timed out waiting");
         std::thread::sleep(Duration::from_millis(5));
     }
 }

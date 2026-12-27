@@ -1,0 +1,303 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The filmstrip.
+
+use egui::epaint::{CornerRadius, Stroke};
+use egui::{Color32, Pos2, Rect, Sense, Ui, Vec2};
+
+use super::Viewer;
+use crate::library::Kind;
+use crate::pipeline::{self, Level};
+use crate::session::{self, Decision};
+use crate::theme::{self, UNIT, tokens};
+
+impl Viewer {
+    /// The filmstrip: the current photo centred, decision borders, JPEG and Pre-capture badges.
+    /// Only the visible cells are drawn and decoded.
+    #[allow(clippy::too_many_lines, clippy::many_single_char_names)] // one drawing, top to bottom
+    pub fn filmstrip(&mut self, ui: &mut Ui, reduced_motion: bool) -> Option<usize> {
+        let p = theme::current(ui.ctx());
+        let rect = ui.available_rect_before_wrap();
+        // Leave the top edge to the strip's resize grip.
+        let mut hit = rect;
+        hit.min.y += edge_grip(ui);
+        let response = ui.allocate_rect(rect, Sense::hover());
+        let response = response.union(ui.interact(hit, response.id.with("hit"), Sense::click()));
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, CornerRadius::ZERO, p.surface);
+        let order = self.order().to_vec();
+        let n = order.len();
+        if n == 0 {
+            self.visible.clear();
+            if !self.lib.photos.is_empty() {
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("No photos match “{}”", self.filter.name()),
+                    egui::FontId::proportional(tokens::SIZE_SMALL),
+                    p.text2,
+                );
+            }
+            return None;
+        }
+        // The current photo's place in the shown order (where it would be, if filtered out).
+        let pos = pipeline::position_in(&order, self.cur).min(n - 1);
+        let cell_h = rect.height() - 2.0 * UNIT;
+        let cell_w = (cell_h * 1.5).round();
+        let gap = UNIT;
+        let step = cell_w + gap;
+        #[allow(clippy::cast_precision_loss)] // indices far below 2^24
+        let target = pos as f32 * step + cell_w / 2.0 - rect.width() / 2.0;
+        if reduced_motion || (target - self.strip_offset).abs() > rect.width() * 3.0 {
+            self.strip_offset = target;
+        } else {
+            let d = target - self.strip_offset;
+            self.strip_offset += d * 0.35;
+            if d.abs() > 0.5 {
+                ui.ctx().request_repaint();
+            } else {
+                self.strip_offset = target;
+            }
+        }
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let first = ((self.strip_offset / step).floor().max(0.0)) as usize;
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let last =
+            (((self.strip_offset + rect.width()) / step).ceil().max(0.0) as usize + 1).min(n);
+        // Decode a little beyond the edges so scrolling shows thumbnails at once.
+        // Decode around the shown cells: the photos in them, not those the filter hides.
+        let lo = first.saturating_sub(4).min(n);
+        let hi = (last + 4).min(n).max(lo);
+        self.visible = order[lo..hi].to_vec();
+        let mut clicked = None;
+        self.strip_area = Some((rect, None));
+        for (i, &idx) in order.iter().enumerate().take(last).skip(first) {
+            let Some(photo) = self.lib.photos.get(idx).cloned() else {
+                break;
+            };
+            #[allow(clippy::cast_precision_loss)]
+            let x = rect.min.x + i as f32 * step - self.strip_offset;
+            let cell =
+                Rect::from_min_size(Pos2::new(x, rect.min.y + UNIT), Vec2::new(cell_w, cell_h));
+            painter.rect_filled(cell, CornerRadius::same(tokens::RADIUS / 2), p.bg);
+            if i == pos {
+                self.strip_area = Some((rect, Some(cell)));
+            }
+            if let Some(t) = self.textures.get((photo.id, Level::Thumb)) {
+                let s = t.resolution_vec2();
+                let k = (cell.width() / s.x).min(cell.height() / s.y);
+                let r = Rect::from_center_size(cell.center(), s * k);
+                painter.image(
+                    t.id(),
+                    r,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            let marks = self.cull.marks(&photo);
+            let decision = marks.decision;
+            let border = match decision {
+                Some(Decision::Pick) => Some(tokens::PICK),
+                Some(Decision::Reject) => Some(tokens::REJECT),
+                None => None,
+            };
+            if let Some(c) = border {
+                painter.rect_stroke(
+                    cell,
+                    CornerRadius::same(tokens::RADIUS / 2),
+                    Stroke::new(3.0, c),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if decision == Some(Decision::Reject) {
+                painter.rect_filled(
+                    cell.shrink(3.0),
+                    CornerRadius::same(tokens::RADIUS / 2),
+                    Color32::from_black_alpha(90),
+                );
+            }
+            // Stars and label along the bottom edge.
+            if marks.rating > 0 || marks.label.is_some() {
+                let mut x = cell.min.x + UNIT / 2.0;
+                let y = cell.max.y - UNIT / 2.0 - 12.0;
+                if let Some(l) = marks.label {
+                    let c = theme::label_colour(l);
+                    painter.circle_filled(Pos2::new(x + 6.0, y + 6.0), 5.0, c);
+                    painter.circle_stroke(
+                        Pos2::new(x + 6.0, y + 6.0),
+                        5.0,
+                        Stroke::new(1.0, Color32::from_black_alpha(160)),
+                    );
+                    x += 15.0;
+                }
+                if marks.rating > 0 {
+                    let font = egui::FontId::proportional(11.0);
+                    let galley =
+                        painter.layout_no_wrap(session::stars(marks.rating), font, Color32::WHITE);
+                    let r =
+                        Rect::from_min_size(Pos2::new(x, y), galley.size() + Vec2::new(6.0, 1.0));
+                    painter.rect_filled(r, CornerRadius::same(3), Color32::from_black_alpha(170));
+                    painter.galley(r.min + Vec2::new(3.0, 0.0), galley, Color32::WHITE);
+                }
+            }
+            // Bottom right the quality score, on the accent colour; until it is known, the
+            // sharpness on black. The best frame of a moment in amber top right, soft frames
+            // marked; a line under a burst's frames, broken between moments.
+            let place = self.analysis.place(idx).cloned().unwrap_or_default();
+            let quality = self.quality(idx).map(|q| q.0);
+            if let Some(score) = quality.or(place.score) {
+                let font = egui::FontId::proportional(11.0);
+                let galley = painter.layout_no_wrap(score.to_string(), font, Color32::PLACEHOLDER);
+                let size = galley.size() + Vec2::new(6.0, 1.0);
+                let r = Rect::from_min_size(
+                    Pos2::new(
+                        cell.max.x - UNIT / 2.0 - size.x,
+                        cell.max.y - UNIT / 2.0 - 12.0,
+                    ),
+                    size,
+                );
+                let (fill, ink) = if quality.is_some() {
+                    (p.accent, theme::on_accent(&p))
+                } else {
+                    (Color32::from_black_alpha(170), Color32::WHITE)
+                };
+                painter.rect_filled(r, CornerRadius::same(3), fill);
+                painter.galley(r.min + Vec2::new(3.0, 0.0), galley, ink);
+            }
+            let tag = if place.marks.suggested {
+                Some(("Best focus", tokens::SUGGEST, Color32::BLACK))
+            } else if place.marks.soft {
+                Some(("Soft", Color32::from_black_alpha(170), Color32::WHITE))
+            } else {
+                None
+            };
+            if let Some((text, fill, ink)) = tag {
+                let font = egui::FontId::proportional(10.0);
+                let galley = painter.layout_no_wrap(text.to_owned(), font, ink);
+                let size = galley.size() + Vec2::new(6.0, 2.0);
+                let r = Rect::from_min_size(
+                    Pos2::new(cell.max.x - UNIT / 2.0 - size.x, cell.min.y + UNIT / 2.0),
+                    size,
+                );
+                painter.rect_filled(r, CornerRadius::same(3), fill);
+                painter.galley(r.min + Vec2::new(3.0, 1.0), galley, ink);
+            }
+            if self.flagged_last.contains(&idx) {
+                // Flagged by the last pass: a dashed red frame.
+                let r = cell.expand(1.0);
+                let corners = [
+                    r.left_top(),
+                    r.right_top(),
+                    r.right_bottom(),
+                    r.left_bottom(),
+                    r.left_top(),
+                ];
+                painter.extend(egui::Shape::dashed_line(
+                    &corners,
+                    Stroke::new(2.0, tokens::REJECT),
+                    6.0,
+                    4.0,
+                ));
+            }
+            if place.marks.suggested {
+                painter.rect_stroke(
+                    cell.shrink(1.0),
+                    CornerRadius::same(tokens::RADIUS / 2),
+                    Stroke::new(1.5, tokens::SUGGEST),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if let Some(b) = place.burst {
+                let next = order.get(i + 1).and_then(|&n| self.analysis.place(n));
+                let same_moment =
+                    next.is_some_and(|n| n.burst == Some(b) && n.moment == place.moment);
+                let same_burst = next.is_some_and(|n| n.burst == Some(b));
+                let right = if same_moment {
+                    cell.max.x + gap
+                } else {
+                    cell.max.x
+                };
+                let y = cell.max.y + UNIT / 2.0;
+                painter.line_segment(
+                    [Pos2::new(cell.min.x, y), Pos2::new(right, y)],
+                    Stroke::new(2.0, p.accent.gamma_multiply(0.7)),
+                );
+                // Between two moments of one burst: a short tick, so the burst still reads as one.
+                if same_burst && !same_moment {
+                    let x = cell.max.x + gap / 2.0;
+                    painter.line_segment(
+                        [Pos2::new(x, y - 3.0), Pos2::new(x, y + 3.0)],
+                        Stroke::new(1.5, p.accent.gamma_multiply(0.7)),
+                    );
+                }
+            }
+            if idx == self.cur {
+                painter.rect_stroke(
+                    cell.expand(2.0),
+                    CornerRadius::same(tokens::RADIUS / 2 + 2),
+                    Stroke::new(2.0, p.accent),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            // Badges.
+            let mut bx = cell.min.x + UNIT / 2.0;
+            let pre = photo.meta.as_ref().is_some_and(|m| m.pre_capture);
+            for (show, text) in [
+                (photo.kind == Kind::Jpeg, "JPEG"),
+                (pre, "Pre-capture"),
+                (self.is_auto(idx), "Auto"),
+            ] {
+                if !show {
+                    continue;
+                }
+                let font = egui::FontId::proportional(10.0);
+                let galley = painter.layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+                let r = Rect::from_min_size(
+                    Pos2::new(bx, cell.min.y + UNIT / 2.0),
+                    galley.size() + Vec2::new(6.0, 2.0),
+                );
+                let fill = if text == "Pre-capture" {
+                    tokens::SUGGEST.gamma_multiply(0.9)
+                } else {
+                    Color32::from_black_alpha(170)
+                };
+                painter.rect_filled(r, CornerRadius::same(3), fill);
+                painter.galley(r.min + Vec2::new(3.0, 1.0), galley, Color32::WHITE);
+                bx = r.max.x + 3.0;
+            }
+            if response.clicked()
+                && let Some(pos) = response.interact_pointer_pos()
+                && cell.contains(pos)
+            {
+                clicked = Some(idx);
+            }
+        }
+        // Wheel over the filmstrip steps through photos.
+        if response.hovered() {
+            let s = ui.input(|i| i.smooth_scroll_delta);
+            let d = if s.x.abs() > s.y.abs() { -s.x } else { -s.y };
+            let at = pipeline::position_in(&order, self.cur);
+            let here = order.get(at) == Some(&self.cur);
+            if d > 10.0 {
+                clicked = order.get(if here { at + 1 } else { at }).copied();
+            } else if d < -10.0 {
+                clicked = at.checked_sub(1).and_then(|p| order.get(p)).copied();
+            }
+        }
+        clicked
+    }
+}
+
+/// How far from a panel's edge its resize grip reaches; clicks there are left to the grip.
+pub(super) fn edge_grip(ui: &Ui) -> f32 {
+    ui.style().interaction.resize_grab_radius_side + 1.0
+}

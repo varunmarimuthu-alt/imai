@@ -350,6 +350,9 @@ pub fn import(
                 };
                 match copy_one(&work, &f.path, &rel) {
                     Ok((dest, hash, from_disk)) => {
+                        // The backup takes the working copy's final name (it may have been
+                        // numbered to avoid a different file), as a later retry does.
+                        let backup_rel = PathBuf::from(&dest);
                         report.imported += 1;
                         report.verified_from_disk += usize::from(from_disk);
                         record.files.push(Imported {
@@ -362,7 +365,7 @@ pub fn import(
                             backed_up: false,
                         });
                         if let Some(b) = &backup {
-                            match copy_one(b, &f.path, &rel) {
+                            match copy_one(b, &f.path, &backup_rel) {
                                 Ok(_) => {
                                     report.backed_up += 1;
                                     if let Some(last) = record.files.last_mut() {
