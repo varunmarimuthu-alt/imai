@@ -108,7 +108,11 @@ pub(crate) fn pump(
             h.step();
             return;
         }
-        assert!(t.elapsed() < Duration::from_mins(4), "timed out waiting");
+        assert!(
+            t.elapsed() < Duration::from_mins(4),
+            "timed out waiting: {}",
+            standing(h)
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -121,4 +125,21 @@ pub(crate) fn wait_ready(h: &mut Harness<'_, ImaiApp>) {
             .as_mut()
             .is_some_and(|v| v.ready && v.busy() == 0 && v.current_screen_ready())
     });
+}
+
+/// Where everything in the background stands, to see what a test waited for in vain.
+fn standing(h: &Harness<'_, ImaiApp>) -> String {
+    let Some(v) = &h.state().viewer else {
+        return "no folder open".into();
+    };
+    format!(
+        "read {}, measured {}, scored {:?}, scoring {}, complete {}, decoding {}, still for {:?}",
+        v.ready,
+        v.analysis.complete(),
+        v.scored(),
+        v.notes.is_running(),
+        v.scores_complete(),
+        v.busy(),
+        v.looked_at_for()
+    )
 }
