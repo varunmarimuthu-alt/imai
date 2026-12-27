@@ -227,21 +227,38 @@ impl ImaiApp {
             #[allow(clippy::cast_possible_truncation, clippy::float_cmp)] // points
             let of = (area.x as i32, area.y as i32, unfolded.len());
             if self.fit.of != of {
+                // Small text is on screen already; larger only where there is room to spare.
+                let small = lay_out(ui, rows, area.x, tokens::SIZE_SMALL).height;
+                let more = (tokens::SIZE_BODY / tokens::SIZE_SMALL).powi(2) * 1.1;
+                let roomy = small * more < bodies * o.1 / shares;
                 self.fit = Fit {
                     of,
                     need: 0.0,
-                    size: tokens::SIZE_BODY,
+                    size: if roomy {
+                        tokens::SIZE_BODY
+                    } else {
+                        tokens::SIZE_SMALL
+                    },
                 };
             }
             let share = bodies * o.1 / shares;
             let most = bodies - (many - 1.0) * LEAST;
             // Smaller text first; then more room, from the other two; then smaller still.
             let limit = share.max(self.fit.need).min(most);
+            let fits = |size: f32, height: f32| {
+                height < if size > TEXT_SMALL { limit } else { most } || size <= TEXT_LEAST
+            };
             let mut size = self.fit.size;
             let mut l = lay_out(ui, rows, area.x, size);
-            while l.height + 1.0 > if size > TEXT_SMALL { limit } else { most } && size > TEXT_LEAST
-            {
-                size -= 0.5;
+            if !fits(size, l.height) {
+                // Each new size means drawing every letter anew, so the first is a good guess:
+                // text half as large takes about a quarter of the room.
+                let guess = size * (limit / l.height).sqrt();
+                size = (guess.ceil().min(size) - 1.0).max(TEXT_LEAST);
+                l = lay_out(ui, rows, area.x, size);
+            }
+            while !fits(size, l.height) {
+                size -= 1.0;
                 l = lay_out(ui, rows, area.x, size);
             }
             self.fit.size = size;
