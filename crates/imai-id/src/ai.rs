@@ -997,7 +997,7 @@ mod tests {
         let began = Instant::now();
         let a = ai.ask(&q, &GO_ON).unwrap();
         println!("{:.0} s: {a:?}", began.elapsed().as_secs_f32());
-        assert!(!a.species.is_empty());
+        assert_ne!(a.species.len(), 0);
     }
 
     #[test]
