@@ -75,6 +75,8 @@ pub struct Settings {
     pub panels: BTreeMap<String, PanelState>,
     /// The last folder saved to, offered first next time.
     pub last_output: Option<String>,
+    /// Each shoot's keepers get a folder of their own in here.
+    pub keepers_home: Option<String>,
     /// The last folder opened.
     pub last_input: Option<String>,
     /// The folders of the searchable library.
@@ -123,6 +125,8 @@ pub struct Settings {
     pub score: bool,
     /// Field Notes open by themselves once every photo is decided.
     pub notes_when_done: bool,
+    /// When culling is done, the keepers are saved and sorting is offered by itself.
+    pub finish_by_itself: bool,
     /// The score's weights follow the user's picks.
     pub score_learns: bool,
     /// The models may run on the graphics card.
@@ -209,6 +213,7 @@ impl Default for Settings {
             auto_advance: true,
             panels: BTreeMap::new(),
             last_output: None,
+            keepers_home: None,
             last_input: None,
             library: Vec::new(),
             save_mode: imai_cull::worker::SaveMode::Live,
@@ -233,6 +238,7 @@ impl Default for Settings {
             learn: true,
             score: true,
             notes_when_done: true,
+            finish_by_itself: true,
             score_learns: false,
             graphics_card: true,
             autopick: false,

@@ -145,7 +145,11 @@ impl ImaiApp {
         self.settings.naming_place = place;
         match act {
             Some(Act::Start { again }) => self.name_picks(ctx, again),
-            Some(Act::Stop) => v.names.stop(),
+            Some(Act::Stop) => {
+                v.names.stop();
+                // Nothing is sorted by itself after that.
+                self.finish.step = None;
+            }
             Some(Act::Confirm(n)) => {
                 w.typed.clear();
                 v.confirm_name(n);

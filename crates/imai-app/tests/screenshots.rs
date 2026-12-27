@@ -349,6 +349,7 @@ fn screenshots_of_both_themes() {
             h.step();
         }
 
+        h.state_mut().settings.finish_by_itself = false;
         // Save keepers: the summary.
         h.state_mut().save_now();
         let t = Instant::now();
@@ -724,4 +725,43 @@ fn showcase_search() {
         shown.is_some_and(|f| l.pictures.len() == f.1.len())
     });
     save(&mut h, "showcase-7-search.png");
+}
+
+/// The question at the end of a cull.
+#[test]
+#[ignore = "needs a GPU or a software Vulkan driver"]
+fn the_question_at_the_end() {
+    let f = common::make_folder(8);
+    let settings = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let options = AppOptions {
+        reduced_motion: true,
+        settings_dir: Some(settings.path().to_path_buf()),
+        available_memory: 2 << 30,
+        open: Some(f.root.clone()),
+        ..AppOptions::default()
+    };
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_theme(egui::Theme::Dark)
+        .wgpu()
+        .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()));
+    common::wait_ready(&mut h);
+    h.state_mut().settings.keepers_home = Some(home.path().to_string_lossy().into_owned());
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    for i in 0..3 {
+        v.go(i);
+        v.decide(Some(imai_app::session::Decision::Pick), false);
+    }
+    h.state_mut().save_now();
+    common::pump(&mut h, |h| h.state().is_notes_open());
+    // The list of skipped files.
+    h.key_press(egui::Key::Escape);
+    h.step();
+    save(&mut h, "finish-1-notes.png");
+    h.key_press(egui::Key::Escape);
+    common::pump(&mut h, |h| {
+        h.state().finish_step() == Some(imai_app::app::finish::Step::Ask)
+    });
+    save(&mut h, "finish-2-question.png");
 }

@@ -63,6 +63,11 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **When culling is done, Imai does the rest.** Once every photo is decided (or with Ctrl+S if you leave
+  some), the keepers are saved, Field Notes open with "Done" and how many were saved, and one
+  question follows: start sorting into species folders, or stop here. Can be turned off in Settings.
+- **Asked only once where keepers go.** Every shoot then gets a folder of its own in there, named by its
+  date and folder, such as "2026-12-26 Kabini".
 - **Search my photos (Ctrl+J).** Add the folders where you keep your photos, then type what you are
   looking for: "kingfisher in flight", "two elephants". Imai looks through the folders once, on
   this computer, while you are not culling; the names of your species folders help. A click opens

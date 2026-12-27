@@ -14,6 +14,18 @@ import card (optional) ──▶ open folder / card ──▶ read every file �
        (Part 4)                 (Part 3)            (imai-raw)       (Part 3-5)  (Part 3-4)   (grows later)
 ```
 
+**The end of a cull** (as the owner set it out on 2026-12-27; `app/finish.rs`):
+
+```
+every photo decided ──▶ keepers saved ──▶ "Done", Field Notes ──▶ sort? ──▶ name, then sort into folders
+ (or Save keepers)       by itself                                  └─▶ stop here: only culled
+```
+
+It waits a moment and a half, as the last decision may be taken back; it runs once a folder; Autopick's
+choices end a cull only with Save keepers. Those Imai is not sure of go to `To name`, and what the
+user names in the Names window afterwards is sorted when it is closed. A save that went wrong is
+shown before anything else.
+
 ## 0. Import a card (optional, Part 4)
 
 File → Import card (Ctrl+I) copies a card to a working folder before culling, for those who
@@ -102,8 +114,9 @@ them back.
 
 ## 4. Save (Parts 3–4)
 
-The first decision asks for the output folder (closing the chooser keeps the marks and shows a
-banner until one is chosen). From then on one writer thread per output folder
+The very first decision asks where keepers go, once; every shoot then gets a new folder in there, called
+by its date and folder name ("(2)" is added if there is one already). Closing the chooser keeps the
+marks and shows a banner until a folder is chosen; Output folder… chooses another for one shoot. From then on one writer thread per output folder
 (`imai_cull::worker`) makes the folder match the marks:
 
 - **As I cull** (default): each change is copied at once. **When I save** (Settings → Saving):
@@ -198,8 +211,8 @@ Its photos are marked "Auto" until you decide them yourself. One Ctrl+Z takes it
 
 ## 5b. Field Notes
 
-Worked out behind the culling, and ready when it ends: it opens once, when every photo is
-decided or the picks are saved (Settings can turn that off), and with Ctrl+T at any time. Nothing is measured while a
+Worked out behind the culling, and ready when it ends: it opens once, when the keepers have been
+saved (Settings can turn that off), and with Ctrl+T at any time. Nothing is measured while a
 photo loads or the user is moving through the photos. The scorecard says what was kept; Field Notes says why the
 rest was lost and what to try next.
 

@@ -198,7 +198,11 @@ impl ImaiApp {
                 None => "Marks are kept but not copied yet: choose where to save them.".to_owned(),
             };
             if banner(ui, &p, tokens::SUGGEST, &text, Some("Choose output folder")) {
-                self.choose(Purpose::Save);
+                if self.settings.keepers_home.is_some() {
+                    self.choose(Purpose::Save);
+                } else {
+                    self.choose(Purpose::Home);
+                }
             }
         }
         let Some(v) = &self.viewer else { return };

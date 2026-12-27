@@ -16,11 +16,13 @@ impl ImaiApp {
     pub(super) fn choose(&mut self, purpose: Purpose) {
         let start = match purpose {
             Purpose::Save => self.settings.last_output.clone(),
+            Purpose::Home => self.settings.keepers_home.clone(),
             Purpose::Open | Purpose::Card => self.settings.last_input.clone(),
             // Where the sorted keepers are, most likely.
             Purpose::Library => {
                 let s = &self.settings;
-                s.library.last().or(s.last_output.as_ref()).cloned()
+                let home = s.keepers_home.as_ref().or(s.last_output.as_ref());
+                s.library.last().or(home).cloned()
             }
             Purpose::Import(t) => self
                 .import
@@ -32,14 +34,21 @@ impl ImaiApp {
         self.picker = Some(Picker::new(purpose, start, self.settings.recursive));
     }
 
-    /// Ctrl+S: choose an output folder if there is none; otherwise make it match the marks now
-    /// (batch mode's save, and a catch-up in live mode).
+    /// Ctrl+S: makes the output folder match the marks now and goes on to the end of the cull
+    /// (`finish`), or only saves, with a summary, if that has been or is turned off.
     pub(super) fn start_save_dialog(&mut self) {
         let Some(v) = &mut self.viewer else {
             "Open a folder first.".clone_into(&mut self.status);
             return;
         };
         if self.summary.is_some() || v.cull.save_progress().is_some() {
+            return;
+        }
+        if self.settings.finish_by_itself {
+            if self.finish.step.is_none() {
+                self.finish.ran |= v.decided().1 >= v.len();
+                self.begin_finish();
+            }
             return;
         }
         if v.cull.output().is_none() {
@@ -59,7 +68,7 @@ impl ImaiApp {
         if self
             .picker
             .as_ref()
-            .is_some_and(|p| p.purpose == Purpose::Save)
+            .is_some_and(|p| matches!(p.purpose, Purpose::Save | Purpose::Home))
         {
             self.picker = None;
         }
@@ -189,7 +198,15 @@ impl ImaiApp {
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if picker.purpose == Purpose::Library {
+                    if picker.purpose == Purpose::Home {
+                        ui.label(
+                            RichText::new(
+                                "Asked once. Every shoot gets a folder of its own in here.",
+                            )
+                            .small()
+                            .color(p.text2),
+                        );
+                    } else if picker.purpose == Purpose::Library {
                         ui.label(
                             RichText::new("Its subfolders are searched too.")
                                 .small()
@@ -246,6 +263,7 @@ impl ImaiApp {
                     self.open_path(dir);
                 }
                 Purpose::Save => self.start_save(ctx, &dir),
+                Purpose::Home => self.set_keepers_home(&dir),
                 Purpose::Library => self.add_to_library(ctx, &dir),
                 Purpose::Import(target) => {
                     if let Some(w) = &mut self.import {
@@ -366,6 +384,10 @@ impl ImaiApp {
     /// Closing the Saved summary of a save that ran to the end shows Field Notes, unless
     /// they were read already: culling is done.
     pub(super) fn close_summary(&mut self) {
+        if self.finish.step == Some(super::finish::Step::Saving) {
+            self.after_saving();
+            return;
+        }
         let finished = self.summary.take().is_some_and(|s| !s.stopped && !s.sorted);
         if finished && self.settings.notes_when_done && !self.notes_shown {
             self.open_notes();

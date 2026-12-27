@@ -95,6 +95,9 @@ fn field_notes_open_once_when_every_photo_is_decided() {
     h.get_by_label_contains("Field Notes");
     decide(&mut h, PHOTOS - 1..PHOTOS);
     assert!(!h.state().is_notes_open(), "not in the middle of a key");
+    // Asked once more where to save; Field Notes come without it too.
+    pump(&mut h, |h| h.state().picker_purpose().is_some());
+    h.key_press(Key::Escape);
     pump(&mut h, |h| h.state().is_notes_open());
     h.step();
     h.step();

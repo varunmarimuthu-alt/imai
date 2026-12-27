@@ -20,6 +20,7 @@ impl ImaiApp {
         let mut s = self.settings.clone();
         let mut motion = self.motion_pref;
         let mut reset_panels = false;
+        let mut choose_home = false;
         let used = self.viewer.as_ref().map(|_| ());
         self.show_settings = floating(ctx, SETTINGS_TITLE, &icon, anchor, |ui| {
             // Taller than a small window: the sections scroll.
@@ -77,6 +78,18 @@ impl ImaiApp {
                             ui.end_row();
                         });
                     section(ui, &p, "Saving");
+                    ui.checkbox(
+                        &mut s.finish_by_itself,
+                        "When every photo is decided: save, then offer to sort",
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("Keepers folder");
+                        let home = s.keepers_home.as_deref().unwrap_or("not chosen yet");
+                        if ui.button("Change…").clicked() {
+                            choose_home = true;
+                        }
+                        ui.add(egui::Label::new(RichText::new(home).small()).truncate());
+                    });
                     egui::Grid::new("settings-saving")
                         .num_columns(2)
                         .spacing(Vec2::new(3.0 * UNIT, UNIT))
@@ -286,6 +299,9 @@ impl ImaiApp {
             // A key typed and not saved is not kept.
             self.ai_settings = ai::AiSettings::default();
             self.learning_settings = learning::LearningSettings::default();
+        }
+        if choose_home {
+            self.choose(crate::picker::Purpose::Home);
         }
         if reset_panels {
             s.panels.clear();

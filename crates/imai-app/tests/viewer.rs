@@ -99,7 +99,7 @@ fn keyboard_navigation_decisions_undo_and_auto_advance() {
     // The first decision asks where keepers go; closing it keeps the marks.
     assert_eq!(
         h.state().picker_purpose(),
-        Some(imai_app::picker::Purpose::Save)
+        Some(imai_app::picker::Purpose::Home)
     );
     h.key_press(egui::Key::Escape);
     h.step();
@@ -349,6 +349,7 @@ fn choosing_the_output_copies_picks_with_sidecars_into_picks() {
         .count();
     assert_eq!(copied, 3);
     assert_eq!(v.cull.failures, Vec::<String>::new());
+    h.state_mut().settings.finish_by_itself = false;
     // Saving now (Ctrl+S) finds everything there and shows the summary.
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
     pump(&mut h, |h| {
@@ -543,6 +544,7 @@ fn another_folder_does_not_open_while_keepers_are_being_saved() {
         !out.path().join("Picks").exists(),
         "batch mode copies nothing until Save"
     );
+    h.state_mut().settings.finish_by_itself = false;
     // Save starts the batch save; until its report is read, the folder stays open.
     h.state_mut().save_now();
     assert!(h.state().is_saving());

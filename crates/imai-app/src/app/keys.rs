@@ -99,6 +99,8 @@ impl ImaiApp {
                 self.scorecard = None;
             } else if self.search.open {
                 self.search.open = false;
+            } else if self.is_asking_to_sort() {
+                self.stop_here();
             } else if self.progress_open {
                 self.progress_open = false;
             } else if self.notes_open {
@@ -187,6 +189,7 @@ impl ImaiApp {
             || self.search.open
             || self.autopick_open
             || self.summary.is_some()
+            || self.is_asking_to_sort()
         {
             return;
         }

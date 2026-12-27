@@ -494,35 +494,76 @@ impl Cull {
         must_exist: bool,
         repaint: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
+        let out = output.to_path_buf();
+        self.attach_to(input, repaint, move || {
+            if must_exist && !out.is_dir() {
+                Err(unavailable(&out))
+            } else {
+                Ok(out)
+            }
+        })
+    }
+
+    /// Opens a new folder for this shoot in `home`, called `name`, or "name (2)" if there is one
+    /// already: another shoot's keepers are never mixed with these.
+    ///
+    /// # Errors
+    /// As for [`Self::attach`].
+    pub fn attach_new(
+        &mut self,
+        input: &Path,
+        home: &Path,
+        name: &str,
+        repaint: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
+        let (home, name) = (home.to_path_buf(), name.to_owned());
+        self.attach_to(input, repaint, move || {
+            // A drive that is not plugged in is not made up for.
+            if !home.is_dir() {
+                return Err(unavailable(&home));
+            }
+            let names = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name} ({n})")));
+            names
+                .map(|n| home.join(n))
+                .find(|p| p.symlink_metadata().is_err())
+                .ok_or_else(|| unavailable(&home))
+        })
+    }
+
+    /// Opens the folder that `place` finds, which runs off the UI thread too.
+    fn attach_to(
+        &mut self,
+        input: &Path,
+        repaint: Arc<dyn Fn() + Send + Sync>,
+        place: impl FnOnce() -> Result<PathBuf, Unavailable> + Send + 'static,
+    ) -> Result<(), String> {
         if self.saving.is_some() {
             return Err("wait for the save to finish before changing the output folder".into());
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let (input, out) = (input.to_path_buf(), output.to_path_buf());
+        let input = input.to_path_buf();
         let (mode, settings) = (self.mode, self.settings());
         let r2 = Arc::clone(&repaint);
         std::thread::Builder::new()
             .name("imai-cull-open".into())
             .spawn(move || {
+                let out = match place() {
+                    Ok(out) => out,
+                    Err((out, e)) => {
+                        let _ = tx.send((out, Err(e)));
+                        repaint();
+                        return;
+                    }
+                };
                 // A writer for this folder still finishing (the folder was closed a moment
                 // ago) must be done before a new one reads the session.
                 closers::wait_for(&out);
-                let started = if must_exist && !out.is_dir() {
-                    Err(imai_cull::worker::StartError {
-                        user: format!("{} is not available", out.display()),
-                        log: "the output folder is not available".to_owned(),
-                    })
-                } else {
-                    CullWorker::start(&input, &out, mode, settings, r2)
-                };
-                let _ = tx.send(started);
+                let started = CullWorker::start(&input, &out, mode, settings, r2);
+                let _ = tx.send((out, started));
                 repaint();
             })
             .map_err(|e| e.to_string())?;
-        self.attaching = Some(Attaching {
-            output: output.to_path_buf(),
-            rx,
-        });
+        self.attaching = Some(Attaching { rx });
         Ok(())
     }
 
@@ -539,8 +580,9 @@ impl Cull {
     /// Takes in a finished `attach`.
     fn finish_attach(&mut self, photos: &[Photo]) {
         let Some(a) = &self.attaching else { return };
-        let Ok(started) = a.rx.try_recv() else { return };
-        let output = a.output.clone();
+        let Ok((output, started)) = a.rx.try_recv() else {
+            return;
+        };
         self.attaching = None;
         match started {
             Ok((worker, doc)) => {
@@ -966,10 +1008,20 @@ impl Cull {
 
 /// An output folder being opened on a worker thread.
 struct Attaching {
-    output: PathBuf,
-    rx: std::sync::mpsc::Receiver<
-        Result<(CullWorker, imai_cull::ledger::SessionDoc), imai_cull::worker::StartError>,
-    >,
+    rx: std::sync::mpsc::Receiver<(PathBuf, Started)>,
+}
+
+type Started = Result<(CullWorker, imai_cull::ledger::SessionDoc), imai_cull::worker::StartError>;
+
+/// A folder that is not there, and what to say about it.
+type Unavailable = (PathBuf, imai_cull::worker::StartError);
+
+fn unavailable(dir: &Path) -> Unavailable {
+    let e = imai_cull::worker::StartError {
+        user: format!("{} is not available", dir.display()),
+        log: "the output folder is not available".to_owned(),
+    };
+    (dir.to_path_buf(), e)
 }
 
 /// Writers that are finishing after their folder was closed or another output chosen.

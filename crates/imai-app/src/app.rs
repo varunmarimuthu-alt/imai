@@ -11,6 +11,7 @@
 
 mod about;
 mod ai;
+pub mod finish;
 mod keys;
 mod learning;
 mod menus;
@@ -261,6 +262,10 @@ pub struct ImaiApp {
     notes_open: bool,
     /// Field Notes were shown for this folder once everything was decided or saved.
     notes_shown: bool,
+    /// The end of the cull.
+    finish: finish::Finish,
+    /// Wakes the window from a worker.
+    repaint: std::sync::Arc<dyn Fn() + Send + Sync>,
     /// When the last photo was decided.
     done_at: Option<Instant>,
     /// The Autopick window is open.
@@ -339,6 +344,8 @@ impl ImaiApp {
             learning_settings: learning::LearningSettings::default(),
             notes_open: false,
             notes_shown: false,
+            finish: finish::Finish::default(),
+            repaint: repaint_fn(ctx),
             logged: None,
             progress_open: false,
             progress: None,
@@ -402,6 +409,7 @@ impl ImaiApp {
         self.viewer = None;
         self.notes_open = false;
         self.notes_shown = false;
+        self.finish = finish::Finish::default();
         self.done_at = None;
         self.autopick_open = false;
         self.scored = None;
@@ -515,7 +523,7 @@ impl ImaiApp {
             // The first mark without an output folder asks for one, once per folder.
             if v.cull.asks_for_output() && !self.output_offered && self.picker.is_none() {
                 self.output_offered = true;
-                self.choose(Purpose::Save);
+                self.output_wanted();
             }
         }
         if let Some(p) = &mut self.picker
@@ -672,6 +680,11 @@ impl ImaiApp {
             || self.scorecard.is_some()
             || self.names_window.is_some()
             || self.picker.is_some()
+    }
+
+    /// The question at the end of the cull is on screen.
+    fn is_asking_to_sort(&self) -> bool {
+        self.finish.step == Some(finish::Step::Ask) && !self.is_page_open()
     }
 
     fn filmstrip(&mut self, ui: &mut Ui) {
@@ -929,6 +942,7 @@ impl eframe::App for ImaiApp {
         let ctx = ui.ctx().clone();
         self.sync_fullscreen(&ctx);
         self.poll_work(&ctx);
+        self.poll_finish(&ctx);
         self.guard_close(&ctx);
         self.handle_shortcuts(&ctx);
         self.menu_bar(ui);
@@ -973,6 +987,7 @@ impl eframe::App for ImaiApp {
         self.draw_notes(&ctx);
         self.draw_progress(&ctx);
         self.draw_search(&ctx);
+        self.draw_finish(&ctx);
         self.poll_scores(&ctx);
         self.draw_autopick(&ctx);
         if self.show_filters {

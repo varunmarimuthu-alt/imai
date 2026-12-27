@@ -124,11 +124,16 @@ impl ImaiApp {
         let icon = self.icons.histogram.clone();
         let mut act = None;
         let stopped = self.notes_stopped;
+        let saved = self.finish.saved.clone();
         let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
         let open = floating(ctx, "Field Notes", &icon, anchor, |ui| {
             let screen = ui.ctx().content_rect();
             let wide = (screen.width() - 8.0 * UNIT).min(WIDE);
             ui.set_width(wide);
+            if let Some(s) = saved {
+                ui.label(s);
+                ui.add_space(UNIT / 2.0);
+            }
             status(ui, v, &report, (decided, left), stopped, &mut act);
             if report.looked == 0 {
                 return;
@@ -149,6 +154,7 @@ impl ImaiApp {
                 if let Some(v) = &mut self.viewer {
                     v.go(i);
                 }
+                self.finish.away = true;
                 self.notes_open = false;
             }
             Some(Act::Stop) => {

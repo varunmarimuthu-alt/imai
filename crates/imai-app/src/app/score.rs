@@ -122,7 +122,9 @@ impl ImaiApp {
         let Some(v) = &mut self.viewer else { return };
         let (_, decided) = v.decided();
         let all = v.len();
-        if !self.settings.notes_when_done
+        // Otherwise they come after the keepers are saved (`finish`).
+        if self.settings.finish_by_itself
+            || !self.settings.notes_when_done
             || self.notes_shown
             || decided < all
             || decided < ENOUGH
@@ -305,7 +307,7 @@ pub(super) fn settings(ui: &mut Ui, p: &Palette, s: &mut Settings) {
     );
     ui.checkbox(
         &mut s.notes_when_done,
-        "Open Field Notes once when culling is done",
+        "Show Field Notes when culling is done",
     );
     ui.checkbox(
         &mut s.autopick,
