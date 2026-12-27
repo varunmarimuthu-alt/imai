@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Stall (temporary)
+on:
+  push:
+    branches: [tmp/stall]
+permissions:
+  contents: read
+jobs:
+  loop:
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [before, fixed]
+        n: [1, 2, 3, 4]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - if: matrix.which == 'before'
+        run: git checkout -q HEAD~2 -- crates/imai-app/src/notes.rs
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Loop
+        run: |
+          for i in 1 2 3 4 5 6; do timeout 600 cargo test -p imai-app --test field_notes 2>&1 | grep -E "^error|test result|timed out|FAILED" -A3 | cut -c1-400 || true; done
