@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Ollama for real (temporary)
+on:
+  push:
+    branches: ["rs/part-15-ask-ai"]
+    paths: [".github/workflows/research.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  try:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: behaviour, path: photos, run-id: 51986236384, github-token: "${{ github.token }}" }
+      - run: curl -fsSL https://ollama.com/install.sh | sh
+      - run: |
+          rustup toolchain install stable --profile minimal
+          for i in $(seq 30); do curl -s http://localhost:11434/api/version && break; sleep 1; done
+          python3 - <<'P'
+          import json
+          r = json.load(open("photos/photos.json"))
+          want = [p for p in r if p["kind"] == "plain"][:2]
+          print([p["file"] for p in want])
+          open("try.txt", "w").write("\n".join(f"photos/{p['kind']}/{p['name']}" for p in want) + "\n")
+          P
+          export RUSTUP_TOOLCHAIN=stable IMAI_TEST_OLLAMA=qwen3-vl:2b-instruct
+          while read -r f; do
+            IMAI_TEST_PHOTO="$PWD/$f" cargo test -p imai-id --all-features --lib a_real_ollama -- --ignored --nocapture
+          done < try.txt

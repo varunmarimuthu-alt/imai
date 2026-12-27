@@ -166,7 +166,8 @@ impl ImaiApp {
                             .small()
                             .color(p.text2),
                     );
-                    self.ai_settings.ui(ui, &mut s.ai, &self.keys);
+                    self.ai_settings
+                        .ui(ui, &mut s.ai, &self.keys, &mut self.pull);
                     self.learning_settings
                         .ui(ui, &mut s.learn, &mut self.learning);
                     section(ui, &p, "Bursts and suggestions");

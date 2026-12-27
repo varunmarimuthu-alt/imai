@@ -54,7 +54,7 @@ those, to an AI. `imai-cli ai` lists them and `imai-cli ai <name>` lists the mod
 | `gemini`, `claude`, `openai`, `mistral`, `grok` | the companies' own services | `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY` | set for all but `grok` |
 | `openrouter` | one key for hundreds of models, open ones included | `OPENROUTER_API_KEY` | an open model, Qwen3-VL |
 | `deepinfra`, `together`, `groq` | open models, hosted | `DEEPINFRA_API_KEY`, `TOGETHER_API_KEY`, `GROQ_API_KEY` | `deepinfra`: Qwen3-VL |
-| `ollama`, `lmstudio`, `llamacpp` | open models on this computer; nothing leaves it | none | `ollama`: `qwen3-vl:8b` (first `ollama pull qwen3-vl:8b`) |
+| `ollama`, `lmstudio`, `llamacpp` | open models on this computer; nothing leaves it | none | `ollama`: `qwen3-vl:8b-instruct` (first `ollama pull qwen3-vl:8b-instruct`) |
 
 `--ai-model <model>` picks another model; it must be one that sees pictures. Any other service that speaks OpenAI's
 `chat/completions` form works with `--ai-url <address> --ai-model <model>`. Keys are read from the environment
@@ -68,6 +68,10 @@ An answer settles a photo only if the species is in the installed lists, is not 
 one of Imai's own guesses (with at least 60% confidence) or is given with at least 90%. Otherwise the photo stays
 *check*, with the suggestion shown first. If the key is refused, the quota runs out or the AI cannot be reached, Imai
 says so and the offline answers stand.
+
+In the app the same AI can be asked about one photo, with the Ask button in the Names window, whether or not it is asked by
+itself. Its answer is then only a suggestion, however sure it is. Settings downloads a model for Ollama; the 8B one
+(6.1 GB) names best, the 4B (3.3 GB) and 2B (1.9 GB) ones are for computers with less memory.
 
 ## The Part 6 gate: 100 sorted NEFs
 

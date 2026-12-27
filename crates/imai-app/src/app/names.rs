@@ -24,11 +24,33 @@ pub(super) struct NamesWindow {
     typed_for: usize,
     /// The row last scrolled to.
     shown_row: Option<usize>,
+    /// The species named in the text typed or pasted, and that text.
+    mentioned: (String, Vec<Name>),
+    /// The question that goes with the picture on the clipboard.
+    words: Option<String>,
 }
+
+/// Imai's guesses, for the question to an AI.
+fn hints(e: Option<&Entry>) -> Vec<String> {
+    e.into_iter()
+        .flat_map(|e| &e.guesses)
+        .filter(|g| !g.name.scientific.is_empty())
+        .map(|g| format!("{} ({})", g.name.common, g.name.scientific))
+        .collect()
+}
+
+/// AI apps that take a picture and a question, each with a free plan at the time of writing.
+const APPS: [(&str, &str); 3] = [
+    ("Claude", "https://claude.ai/new"),
+    ("Gemini", "https://gemini.google.com/app"),
+    ("ChatGPT", "https://chatgpt.com/"),
+];
 
 /// What a click or key asks for.
 enum Act {
-    Start { again: bool },
+    Start {
+        again: bool,
+    },
     Stop,
     Confirm(Name),
     TakeBack,
@@ -37,6 +59,13 @@ enum Act {
     Sort,
     Unsort,
     ChooseOutput,
+    /// Ask about the moment shown; or copy the question.
+    Ask {
+        copy: bool,
+    },
+    StopAsking,
+    CopyWords,
+    Settings,
 }
 
 impl ImaiApp {
@@ -48,6 +77,11 @@ impl ImaiApp {
             v.step_name_row(true);
         }
         self.names_window = Some(NamesWindow::default());
+    }
+
+    /// Where the AIs' keys are kept, for tests.
+    pub fn keys(&self) -> std::sync::Arc<dyn crate::ai::Keys> {
+        std::sync::Arc::clone(&self.keys.0)
     }
 
     /// Whether the Names window is open.
@@ -110,6 +144,26 @@ impl ImaiApp {
         }
     }
 
+    /// Asks the AI chosen in Settings about one moment, or copies the question for another.
+    fn ask_about(&mut self, ctx: &egui::Context, row: &Row, copy: bool) {
+        let Some(v) = &mut self.viewer else { return };
+        let photo = row.frames.first().and_then(|&i| v.lib.photos.get(i));
+        let Some(path) = photo.map(|p| p.path.clone()) else {
+            return;
+        };
+        let about = crate::naming::About {
+            path,
+            place: self.settings.naming_place.clone(),
+            hints: hints(v.names.of_moment(&row.ids)),
+            ai: (!copy).then(|| crate::ai::Second {
+                choice: self.settings.ai.clone(),
+                keys: self.keys.clone(),
+            }),
+        };
+        v.names
+            .ask(&self.models, &row.ids, about, super::repaint_fn(ctx));
+    }
+
     pub(super) fn draw_names_window(&mut self, ctx: &egui::Context) {
         let Some(mut w) = self.names_window.take() else {
             return;
@@ -118,11 +172,18 @@ impl ImaiApp {
         if w.typed_for != v.cur {
             w.typed.clear();
             w.typed_for = v.cur;
+            w.words = None;
+        }
+        if let Some(c) = v.names.poll_asking() {
+            let size = [c.picture.width, c.picture.height];
+            ctx.copy_image(egui::ColorImage::from_rgb(size, &c.picture.pixels));
+            w.words = Some(c.words);
         }
         let rows = v.name_rows();
         let here = v.name_row_here();
         let to_sort = v.to_sort();
         let asks = self.settings.ai.on.then(|| self.settings.ai.name());
+        let ai = self.settings.ai.clone();
         let mut act = None;
         let mut place = self.settings.naming_place.clone();
         let icon = self.icons.names.clone();
@@ -137,6 +198,7 @@ impl ImaiApp {
             if let Some(at) = here {
                 ui.separator();
                 choice_section(ui, v, &rows[at], &mut w, &mut act);
+                ask_section(ui, v, &rows[at], &w, &ai, &mut act);
             }
             sort_section(ui, v, &to_sort, &mut act);
             ui.separator();
@@ -173,6 +235,20 @@ impl ImaiApp {
             Some(Act::Unsort) => {
                 v.unsort();
             }
+            Some(Act::Ask { copy }) => {
+                w.words = None;
+                if let Some(at) = here {
+                    self.ask_about(ctx, &rows[at], copy);
+                }
+            }
+            Some(Act::StopAsking) => v.names.asking = None,
+            Some(Act::CopyWords) => {
+                if let Some(words) = &w.words {
+                    ctx.copy_text(words.clone());
+                    v.note = Some("Question copied".to_owned());
+                }
+            }
+            Some(Act::Settings) => self.show_settings = true,
             Some(Act::ChooseOutput) => self.choose(crate::picker::Purpose::Save),
             None => {}
         }
@@ -444,8 +520,9 @@ fn another_name(ui: &mut Ui, v: &Viewer, w: &mut NamesWindow, act: &mut Option<A
     let p = theme::current(ui.ctx());
     let field = ui.add(
         egui::TextEdit::singleline(&mut w.typed)
-            .hint_text("Another name…")
-            .char_limit(80)
+            .hint_text("Another name, or paste an AI's answer…")
+            // An AI's answer is longer than a name.
+            .char_limit(4000)
             .desired_width(f32::INFINITY),
     );
     field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Another name"));
@@ -482,6 +559,12 @@ fn another_name(ui: &mut Ui, v: &Viewer, w: &mut NamesWindow, act: &mut Option<A
             *act = Some(Act::Confirm((*n).clone()));
         }
     }
+    if found.is_empty() {
+        pasted(ui, v, w, act);
+    }
+    if w.typed.trim().chars().count() > 80 {
+        return;
+    }
     let exact = found
         .iter()
         .any(|n| n.common.eq_ignore_ascii_case(w.typed.trim()));
@@ -490,6 +573,125 @@ fn another_name(ui: &mut Ui, v: &Viewer, w: &mut NamesWindow, act: &mut Option<A
         if ui.add(Button::new(text).frame(false)).clicked() {
             *act = Some(Act::Confirm(own));
         }
+    }
+}
+
+/// The species named in an AI's answer pasted into the field.
+#[allow(clippy::many_single_char_names)] // as in the other windows
+fn pasted(ui: &mut Ui, v: &Viewer, w: &mut NamesWindow, act: &mut Option<Act>) {
+    let p = theme::current(ui.ctx());
+    if w.mentioned.0 != w.typed {
+        let list = v.names.list.as_ref();
+        let names = list.map_or_else(Vec::new, |l| l.mentioned(&w.typed));
+        w.mentioned = (w.typed.clone(), names.into_iter().cloned().collect());
+    }
+    for n in &w.mentioned.1 {
+        let b = Button::new(n.text())
+            .right_text(RichText::new("in the answer").small().color(p.text2))
+            .truncate()
+            .min_size(Vec2::new(ui.available_width(), 3.5 * UNIT));
+        let r = ui
+            .add(b)
+            .on_hover_text(RichText::new(&n.scientific).italics());
+        if r.clicked() {
+            *act = Some(Act::Confirm(n.clone()));
+        }
+    }
+    if w.mentioned.1.is_empty() && w.typed.trim().chars().count() > 80 {
+        ui.label(
+            RichText::new("No species of Imai's lists is named in it. Type the name instead.")
+                .small()
+                .color(p.text2),
+        );
+    }
+}
+
+/// Help with the moment shown: the AI from Settings, or any AI app by copy and paste.
+fn ask_section(
+    ui: &mut Ui,
+    v: &Viewer,
+    row: &Row,
+    w: &NamesWindow,
+    ai: &crate::ai::AiChoice,
+    act: &mut Option<Act>,
+) {
+    let p = theme::current(ui.ctx());
+    if v.names.is_running() {
+        return;
+    }
+    let small = |text: &str| RichText::new(text).small().color(p.text2);
+    if let Some(a) = &v.names.asking {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            let text = match a.who {
+                Some(who) if ai.stays_here() => {
+                    format!("Asking {who}. On this computer that may take a minute…")
+                }
+                Some(who) => format!("Asking {who}…"),
+                None => "Cutting out the picture…".to_owned(),
+            };
+            ui.label(small(&if a.is_about(&row.ids) {
+                text
+            } else {
+                format!("{text} (another photo)")
+            }));
+            if ui.small_button("Cancel").clicked() {
+                *act = Some(Act::StopAsking);
+            }
+        });
+        return;
+    }
+    ui.horizontal(|ui| {
+        let sent = if ai.stays_here() {
+            format!("{} runs on this computer. Nothing leaves it.", ai.name())
+        } else {
+            format!(
+                "Sends {} a small cut around the animal, the state and country, the month and \
+                 Imai's guesses. Not the photo, its name, its GPS or the town. You pay for what \
+                 you use.",
+                ai.name()
+            )
+        };
+        let b = ui
+            .button(format!("Ask {}", ai.name()))
+            .on_hover_text(format!("{sent} Choose another AI in Settings."));
+        if b.clicked() {
+            *act = Some(Act::Ask { copy: false });
+        }
+        let b = ui.button("Copy for an AI app").on_hover_text(
+            "Copies a small cut around the animal, then a question, for you to paste into the \
+             Claude, Gemini or ChatGPT app. No key needed. Imai sends nothing itself.",
+        );
+        if b.clicked() {
+            *act = Some(Act::Ask { copy: true });
+        }
+    });
+    if let Some((_, why)) = v.names.ask_problem.as_ref().filter(|q| q.0 == row.ids) {
+        ui.horizontal_wrapped(|ui| {
+            state_dot(ui, Some(tokens::SUGGEST));
+            ui.label(RichText::new(why).small());
+            if ui.link(RichText::new("Settings").small()).clicked() {
+                *act = Some(Act::Settings);
+            }
+        });
+    }
+    if w.words.is_some() {
+        ui.label(small("Picture copied. Paste it into your AI app:"));
+        ui.horizontal(|ui| {
+            for (name, address) in APPS {
+                if ui.link(name).on_hover_text(address).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(address));
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(small("Then"));
+            if ui.button("Copy the question").clicked() {
+                *act = Some(Act::CopyWords);
+            }
+            ui.label(small("and paste that too."));
+        });
+        ui.label(small("Copy its answer into “Another name” above."));
     }
 }
 

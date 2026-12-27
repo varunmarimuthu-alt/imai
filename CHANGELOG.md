@@ -63,6 +63,14 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **Ask an AI about one photo.** In the Names window, one button asks the AI you chose about the photo
+  shown and puts up to three suggestions first, for you to choose from. Nothing is asked by itself
+  unless you turn that on.
+- **Or use any AI app, without a key.** "Copy for an AI app" copies a small cut of the animal, then a
+  ready question, to paste into Claude, Gemini or ChatGPT. Paste the answer back and Imai finds the
+  species in it.
+- **Ollama, set up from Settings.** Imai looks for Ollama on your computer, offers three sizes of model and
+  has Ollama download the one you choose. Free, no key, and nothing leaves your computer.
 - **When culling is done, Imai does the rest.** Once every photo is decided (or with Ctrl+S if you leave
   some), the keepers are saved, Field Notes open with "Done" and how many were saved, and one
   question follows: start sorting into species folders, or stop here. Can be turned off in Settings.

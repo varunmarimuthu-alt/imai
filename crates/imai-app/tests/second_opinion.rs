@@ -175,3 +175,124 @@ fn a_wrong_or_missing_key_leaves_the_offline_names_and_says_why() {
     name_picks(&mut h);
     assert!(why(&h).contains("needs your own key"), "{}", why(&h));
 }
+
+/// The Names window on the unsure photo, already named offline.
+fn on_the_unsure_one(h: &mut Harness<'_, ImaiApp>) {
+    name_picks(h);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_names(&ctx);
+    h.state_mut().viewer.as_mut().unwrap().go(1);
+    h.step();
+    h.step();
+}
+
+fn idle(h: &mut Harness<'_, ImaiApp>) {
+    pump(h, |h| {
+        h.state().viewer.as_ref().unwrap().names.asking.is_none()
+    });
+    h.step();
+    h.step();
+}
+
+#[test]
+fn one_photo_is_asked_about_when_the_user_presses_ask() {
+    let ai = pretend_ai::start(DRONGO, KEY);
+    let (_tmp, mut h) = app(None);
+    choose(&mut h, &ai);
+    h.state_mut().settings.ai.on = false;
+    on_the_unsure_one(&mut h);
+    assert_eq!(ai.asked.lock().unwrap().len(), 0, "nothing by itself");
+
+    // Without its key: said beside the photo, with the way to Settings.
+    click(&mut h, "Ask Your own AI");
+    idle(&mut h);
+    h.get_by_label_contains("wrong key");
+    let keys = h.state().settings.ai.key_id();
+    h.state().keys().set(&keys, Some(KEY)).unwrap();
+    ai.asked.lock().unwrap().clear();
+
+    click(&mut h, "Ask Your own AI");
+    idle(&mut h);
+    let asked = ai.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].contains("data:image/jpeg;base64,"));
+    for part in ["DSC_0002", "Private folder"] {
+        assert!(!asked[0].contains(part), "{part} was sent");
+    }
+    // First, and still the user's to choose, though the AI is 95 % sure.
+    assert_eq!(outcome(&h, 1), (Outcome::Check, DRONGO.into()));
+    h.get_by_label_contains("Your own AI suggests");
+    h.key_press(Key::Num1);
+    h.step();
+    let v = h.state().viewer.as_ref().unwrap();
+    let e = v.names.get(&photo_id(&v.lib.photos[1])).unwrap();
+    assert_eq!(e.confirmed.as_ref().unwrap().common, DRONGO);
+}
+
+#[test]
+fn a_picture_and_a_question_are_copied_and_the_answer_is_pasted_back() {
+    let (_tmp, mut h) = app(None);
+    on_the_unsure_one(&mut h);
+    let mut copied = Vec::new();
+    let mut step = |h: &mut Harness<'_, ImaiApp>| {
+        h.step();
+        copied.extend(h.output().platform_output.commands.iter().cloned());
+    };
+    h.get_by_role_and_label(Role::Button, "Copy for an AI app")
+        .click_accesskit();
+    let begun = std::time::Instant::now();
+    while h.query_by_label("Copy the question").is_none() {
+        step(&mut h);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(begun.elapsed().as_secs() < 20);
+    }
+    h.get_by_role_and_label(Role::Button, "Copy the question")
+        .click_accesskit();
+    step(&mut h);
+    step(&mut h);
+    let picture = copied.iter().find_map(|c| match c {
+        egui::OutputCommand::CopyImage(i) => Some(i.size()),
+        _ => None,
+    });
+    let words = copied.iter().find_map(|c| match c {
+        egui::OutputCommand::CopyText(t) => Some(t.clone()),
+        _ => None,
+    });
+    // A cut around the animal, not the whole photo of 96 × 96.
+    assert!(picture.unwrap()[0] < 96, "{picture:?}");
+    assert!(words.unwrap().contains("3 most likely species"));
+
+    let field = "Another name";
+    h.get_by_role_and_label(Role::TextInput, field).focus();
+    h.step();
+    h.get_by_role_and_label(Role::TextInput, field).type_text(
+        "1. Greater Racket-tailed Drongo (Genus greater racket-tailed drongo), 80 %, for its long \
+         tail streamers. 2. Oriental Magpie-Robin (Genus oriental magpie-robin), 15 %.",
+    );
+    h.step();
+    h.step();
+    h.get_by_label_contains("Oriental Magpie-Robin in the answer");
+    h.get_by_label_contains("Greater Racket-tailed Drongo in the answer")
+        .click_accesskit();
+    h.step();
+    h.step();
+    let v = h.state().viewer.as_ref().unwrap();
+    let e = v.names.get(&photo_id(&v.lib.photos[1])).unwrap();
+    assert_eq!(e.confirmed.as_ref().unwrap().common, DRONGO);
+}
+
+#[test]
+fn settings_says_when_ollama_is_not_there() {
+    if std::net::TcpStream::connect("127.0.0.1:11434").is_ok() {
+        return; // it is
+    }
+    let (_tmp, mut h) = app(None);
+    h.state_mut().settings.ai.service = "ollama".into();
+    settings_open(&mut h);
+    pump(&mut h, |h| {
+        h.query_by_label_contains("Ollama is not running").is_some()
+    });
+    h.get_by_role_and_label(Role::Button, "Get Ollama");
+    h.get_by_role_and_label(Role::Button, "Look again");
+    h.get_by_label_contains("Nothing leaves it");
+}

@@ -246,6 +246,8 @@ pub struct ImaiApp {
     keys: crate::ai::KeysFrom,
     /// The second opinion's part of Settings.
     ai_settings: ai::AiSettings,
+    /// A model being downloaded for Ollama.
+    pull: Option<ai::Pull>,
     /// The Progress page is open, and what it was worked out from.
     progress_open: bool,
     progress: Option<(u64, crate::notes::progress::Progress)>,
@@ -340,6 +342,7 @@ impl ImaiApp {
             models: options.models,
             keys: options.keys,
             ai_settings: ai::AiSettings::default(),
+            pull: None,
             learning,
             learning_settings: learning::LearningSettings::default(),
             notes_open: false,

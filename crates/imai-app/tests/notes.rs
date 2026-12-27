@@ -198,6 +198,10 @@ fn it_can_be_stopped_and_gone_on_with_and_closed_in_the_middle() {
 struct Missing;
 
 impl imai_app::naming::Models for Missing {
+    fn places(&self) -> Result<imai_id::locality::Locality, String> {
+        Err("not installed".into())
+    }
+
     fn engine(&self) -> Result<(imai_id::engine::Engine, imai_id::locality::Locality), String> {
         Err("no models".into())
     }

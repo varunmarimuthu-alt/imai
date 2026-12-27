@@ -148,7 +148,8 @@ pub const SERVICES: &[Service] = &[
         base: "http://localhost:11434/v1",
         form: Form::Chat,
         key_variable: "",
-        model: "qwen3-vl:8b",
+        // The kind that answers at once instead of thinking aloud for minutes first.
+        model: "qwen3-vl:8b-instruct",
         about: "open models on this computer",
     },
     Service {
@@ -180,19 +181,24 @@ pub fn service(key: &str) -> Option<&'static Service> {
     SERVICES.iter().find(|s| s.key == k)
 }
 
-/// The subject with some surroundings, as a small JPEG. `None` if it cannot be encoded.
-pub fn subject_jpeg(img: &Rgb, bbox: Option<Box4>) -> Option<Vec<u8>> {
+/// The subject with some surroundings, at most [`SENT_EDGE`] on its long side.
+pub fn subject(img: &Rgb, bbox: Option<Box4>) -> Rgb {
     let cut = match bbox {
         Some(b) => crop(img, square_around(b, img.width, img.height, CONTEXT, 64.0)),
         None => img.clone(),
     };
     let long = cut.width.max(cut.height);
-    let small = if long > SENT_EDGE {
+    if long > SENT_EDGE {
         let side = |v: usize| (v * SENT_EDGE / long).max(1);
         resize(&cut, side(cut.width), side(cut.height), Filter::Bilinear)
     } else {
         cut
-    };
+    }
+}
+
+/// The subject with some surroundings, as a small JPEG. `None` if it cannot be encoded.
+pub fn subject_jpeg(img: &Rgb, bbox: Option<Box4>) -> Option<Vec<u8>> {
+    let small = subject(img, bbox);
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
         .encode(
@@ -262,6 +268,23 @@ pub fn prompt(q: &Question) -> String {
          a low confidence.",
     );
     s
+}
+
+/// The question for the user to paste, with the picture, into an AI app of their own. The answer
+/// is for people, but names the species so that Imai can find them in it.
+pub fn question_to_paste(place: Option<&str>, month: Option<u32>) -> String {
+    let taken = match (place, month.and_then(month_name)) {
+        (Some(p), Some(m)) => format!(" It was taken in {p} in {m}."),
+        (Some(p), None) => format!(" It was taken in {p}."),
+        (None, Some(m)) => format!(" It was taken in {m}."),
+        (None, None) => String::new(),
+    };
+    format!(
+        "Which species is the main animal in this wildlife photo?{taken} Give the 3 most likely \
+         species, the likeliest first, one a line: English name (scientific name), how sure you \
+         are in per cent, and what in the photo tells it from the others. If look-alikes cannot \
+         be told apart here, say so."
+    )
 }
 
 /// The host of an address, and whether it is this computer. Only `https://`, or `http://` to
@@ -556,6 +579,53 @@ impl Ai {
         names.sort();
         names.dedup();
         Ok(names)
+    }
+
+    /// Has Ollama, on this computer, download the model chosen. `seen` hears how many bytes are
+    /// there and how many there will be, as far as known. A download that is stopped goes on
+    /// where it was the next time.
+    ///
+    /// # Errors
+    /// [`IdError::Network`] with Ollama's own words, or "stopped".
+    pub fn pull(&self, stop: &AtomicBool, seen: &mut dyn FnMut(u64, u64)) -> Result<(), IdError> {
+        use std::io::BufRead as _;
+        let bad = |why: String| IdError::Network(format!("{}: {why}", self.name));
+        if !self.stays_here() {
+            return Err(bad("models are only downloaded to this computer".into()));
+        }
+        let root = self.base.trim_end_matches("/v1");
+        let r = self
+            .agent
+            .post(format!("{root}/api/pull"))
+            .header("content-type", "application/json")
+            .send(json!({"model": self.model, "stream": true}).to_string())
+            .map_err(|e| bad(e.to_string()))?;
+        if r.status().as_u16() != 200 {
+            let h = Heard::read(r).map_err(&bad)?;
+            return Err(bad(message(&h.json())));
+        }
+        // A model comes in several parts, each with its own size.
+        let mut parts = std::collections::BTreeMap::<String, (u64, u64)>::new();
+        for line in std::io::BufReader::new(r.into_body().into_reader()).lines() {
+            if stop.load(Ordering::Relaxed) {
+                return Err(bad("stopped".into()));
+            }
+            let line = line.map_err(|e| bad(e.to_string()))?;
+            let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+            if v.get("error").is_some() {
+                return Err(bad(message(&v)));
+            }
+            if v.get("status").and_then(Value::as_str) == Some("success") {
+                return Ok(());
+            }
+            let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+            if let Some(d) = v.get("digest").and_then(Value::as_str) {
+                parts.insert(d.to_owned(), (n("completed"), n("total")));
+                let sum = parts.values().fold((0, 0), |s, p| (s.0 + p.0, s.1 + p.1));
+                seen(sum.0, sum.1);
+            }
+        }
+        Err(bad("the download ended early".into()))
     }
 
     /// Waits out a pause, in short naps so that a stop is noticed.
@@ -868,6 +938,75 @@ mod tests {
             assert!(sent.contains("/9g="), "{key}: the picture");
             assert!(sent.contains("Tamil Nadu, India in December"), "{key}");
         }
+    }
+
+    #[test]
+    fn ollama_downloads_a_model_and_says_how_far_it_is() {
+        let lines = [
+            r#"{"status":"pulling manifest"}"#,
+            r#"{"status":"pulling a","digest":"sha256:a","total":100,"completed":40}"#,
+            r#"{"status":"pulling b","digest":"sha256:b","total":10}"#,
+            r#"{"status":"pulling a","digest":"sha256:a","total":100,"completed":100}"#,
+        ];
+        let of = |last: &str| format!("{}\n{last}\n", lines.join("\n"));
+        let (base, t) = serve(vec![
+            (200, "", of(r#"{"status":"success"}"#)),
+            (200, "", of(r#"{"error":"no space left on device"}"#)),
+            (200, "", of("")),
+            (500, "", r#"{"error":"no such model"}"#.into()),
+            (200, "", of(r#"{"status":"success"}"#)),
+        ]);
+        let ai = |model| Ai::new(service("ollama").unwrap(), Some(&base), None, model).unwrap();
+        let mut seen = Vec::new();
+        ai(None)
+            .pull(&GO_ON, &mut |a, b| seen.push((a, b)))
+            .unwrap();
+        assert_eq!(seen, [(40, 100), (40, 110), (100, 110)]);
+        for why in ["no space left", "ended early", "no such model"] {
+            let e = ai(None).pull(&GO_ON, &mut |_, _| ()).unwrap_err();
+            assert!(e.to_string().contains(why), "{e}");
+        }
+        let e = ai(None).pull(&AtomicBool::new(true), &mut |_, _| ());
+        assert!(e.unwrap_err().to_string().contains("stopped"));
+        let sent = t.join().unwrap().remove(0);
+        assert!(sent.starts_with("POST /api/pull "), "{sent}");
+        assert!(sent.contains("qwen3-vl:8b-instruct"), "{sent}");
+        // Ollama would not download those, but run them on its own servers.
+        assert!(ai(Some("x-cloud")).pull(&GO_ON, &mut |_, _| ()).is_err());
+    }
+
+    /// A real Ollama with a small model (`IMAI_TEST_OLLAMA` names it): downloads it and asks
+    /// about the photo in `IMAI_TEST_PHOTO`.
+    #[test]
+    #[ignore = "needs Ollama"]
+    fn a_real_ollama_answers() {
+        let model = std::env::var("IMAI_TEST_OLLAMA").unwrap();
+        let photo = crate::photo::load(std::path::Path::new(
+            &std::env::var("IMAI_TEST_PHOTO").unwrap(),
+        ))
+        .unwrap();
+        let ai = Ai::new(service("ollama").unwrap(), None, None, Some(&model)).unwrap();
+        let mut last = (0, 0);
+        ai.pull(&GO_ON, &mut |a, b| last = (a, b)).unwrap();
+        println!("downloaded {last:?}; there now: {:?}", ai.models().unwrap());
+        let q = Question {
+            jpeg: subject_jpeg(&photo.pixels, None).unwrap(),
+            ..question()
+        };
+        let began = Instant::now();
+        let a = ai.ask(&q, &GO_ON).unwrap();
+        println!("{:.0} s: {a:?}", began.elapsed().as_secs_f32());
+        assert!(!a.species.is_empty());
+    }
+
+    #[test]
+    fn the_question_to_paste_says_no_more_than_the_one_sent() {
+        let q = question_to_paste(Some("Tamil Nadu, India"), Some(12));
+        assert!(
+            q.contains("taken in Tamil Nadu, India in December. Give"),
+            "{q}"
+        );
+        assert!(question_to_paste(None, None).contains("photo? Give"));
     }
 
     #[test]

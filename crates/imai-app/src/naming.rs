@@ -23,11 +23,15 @@ use imai_id::locality::Locality;
 use imai_id::onnx::Device;
 use imai_id::pack::{Group, GroupState, Pack};
 use imai_id::search::SearchModel;
+use imai_id::second::Answer;
 use imai_id::taxonomy::{Species, Taxonomy, normalise};
 use imai_id::workflow::{self, Options, Step};
 use serde::{Deserialize, Serialize};
 
 use crate::learning::{Heard, from_text, to_text};
+
+pub mod asking;
+pub use asking::{About, Asking, Copied};
 
 /// The group key of every animal that is neither bird nor mammal, and its name.
 pub const OTHERS: (&str, &str) = ("others", "Others");
@@ -287,6 +291,54 @@ impl SpeciesList {
         Self { names }
     }
 
+    /// The species an AI named, by either of its names.
+    pub fn named(&self, common: &str, scientific: &str) -> Option<&Name> {
+        let species = || self.names.iter().filter(|(_, n)| n.group != OTHERS.0);
+        // A subspecies is its species here.
+        let two: Vec<&str> = scientific.split_whitespace().take(2).collect();
+        let two = two.join(" ");
+        species()
+            .find(|(_, n)| !two.is_empty() && n.scientific.eq_ignore_ascii_case(&two))
+            .or_else(|| species().find(|(_, n)| n.common.eq_ignore_ascii_case(common.trim())))
+            .map(|(_, n)| n)
+            .or_else(|| {
+                // Another English name of it, if only one species has it.
+                let hits = self.search(common, 2);
+                (common.split_whitespace().count() > 1 && hits.len() == 1).then(|| hits[0])
+            })
+    }
+
+    /// The species named in a longer text, such as an AI's answer: up to three, in the order
+    /// they come. Scientific names count before English ones, which may be ordinary words.
+    pub fn mentioned(&self, text: &str) -> Vec<&Name> {
+        let text = format!(" {} ", normalise(text));
+        let find = |name: &str| {
+            let name = normalise(name);
+            (!name.is_empty())
+                .then(|| {
+                    text.find(&format!(" {name} "))
+                        .map(|at| (at, at + name.len()))
+                })
+                .flatten()
+        };
+        let all = |of: &dyn Fn(&Name) -> &str| -> Vec<((usize, usize), &Name)> {
+            self.names
+                .iter()
+                .filter(|(_, n)| n.group != OTHERS.0)
+                .filter_map(|(_, n)| Some((find(of(n))?, n)))
+                .collect()
+        };
+        let mut hits = all(&|n| &n.scientific);
+        if hits.is_empty() {
+            hits = all(&|n| &n.common);
+        }
+        // "Kingfisher" inside "Pied Kingfisher" is not another species.
+        let spans: Vec<(usize, usize)> = hits.iter().map(|h| h.0).collect();
+        hits.retain(|(s, _)| !spans.iter().any(|o| o != s && o.0 <= s.0 && s.1 <= o.1));
+        hits.sort_by_key(|h| h.0.0);
+        hits.into_iter().take(3).map(|h| h.1).collect()
+    }
+
     /// Nothing to search.
     pub fn is_empty(&self) -> bool {
         self.names.is_empty()
@@ -337,6 +389,12 @@ pub trait Models: Send + Sync {
     /// # Errors
     /// Why it cannot, in words for the user.
     fn finder(&self) -> Result<Finder, String>;
+
+    /// Loads the lists that say where a photo was taken.
+    ///
+    /// # Errors
+    /// Why it cannot, in words for the user.
+    fn places(&self) -> Result<Locality, String>;
 
     /// Loads the model that tells what an animal does and, `with_text`, searches photos by words.
     ///
@@ -393,6 +451,11 @@ impl Models for Installed {
         let places =
             Locality::load(&pack).map_err(|e| format!("The place lists could not be read: {e}"))?;
         Ok((engine, places))
+    }
+
+    fn places(&self) -> Result<Locality, String> {
+        Locality::load(&installed_pack()?)
+            .map_err(|e| format!("The place lists could not be read: {e}"))
     }
 
     fn species(&self) -> Result<SpeciesList, String> {
@@ -539,6 +602,10 @@ pub struct Names {
     /// The species to choose from, once read.
     pub list: Option<Arc<SpeciesList>>,
     list_rx: Option<Receiver<Result<SpeciesList, String>>>,
+    /// A question about one moment, being asked or copied.
+    pub asking: Option<Asking>,
+    /// The last one that failed: the moment and why.
+    pub ask_problem: Option<(Vec<String>, String)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -745,6 +812,128 @@ impl Names {
         if let Some(r) = &self.running {
             r.stop.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Asks an AI about one moment, or has its picture and question copied.
+    pub fn ask(
+        &mut self,
+        models: &ModelsFrom,
+        ids: &[String],
+        question: About,
+        repaint: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        if self.asking.is_some() {
+            return;
+        }
+        self.ask_problem = None;
+        match asking::start(models, ids, question, repaint) {
+            Ok(a) => self.asking = Some(a),
+            Err(e) => self.ask_problem = Some((ids.to_vec(), e)),
+        }
+    }
+
+    /// Takes in the answer to [`Self::ask`]. What was copied is returned, for the clipboard.
+    pub fn poll_asking(&mut self) -> Option<Copied> {
+        // The answer's names are looked up in it.
+        self.list.as_ref()?;
+        let done = self.asking.as_ref()?.done()?;
+        let ids = std::mem::take(&mut self.asking.as_mut()?.ids);
+        self.asking = None;
+        match done {
+            Ok(asking::Done::Copied(c)) => return Some(c),
+            Ok(asking::Done::Answered(who, a)) => self.answered(&ids, &who, &a),
+            Err(why) => self.ask_problem = Some((ids, why)),
+        }
+        None
+    }
+
+    /// Puts an AI's species first among a moment's guesses. The user chooses.
+    fn answered(&mut self, ids: &[String], who: &str, a: &Answer) {
+        let list = self.list.clone().unwrap_or_default();
+        let mut e = self.of_moment(ids).cloned().unwrap_or(Entry {
+            outcome: Outcome::Check,
+            guesses: Vec::new(),
+            note: String::new(),
+            confirmed: None,
+        });
+        let group = match a.kind.as_str() {
+            "bird" => Some(Group::Birds),
+            "mammal" => Some(Group::Mammals),
+            _ => None,
+        };
+        let mut new: Vec<Guess> = Vec::new();
+        let add = |new: &mut Vec<Guess>, g: Guess| {
+            if new.len() < 3 && new.iter().all(|n| n.name.text() != g.name.text()) {
+                new.push(g);
+            }
+        };
+        if group.is_none()
+            && [
+                "reptile",
+                "amphibian",
+                "butterfly",
+                "insect",
+                "other animal",
+            ]
+            .contains(&a.kind.as_str())
+        {
+            let sure = a.species.first().map_or(1.0, |s| s.confidence);
+            add(
+                &mut new,
+                Guess {
+                    name: Name::others(),
+                    percent: percent(sure),
+                    yours: false,
+                },
+            );
+        }
+        for s in &a.species {
+            let name = list.named(&s.common, &s.scientific).cloned().or_else(|| {
+                // In no list of Imai's: as it was written.
+                let common = if s.common.is_empty() {
+                    &s.scientific
+                } else {
+                    &s.common
+                };
+                let mut n = Name::typed(common)?;
+                if let Some(g) = group {
+                    n.group = g.key().into();
+                    n.scientific = s.scientific.chars().take(80).collect();
+                }
+                Some(n)
+            });
+            if let Some(name) = name {
+                add(
+                    &mut new,
+                    Guess {
+                        name,
+                        percent: percent(s.confidence),
+                        yours: false,
+                    },
+                );
+            }
+        }
+        if new.is_empty() {
+            self.ask_problem = Some((
+                ids.to_vec(),
+                if a.kind == "no animal" {
+                    format!("{who} sees no animal in it.")
+                } else {
+                    format!("{who} could not name it.")
+                },
+            ));
+            return;
+        }
+        e.note = format!("{who} suggests {}", new[0].name.text());
+        for g in std::mem::take(&mut e.guesses) {
+            add(&mut new, g);
+        }
+        e.guesses = new;
+        e.outcome = Outcome::Check;
+        for id in ids {
+            self.photos.insert(id.clone(), e.clone());
+        }
+        self.changed();
     }
 
     /// Takes in what the workers have done.
@@ -1033,6 +1222,126 @@ mod tests {
         assert_eq!(typed("???"), None);
         assert_eq!(entry(Outcome::Check, "Pitta").folder(), TO_NAME);
         assert_eq!(entry(Outcome::Sure, "Pitta").folder(), "Birds/Pitta");
+    }
+
+    fn some_species() -> SpeciesList {
+        let s = |common: &str, scientific: &str, alias: &str| Species {
+            code: String::new(),
+            common: common.into(),
+            scientific: scientific.into(),
+            order: String::new(),
+            family: String::new(),
+            aliases: vec![alias.into()],
+            shared_name: false,
+        };
+        SpeciesList::new(vec![
+            (
+                Group::Birds,
+                vec![
+                    s("Shikra", "Tachyspiza badia", "Little Banded Goshawk"),
+                    s("Besra", "Tachyspiza virgata", ""),
+                    s("Pied Kingfisher", "Ceryle rudis", ""),
+                    s("Kingfisher", "Testus testus", ""),
+                ],
+            ),
+            (
+                Group::Mammals,
+                vec![s("Gaur", "Bos gaurus", "Indian Bison")],
+            ),
+        ])
+    }
+
+    #[test]
+    fn species_are_found_in_what_an_ai_says() {
+        let l = some_species();
+        let of = |c, s| l.named(c, s).map(|n| n.common.clone());
+        assert_eq!(
+            of("Indian Shikra", "Tachyspiza badia dussumieri").unwrap(),
+            "Shikra"
+        );
+        assert_eq!(of("besra", "").unwrap(), "Besra");
+        assert_eq!(of("Indian Bison", "Bos frontalis").unwrap(), "Gaur");
+        assert_eq!(of("Goshawk", ""), None, "too little to go by");
+        assert_eq!(of("", ""), None);
+
+        let said =
+            |t: &str| -> Vec<String> { l.mentioned(t).iter().map(|n| n.common.clone()).collect() };
+        assert_eq!(
+            said(
+                "1. **Besra** (*Tachyspiza virgata*), 60 %: thick gular stripe.\n2. Shikra \
+                  (Tachyspiza badia) 35 %. Not as heavy as a gaur!"
+            ),
+            ["Besra", "Shikra"]
+        );
+        assert_eq!(
+            said("It is a Pied Kingfisher, surely."),
+            ["Pied Kingfisher"]
+        );
+        assert_eq!(
+            said("I cannot tell. The others are insects."),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn an_ais_answer_goes_first_and_the_user_chooses() {
+        let mut n = Names::new(Path::new("/photos"), None);
+        n.list = Some(Arc::new(some_species()));
+        n.photos.insert("a".into(), entry(Outcome::Sure, "Robin"));
+        let ids = ["a".to_owned(), "b".to_owned()];
+        let species = |common: &str, scientific: &str, confidence| imai_id::second::Named {
+            common: common.into(),
+            scientific: scientific.into(),
+            confidence,
+        };
+        let answer = |kind: &str, species| Answer {
+            kind: kind.into(),
+            order: String::new(),
+            species,
+        };
+        n.answered(
+            &ids,
+            "Claude",
+            &answer(
+                "bird",
+                vec![
+                    species("Shikra", "", 0.98),
+                    species("Crested Test", "Novus novus", 0.1),
+                ],
+            ),
+        );
+        let e = n.get("b").unwrap().clone();
+        assert!(e.to_check(), "however sure it is");
+        let of = |e: &Entry| -> Vec<(String, u8)> {
+            e.guesses
+                .iter()
+                .map(|g| (g.name.common.clone(), g.percent))
+                .collect()
+        };
+        assert_eq!(
+            of(&e),
+            [
+                ("Shikra".into(), 98),
+                ("Crested Test".into(), 10),
+                ("Robin".into(), 72)
+            ]
+        );
+        assert_eq!(e.guesses[1].name.folder().unwrap(), "Birds/Crested Test");
+
+        // A name already confirmed stays.
+        n.confirm(&ids, Some(name("Robin")));
+        n.answered(
+            &ids,
+            "Claude",
+            &answer("reptile", vec![species("Mugger", "", 0.8)]),
+        );
+        let e = n.get("a").unwrap();
+        assert_eq!(e.name(), Some(&name("Robin")));
+        assert_eq!(e.guesses[0].name, Name::others());
+        assert_eq!(e.guesses[1].name.folder().unwrap(), "Others/Mugger");
+
+        n.answered(&ids, "Claude", &answer("no animal", vec![]));
+        assert!(n.ask_problem.as_ref().unwrap().1.contains("sees no animal"));
     }
 
     #[test]

@@ -65,6 +65,10 @@ impl Models for Fake {
         Ok(SpeciesList::new(vec![(Group::Birds, species())]))
     }
 
+    fn places(&self) -> Result<Locality, String> {
+        Ok(Locality::default())
+    }
+
     /// Bright photos are alike to sentences of one word, and in flight; dark ones to longer
     /// sentences.
     fn search(&self, with_text: bool) -> Result<SearchModel, String> {
