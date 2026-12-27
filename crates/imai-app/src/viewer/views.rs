@@ -63,6 +63,7 @@ impl Viewer {
         let ready = self.ready;
         let cur = self.cur;
         let gap = self.burst_gap;
+        self.focus_tick(ctx);
         self.analysis.tick(&self.lib.photos, ready, cur, gap);
         if self.analysis.pending() {
             ctx.request_repaint_after(Duration::from_millis(220));
@@ -148,7 +149,7 @@ impl Viewer {
         // frames may leave it (under the Unmarked filter, say).
         let next = self.after(&frames);
         let all = self.all_photos();
-        self.cull.apply(edits, &all);
+        self.apply_edits(edits, &all);
         let rejected = frames.len() - 1 - kept;
         let name = self
             .lib
@@ -249,8 +250,7 @@ impl Viewer {
             return;
         };
         let all = self.all_photos();
-        self.cull
-            .apply(vec![(session::key(p), Edit::Decide(Some(d)))], &all);
+        self.apply_edits(vec![(session::key(p), Edit::Decide(Some(d)))], &all);
     }
 
     /// The frames shown by the current view, in order (empty for a single photo). Only frames

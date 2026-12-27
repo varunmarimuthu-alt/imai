@@ -56,6 +56,7 @@ struct Shared {
     queue: Mutex<VecDeque<Job>>,
     ready: Condvar,
     stop: AtomicBool,
+    hold: AtomicBool,
 }
 
 /// The scoring thread's handle; dropping it stops the thread after the current photo.
@@ -75,6 +76,7 @@ impl Scorer {
             queue: Mutex::new(VecDeque::new()),
             ready: Condvar::new(),
             stop: AtomicBool::new(false),
+            hold: AtomicBool::new(false),
         });
         let (tx, rx) = mpsc::channel();
         let s = Arc::clone(&shared);
@@ -88,7 +90,9 @@ impl Scorer {
                             if s.stop.load(Ordering::Relaxed) {
                                 return;
                             }
-                            if let Some(j) = q.pop_front() {
+                            if !s.hold.load(Ordering::Relaxed)
+                                && let Some(j) = q.pop_front()
+                            {
                                 break j;
                             }
                             q = match s.ready.wait(q) {
@@ -105,6 +109,15 @@ impl Scorer {
                 }
             });
         Self { shared, rx }
+    }
+
+    /// Makes the scorer wait after the photo in hand, while a photo to look at is decoded.
+    pub fn hold(&self, on: bool) {
+        if self.shared.hold.swap(on, Ordering::Relaxed) && !on {
+            // Taken, so the worker cannot miss it between looking and waiting.
+            drop(self.shared.queue.lock());
+            self.shared.ready.notify_all();
+        }
     }
 
     /// Replaces what is to be scored, most important first.

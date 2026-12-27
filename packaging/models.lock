@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The model pack the installers hold: its release, and the SHA-256 of its manifest.json, which has
+# the checksum of every other file.
+tag=models-v3
+manifest_sha256=80cd728ad1b83594f84eb21bf2859d5ff1738ca119d4e9b018083bc39d374078

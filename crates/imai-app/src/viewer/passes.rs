@@ -5,6 +5,7 @@
 //! capture time.
 
 use imai_cull::book::{Decision, Edit};
+use imai_id::search::Doing;
 use imai_vision::assist::{self, Item, Warning};
 
 use super::Viewer;
@@ -20,15 +21,26 @@ pub struct Facets {
     pub lens: Option<String>,
     /// Capture time from and to, in seconds (as [`crate::analysis::captured_seconds`]).
     pub time: Option<(f64, f64)>,
+    /// Quality score from and to, inclusive. Photos without a score are not shown.
+    pub score: Option<(u8, u8)>,
+    /// Only photos in which the animal does this.
+    pub doing: Option<Doing>,
+    /// The weakest first, by score, instead of by capture time; those without a score last.
+    pub weakest_first: bool,
 }
 
 impl Facets {
     /// Whether any filter is set.
     pub fn any(&self) -> bool {
-        self.iso.is_some() || self.lens.is_some() || self.time.is_some()
+        self.iso.is_some() || self.lens.is_some() || self.time.is_some() || self.by_notes()
     }
 
-    /// Whether a photo passes. A photo without the property passes only when that filter is
+    /// Whether what is shown depends on what was measured for the scores.
+    pub fn by_notes(&self) -> bool {
+        self.score.is_some() || self.weakest_first || self.doing.is_some()
+    }
+
+    /// Whether a photo passes, but for its score and behaviour. A photo without the property passes only when that filter is
     /// off.
     pub fn matches(&self, p: &Photo) -> bool {
         let m = p
@@ -108,7 +120,7 @@ impl Viewer {
             return;
         }
         let all = self.all_photos();
-        self.cull.apply(edits, &all);
+        self.apply_edits(edits, &all);
         self.note = Some(format!(
             "Rejected {n} soft frame{} (Ctrl+Z undoes it)",
             if n == 1 { "" } else { "s" }
@@ -142,7 +154,17 @@ impl Viewer {
             .into_iter()
             .map(|m| m.map(|m| m.clip_hi))
             .collect();
-        let warnings = assist::last_pass(&items, &picked, &clipped);
+        let mut warnings = assist::last_pass(&items, &picked, &clipped);
+        // The ranks know better once the animal itself was measured.
+        let rank = |i: usize| self.analysis.place(i).and_then(|p| p.rank);
+        for (i, w) in warnings.iter_mut().enumerate() {
+            w.retain(|w| match w {
+                Warning::SharperPickInMoment(j) => {
+                    rank(i).zip(rank(*j)).is_none_or(|(me, other)| me > other)
+                }
+                _ => true,
+            });
+        }
         let mut counts: Vec<(&'static str, usize)> = Vec::new();
         let mut count = |k: &'static str| match counts.iter_mut().find(|(n, _)| *n == k) {
             Some((_, c)) => *c += 1,
@@ -153,15 +175,16 @@ impl Viewer {
         let mut undecided = Vec::new();
         for i in order {
             let w = &warnings[i];
-            if w.is_empty() {
+            let eye_missed = picked[i] == Some(true) && self.eye(i).is_missed();
+            if w.is_empty() && !eye_missed {
                 continue;
             }
-            if w.iter().all(|x| *x == Warning::Undecided) {
+            if !eye_missed && w.iter().all(|x| *x == Warning::Undecided) {
                 count("undecided");
                 undecided.push(i);
                 continue;
             }
-            let words: Vec<String> = w
+            let mut words: Vec<String> = w
                 .iter()
                 .map(|x| {
                     let (kind, text) = match x {
@@ -187,6 +210,10 @@ impl Viewer {
                     text
                 })
                 .collect();
+            if eye_missed {
+                count("soft eye");
+                words.push("the eye is soft, while another part of the face is sharper".into());
+            }
             let name = self
                 .lib
                 .photos

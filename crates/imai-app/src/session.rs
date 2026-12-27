@@ -241,6 +241,8 @@ pub struct Summary {
     pub cache_verified: Vec<String>,
     /// Imai's earlier copies removed (photos moved or unmarked).
     pub removed: usize,
+    /// Imai's copies moved into other folders.
+    pub moved: usize,
     /// XMP sidecars written.
     pub xmp: usize,
     /// Failures, with why.
@@ -251,12 +253,29 @@ pub struct Summary {
     pub card: bool,
     /// Stopped before the end.
     pub stopped: bool,
+    /// Picks were put into species folders, or taken out: not the end of a cull.
+    pub sorted: bool,
 }
 
 impl Summary {
     /// The headline.
     pub fn headline(&self) -> String {
         let n = self.copied + self.already;
+        if self.sorted && n == 0 {
+            let mut s = format!(
+                "{} {} moved in {}.",
+                thousands(self.moved),
+                if self.moved == 1 { "file" } else { "files" },
+                self.output.display()
+            );
+            if !self.failed.is_empty() {
+                let _ = write!(s, " {} could not be moved.", thousands(self.failed.len()));
+            }
+            if self.stopped {
+                s.push_str(" Stopped before the end.");
+            }
+            return s;
+        }
         let mut s = format!(
             "{} {} copied and verified to {}",
             thousands(n),
@@ -286,6 +305,7 @@ impl Summary {
             }
             Event::AlreadyThere { .. } => self.already += 1,
             Event::Removed { .. } => self.removed += 1,
+            Event::Moved { .. } => self.moved += 1,
             Event::Xmp { .. } => self.xmp += 1,
             Event::Left { dest, why } => self.left.push((dest.clone(), why.clone())),
             Event::Failed { what, error } => self.failed.push((what.clone(), error.clone())),
@@ -329,6 +349,10 @@ pub fn describe(e: &Event) -> StatusLine {
             format!("{} is already in {}, identical", name(dest), folder(dest)),
             false,
         ),
+        Event::Moved { dest } => {
+            let folder = dest.rsplit_once('/').map_or("", |d| d.0);
+            (format!("Moved {} to {folder}", name(dest)), false)
+        }
         Event::Xmp { dest } => (format!("Wrote rating and label to {}", name(dest)), false),
         Event::Removed { dest } => (
             format!(
@@ -380,6 +404,8 @@ pub struct Cull {
     /// Marks changed here that no finished save has covered (in live mode the writer covers
     /// them at once, so this only matters in batch mode or without an output folder).
     pub unsaved: bool,
+    /// The species folder each sorted pick's copy is in, by photo id.
+    pub folders: BTreeMap<String, String>,
     /// A batch save in progress, collecting its summary.
     saving: Option<Summary>,
     /// The summary of the last batch save, to show.
@@ -421,6 +447,7 @@ impl Cull {
             copy_rejects,
             sidecars: Sidecars::default(),
             unsaved: false,
+            folders: BTreeMap::new(),
             saving: None,
             summary: None,
             generation: 0,
@@ -467,35 +494,76 @@ impl Cull {
         must_exist: bool,
         repaint: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
+        let out = output.to_path_buf();
+        self.attach_to(input, repaint, move || {
+            if must_exist && !out.is_dir() {
+                Err(unavailable(&out))
+            } else {
+                Ok(out)
+            }
+        })
+    }
+
+    /// Opens a new folder for this shoot in `home`, called `name`, or "name (2)" if there is one
+    /// already: another shoot's keepers are never mixed with these.
+    ///
+    /// # Errors
+    /// As for [`Self::attach`].
+    pub fn attach_new(
+        &mut self,
+        input: &Path,
+        home: &Path,
+        name: &str,
+        repaint: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
+        let (home, name) = (home.to_path_buf(), name.to_owned());
+        self.attach_to(input, repaint, move || {
+            // A drive that is not plugged in is not made up for.
+            if !home.is_dir() {
+                return Err(unavailable(&home));
+            }
+            let names = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name} ({n})")));
+            names
+                .map(|n| home.join(n))
+                .find(|p| p.symlink_metadata().is_err())
+                .ok_or_else(|| unavailable(&home))
+        })
+    }
+
+    /// Opens the folder that `place` finds, which runs off the UI thread too.
+    fn attach_to(
+        &mut self,
+        input: &Path,
+        repaint: Arc<dyn Fn() + Send + Sync>,
+        place: impl FnOnce() -> Result<PathBuf, Unavailable> + Send + 'static,
+    ) -> Result<(), String> {
         if self.saving.is_some() {
             return Err("wait for the save to finish before changing the output folder".into());
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let (input, out) = (input.to_path_buf(), output.to_path_buf());
+        let input = input.to_path_buf();
         let (mode, settings) = (self.mode, self.settings());
         let r2 = Arc::clone(&repaint);
         std::thread::Builder::new()
             .name("imai-cull-open".into())
             .spawn(move || {
+                let out = match place() {
+                    Ok(out) => out,
+                    Err((out, e)) => {
+                        let _ = tx.send((out, Err(e)));
+                        repaint();
+                        return;
+                    }
+                };
                 // A writer for this folder still finishing (the folder was closed a moment
                 // ago) must be done before a new one reads the session.
                 closers::wait_for(&out);
-                let started = if must_exist && !out.is_dir() {
-                    Err(imai_cull::worker::StartError {
-                        user: format!("{} is not available", out.display()),
-                        log: "the output folder is not available".to_owned(),
-                    })
-                } else {
-                    CullWorker::start(&input, &out, mode, settings, r2)
-                };
-                let _ = tx.send(started);
+                let started = CullWorker::start(&input, &out, mode, settings, r2);
+                let _ = tx.send((out, started));
                 repaint();
             })
             .map_err(|e| e.to_string())?;
-        self.attaching = Some(Attaching {
-            output: output.to_path_buf(),
-            rx,
-        });
+        self.attaching = Some(Attaching { rx });
         Ok(())
     }
 
@@ -512,8 +580,9 @@ impl Cull {
     /// Takes in a finished `attach`.
     fn finish_attach(&mut self, photos: &[Photo]) {
         let Some(a) = &self.attaching else { return };
-        let Ok(started) = a.rx.try_recv() else { return };
-        let output = a.output.clone();
+        let Ok((output, started)) = a.rx.try_recv() else {
+            return;
+        };
         self.attaching = None;
         match started {
             Ok((worker, doc)) => {
@@ -523,6 +592,11 @@ impl Cull {
                 self.saving = None;
                 let cleared = self.pointer.cleared.clone();
                 self.book.absorb(doc.entries(), &cleared);
+                self.folders = doc
+                    .photos
+                    .iter()
+                    .filter_map(|(id, p)| Some((id.clone(), p.placed_in()?)))
+                    .collect();
                 self.pointer.output = Some(output.to_string_lossy().into_owned());
                 self.needs_output = false;
                 self.output_error = None;
@@ -742,6 +816,23 @@ impl Cull {
         }
     }
 
+    /// Puts picks into their species folders in the output (`None`: back to the usual place),
+    /// with the same progress, Stop and summary as a save. Returns false without an output
+    /// folder, or while another save runs.
+    pub fn sort(&mut self, items: Vec<(Source, Marks, Option<String>)>) -> bool {
+        let Some(w) = &self.worker else { return false };
+        if self.saving.is_some() || items.is_empty() {
+            return false;
+        }
+        w.progress.stop.store(false, Ordering::Relaxed);
+        self.saving = Some(Summary {
+            output: w.output().to_path_buf(),
+            sorted: true,
+            ..Summary::default()
+        });
+        self.send(Command::Sort(items))
+    }
+
     /// Stops a batch save after the current photo.
     pub fn stop_save(&self) {
         if let Some(w) = &self.worker {
@@ -854,6 +945,12 @@ impl Cull {
                     self.status.pop_front();
                 }
             }
+            Report::Placed { id, folder } => {
+                match folder {
+                    Some(f) => self.folders.insert(id, f),
+                    None => self.folders.remove(&id),
+                };
+            }
             Report::SaveDone { stopped } => {
                 if let Some(mut s) = self.saving.take() {
                     s.stopped = stopped;
@@ -911,10 +1008,20 @@ impl Cull {
 
 /// An output folder being opened on a worker thread.
 struct Attaching {
-    output: PathBuf,
-    rx: std::sync::mpsc::Receiver<
-        Result<(CullWorker, imai_cull::ledger::SessionDoc), imai_cull::worker::StartError>,
-    >,
+    rx: std::sync::mpsc::Receiver<(PathBuf, Started)>,
+}
+
+type Started = Result<(CullWorker, imai_cull::ledger::SessionDoc), imai_cull::worker::StartError>;
+
+/// A folder that is not there, and what to say about it.
+type Unavailable = (PathBuf, imai_cull::worker::StartError);
+
+fn unavailable(dir: &Path) -> Unavailable {
+    let e = imai_cull::worker::StartError {
+        user: format!("{} is not available", dir.display()),
+        log: "the output folder is not available".to_owned(),
+    };
+    (dir.to_path_buf(), e)
 }
 
 /// Writers that are finishing after their folder was closed or another output chosen.

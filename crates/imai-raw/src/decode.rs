@@ -125,6 +125,30 @@ pub fn decode_jpeg(
     Ok(orient(sized, orientation))
 }
 
+/// Decodes `jpeg` in its stored orientation, scaled down by the largest DCT factor (½, ¼ or ⅛)
+/// that keeps it at least `min` (width, height), as Pillow's `draft` does. No resizing: the
+/// caller resizes, so identification sees the same pixels it was built and checked with.
+///
+/// # Errors
+/// [`RawError::Decode`] if the JPEG cannot be decoded.
+pub fn decode_jpeg_draft(jpeg: &[u8], min: Option<(u32, u32)>) -> Result<RgbImage, RawError> {
+    let info = crate::jpeg::info(jpeg).ok_or_else(|| RawError::Decode("not a JPEG".into()))?;
+    if info.pixels() > crate::jpeg::MAX_PIXELS {
+        return Err(RawError::Decode(format!(
+            "JPEG too large ({} × {})",
+            info.width, info.height
+        )));
+    }
+    if !info.is_displayable() {
+        return Err(RawError::Decode(format!(
+            "unsupported JPEG type (SOF 0x{:02X})",
+            info.sof
+        )));
+    }
+    let scale = min.and_then(|(tw, th)| dct_scale(info.width, info.height, tw.max(1), th.max(1)));
+    decode_raw(jpeg, scale)
+}
+
 /// Fits a stored-orientation image inside `fit` (upright width, height) and turns it upright.
 ///
 /// # Errors

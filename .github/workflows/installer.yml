@@ -1,0 +1,198 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Installers
+
+# The complete Imai, with every model, as a Windows installer and a Linux package. Each is then
+# installed, tried and removed on a clean machine. By hand, on pull requests that touch the
+# packaging, and on a v2 tag, where they are attached to the release.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["packaging/**", "tools/make_offline_package.py", "tools/build_search_model.py", "tools/behaviour.json", ".github/workflows/installer.yml"]
+  push:
+    tags: ["v2.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    name: Installer (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with: { key: installer }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: What the window needs to build (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev desktop-file-utils
+      - name: Version
+        id: version
+        run: |
+          v=$(python -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")
+          [ "${GITHUB_REF_TYPE}" != tag ] || [ "$GITHUB_REF_NAME" = "v$v" ] || { echo "::error::tag $GITHUB_REF_NAME is not v$v"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "numeric=${v%%-*}.0" >> "$GITHUB_OUTPUT"
+      - run: cargo build --release --locked -p imai-app -p imai-cli
+      - name: Fetch the published models and check the manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(sed -n 's/^tag=//p' packaging/models.lock); want=$(sed -n 's/^manifest_sha256=//p' packaging/models.lock)
+          gh release download "$tag" --dir modelpack
+          got=$(python -c "import hashlib; print(hashlib.sha256(open('modelpack/manifest.json','rb').read()).hexdigest())")
+          [ "$got" = "$want" ] || { echo "::error::manifest.json is $got, not $want"; exit 1; }
+      - name: The search model (kept between runs)
+        id: search
+        uses: actions/cache@v4
+        with:
+          path: search
+          key: search-${{ hashFiles('tools/build_search_model.py', 'tools/behaviour.json', 'tools/requirements-pack.txt') }}
+          enableCrossOsArchive: true
+      - name: Build the search model
+        if: steps.search.outputs.cache-hit != 'true'
+        run: |
+          python -m venv "$RUNNER_TEMP/pack"
+          py="$RUNNER_TEMP/pack/bin/python"; [ -x "$py" ] || py="$RUNNER_TEMP/pack/Scripts/python.exe"
+          "$py" -m pip install -r tools/requirements-pack.txt --extra-index-url https://download.pytorch.org/whl/cpu
+          "$py" tools/build_search_model.py --fetch --work clip --out search \
+            --expect assets/brand/social/release-banner.png "a bird"
+          rm -rf clip
+      - name: Put it together (every model is checked against the manifest)
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            pkg=onnxruntime-directml==1.24.4
+            vs=$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath)
+            crt=$(ls -d "$(cygpath -u "$vs")"/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT | sort -V | tail -n1)
+            echo "C++ runtime from $crt"
+            more=(--system-directml --crt "$(cygpath -w "$crt")")
+          else
+            pkg=onnxruntime==1.24.4; more=()
+          fi
+          python -m pip install "$pkg"
+          runtime=$(python -c "import onnxruntime, os; print(os.path.dirname(onnxruntime.__file__))")
+          python tools/make_offline_package.py --bin target/release --runtime "$runtime" --pack modelpack --search search --out Imai "${more[@]}"
+          python -m pip uninstall -y "${pkg%%=*}"
+          ls -la Imai
+
+      - name: A picture to try the models on
+        run: |
+          python -m pip install pillow==13.0.0
+          python -c "from PIL import Image; Image.open('assets/brand/social/release-banner.png').convert('RGB').save('try.jpg')"
+
+      - name: Build the installer (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          [ -f "$iscc" ] || choco install innosetup --version=6.7.1 -y --no-progress || choco install innosetup -y --no-progress
+          mkdir art
+          python - <<'PY'
+          from PIL import Image
+          for kind, sizes in (("large", ("164x314", "328x628")), ("small", ("55x58", "110x116"))):
+              for s in sizes:
+                  im = Image.open(f"assets/brand/installer/wizard-{kind}-{s}.png").convert("RGBA")
+                  back = Image.new("RGBA", im.size, "white")
+                  Image.alpha_composite(back, im).convert("RGB").save(f"art/{kind}-{s.split('x')[0]}.bmp")
+          PY
+          MSYS2_ARG_CONV_EXCL='*' "$iscc" /Qp "/DVersion=${{ steps.version.outputs.version }}" "/DNumeric=${{ steps.version.outputs.numeric }}" \
+            "/DSource=$(cygpath -w "$PWD/Imai")" "/DArt=$(cygpath -w "$PWD/art")" 'packaging\windows\imai.iss'
+          ls -la packaging/windows/out
+      - name: Install it, try it, remove it (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem packaging\windows\out\*.exe
+          $dir = "$env:LOCALAPPDATA\Programs\Imai 2"
+          $menu = "HKCU:\Software\Classes\Drive\shell\Imai2\command"
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/CURRENTUSER','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=desktopicon,contextmenu','/LOG=install.log' -Wait -PassThru
+          if ($p.ExitCode) { Get-Content install.log -Tail 40; throw "setup ended with $($p.ExitCode)" }
+          Get-ChildItem $dir | Format-Table Length, Name
+          if (!(Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Imai 2.lnk")) { throw 'no Start menu entry' }
+          Write-Host (Get-ItemProperty -LiteralPath $menu).'(default)'
+          # Only Imai's own files are used: nothing of Python's or Visual Studio's is on the path.
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          & "$dir\imai-cli.exe" models
+          if ($LASTEXITCODE) { throw 'the models are not found' }
+          foreach ($f in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'onnxruntime.dll') {
+            if (!(Test-Path "$dir\$f")) { throw "$f is missing" }
+          }
+          & "$dir\imai-cli.exe" identify try.jpg
+          if ($LASTEXITCODE) { throw 'the models do not run' }
+          & "$dir\imai-cli.exe" search "a bird" try.jpg
+          if ($LASTEXITCODE) { throw 'the search model does not run' }
+          # The window opens on a card's root and stays open, and its log says so.
+          $app = Start-Process "$dir\imai.exe" -ArgumentList "`"$pwd\crates\imai-id\tests`"" -PassThru -RedirectStandardError window.txt
+          Start-Sleep 20
+          if ($app.HasExited) { Get-Content "$env:LOCALAPPDATA\Imai\logs\*" -Tail 30; Get-Content window.txt; throw "imai ended with $($app.ExitCode)" }
+          Get-Content "$env:LOCALAPPDATA\Imai\logs\*" -Tail 30
+          Stop-Process $app
+          Start-Sleep 2
+          # Over itself, as an update.
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/CURRENTUSER','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($p.ExitCode) { throw "the second setup ended with $($p.ExitCode)" }
+          $p = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          Start-Sleep 5
+          if (Test-Path $dir) { Get-ChildItem -Recurse $dir; throw 'files are left' }
+          if (Test-Path $menu) { throw 'the right-click entry is left' }
+          if (!(Test-Path "$env:LOCALAPPDATA\Imai\logs")) { throw 'the logs should be kept' }
+
+      - name: Pack it, install it, try it, remove it (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          name=Imai-${{ steps.version.outputs.version }}-linux-x64
+          mv Imai "$name"
+          mkdir -p out && tar -czf "out/$name.tar.gz" "$name"
+          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
+          "$name/install.sh"
+          "$HOME/.local/opt/imai-2/imai-cli" models
+          "$HOME/.local/opt/imai-2/imai-cli" identify try.jpg
+          "$HOME/.local/opt/imai-2/imai-cli" search "a bird" try.jpg
+          desktop-file-validate "$HOME/.local/share/applications/imai-2.desktop"
+          "$name/install.sh"                     # over itself, as an update
+          "$name/install.sh" --uninstall
+          test ! -e "$HOME/.local/opt/imai-2" && test ! -e "$HOME/.local/share/applications/imai-2.desktop"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Imai-installer-${{ runner.os }}
+          path: |
+            packaging/windows/out/*.exe
+            out/*.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+  release:
+    name: Attach to the release
+    if: startsWith(github.ref, 'refs/tags/v2.')
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: "Imai-installer-*", path: out, merge-multiple: true }
+      - name: Checksums
+        run: cd out && find . -type f \( -name '*.exe' -o -name '*.tar.gz' \) -exec mv -n {} . \; ; sha256sum *.exe *.tar.gz | tee SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/*.exe
+            out/*.tar.gz
+            out/SHA256SUMS.txt

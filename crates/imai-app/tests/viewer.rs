@@ -99,7 +99,7 @@ fn keyboard_navigation_decisions_undo_and_auto_advance() {
     // The first decision asks where keepers go; closing it keeps the marks.
     assert_eq!(
         h.state().picker_purpose(),
-        Some(imai_app::picker::Purpose::Save)
+        Some(imai_app::picker::Purpose::Home)
     );
     h.key_press(egui::Key::Escape);
     h.step();
@@ -226,7 +226,7 @@ fn panels_sit_beside_the_photo_in_order_and_their_state_persists() {
         h.key_press(egui::Key::Escape); // the skipped-files pop-up
         h.step();
         h.step();
-        // The right-hand panel holds Histogram, then Info, then Close-up, top to bottom.
+        // The right-hand panel holds the Close-up (the face), then Histogram, then Info.
         let side = h.state().side_panel_rect().unwrap();
         let ctx = h.ctx.clone();
         let screen = ctx.content_rect();
@@ -241,7 +241,7 @@ fn panels_sit_beside_the_photo_in_order_and_their_state_persists() {
                 .y
         };
         let (hist, info, close) = (y("Histogram"), y("Info"), y("Close-up"));
-        assert!(hist < info && info < close, "{hist} {info} {close}");
+        assert!(close < hist && hist < info, "{hist} {info} {close}");
         for t in ["Histogram", "Info", "Close-up"] {
             let r = h
                 .get(egui_kittest::kittest::by().label(t).role(Role::Label))
@@ -251,7 +251,7 @@ fn panels_sit_beside_the_photo_in_order_and_their_state_persists() {
         // The photo is drawn left of the panel, never under it.
         let loupe = h.state().viewer.as_ref().unwrap().loupe_rect().unwrap();
         assert!(loupe.max.x <= side.min.x + 0.5, "{loupe:?} {side:?}");
-        // Collapse Info; it stays folded in the next run.
+        // Fold the first, the Close-up; it stays folded in the next run.
         h.get_all_by_label("Collapse").next().unwrap().click();
         h.step();
         h.step();
@@ -261,7 +261,7 @@ fn panels_sit_beside_the_photo_in_order_and_their_state_persists() {
     let mut h = harness(egui::Theme::Dark, Some(&f.root), Some(settings.path()));
     wait_ready(&mut h);
     assert_eq!(h.state().settings.read_ahead, 5);
-    assert!(h.state().settings.panel("histogram").collapsed);
+    assert!(h.state().settings.panel("close-up").collapsed);
     assert!(!h.state().settings.panel("info").collapsed);
 }
 
@@ -349,6 +349,7 @@ fn choosing_the_output_copies_picks_with_sidecars_into_picks() {
         .count();
     assert_eq!(copied, 3);
     assert_eq!(v.cull.failures, Vec::<String>::new());
+    h.state_mut().settings.finish_by_itself = false;
     // Saving now (Ctrl+S) finds everything there and shows the summary.
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
     pump(&mut h, |h| {
@@ -543,6 +544,7 @@ fn another_folder_does_not_open_while_keepers_are_being_saved() {
         !out.path().join("Picks").exists(),
         "batch mode copies nothing until Save"
     );
+    h.state_mut().settings.finish_by_itself = false;
     // Save starts the batch save; until its report is read, the folder stays open.
     h.state_mut().save_now();
     assert!(h.state().is_saving());
@@ -1110,6 +1112,7 @@ fn filters_by_iso_lens_and_time_join_the_decision_filter() {
         iso: Some((lo, hi)),
         lens: Some(lens),
         time: None,
+        ..Facets::default()
     });
     assert_eq!(
         v.order().len(),

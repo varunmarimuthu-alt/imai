@@ -14,10 +14,14 @@ pub enum Purpose {
     Open,
     /// Open a card (removable volumes listed first).
     Card,
+    /// Choose where every shoot's keepers go.
+    Home,
     /// Choose where keepers are saved.
     Save,
     /// Choose a folder for the Import window.
     Import(crate::import::Target),
+    /// Add a folder to the searchable library.
+    Library,
 }
 
 impl Purpose {
@@ -27,7 +31,9 @@ impl Purpose {
             Self::Open => "Open folder",
             Self::Card => "Open card",
             Self::Save => "Save keepers to",
+            Self::Home => "Where should your keepers go?",
             Self::Import(t) => t.title(),
+            Self::Library => "Add a folder to the library",
         }
     }
 
@@ -35,8 +41,9 @@ impl Purpose {
     pub fn action(self) -> &'static str {
         match self {
             Self::Open | Self::Card => "Open",
-            Self::Save => "Save here",
+            Self::Save | Self::Home => "Save here",
             Self::Import(_) => "Use this folder",
+            Self::Library => "Add",
         }
     }
 }
