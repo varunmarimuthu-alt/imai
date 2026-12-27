@@ -45,7 +45,7 @@ pub(super) struct Fit {
 /// Rows of names and values, laid out in a width.
 struct Rows {
     /// The name, the value, and the row's height.
-    rows: Vec<(Arc<Galley>, Arc<Galley>, f32)>,
+    each: Vec<(Arc<Galley>, Arc<Galley>, f32)>,
     /// Where the values start.
     split: f32,
     height: f32,
@@ -62,7 +62,7 @@ fn lay_out(ui: &Ui, rows: &[(&str, String)], width: f32, size: f32) -> Rows {
         let widest = names.iter().map(|g| g.size().x).fold(0.0, f32::max);
         let split = widest.ceil() + UNIT;
         let room = (width - split).max(UNIT);
-        let rows: Vec<_> = names
+        let each: Vec<_> = names
             .into_iter()
             .zip(rows)
             .map(|(name, (_, v))| {
@@ -71,9 +71,9 @@ fn lay_out(ui: &Ui, rows: &[(&str, String)], width: f32, size: f32) -> Rows {
                 (name, value, h)
             })
             .collect();
-        let height = rows.iter().map(|r| r.2).sum();
+        let height = each.iter().map(|r| r.2).sum();
         Rows {
-            rows,
+            each,
             split,
             height,
         }
@@ -84,7 +84,7 @@ fn lay_out(ui: &Ui, rows: &[(&str, String)], width: f32, size: f32) -> Rows {
 fn draw_rows(ui: &Ui, rows: Rows) {
     let area = ui.max_rect();
     let mut y = area.min.y;
-    for (n, (name, value, h)) in rows.rows.into_iter().enumerate() {
+    for (n, (name, value, h)) in rows.each.into_iter().enumerate() {
         for (k, galley, x) in [(0, name, 0.0), (1, value, rows.split)] {
             let at = Pos2::new(area.min.x + x, y);
             let r = Rect::from_min_size(at, galley.size());

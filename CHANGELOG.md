@@ -71,6 +71,7 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   the photos it is unsure of to you. It can be told to forget.
 - **The panels keep their share of the window** at every size, and everything in them is always shown:
   text and pictures are made to fit, and nothing is cut off or scrolls. The toolbar and the status bar fit too.
+- **Security (Linux):** the library that talks to the system's password store is updated (RUSTSEC-2026-0724).
 - **A second AI in reserve.** If the AI you chose is down, refuses the key or is out of quota, another one of
   your choice can be asked instead. Off until you choose one. A garbled answer is asked for once more, and an AI
   that fails six times in a row is left alone.

@@ -19,7 +19,11 @@ Issue #50; asked for by the owner on 27 December 2026. Built on Part 16 (#49).
 
 ## Checklist
 
-1. **Automatic.** fmt, clippy, tests, deny, audit, reuse.
+1. **Automatic.** fmt, clippy, tests and reuse pass. **deny and audit fail** on RUSTSEC-2026-0724, published on 26 December
+   2026: another program on the same Linux computer can cut a program using `zbus` 5 off from D-Bus. The password
+   store now uses the corrected `zbus` 6.9 (tried with a real GNOME Keyring). What is left is the
+   screen-reader support of eframe (`accesskit_unix`), which has no version with the correction yet. No exception was
+   added: that is the owner's decision.
 2. **Data safety.** One new file of Imai's own, `learned/culling.json`, through `imai_app::storage` and listed in SECURITY.md. A
    click takes the same way as P and X. Nothing new touches the input or the output.
 3. **Responsiveness.** Learning runs on a thread of its own. Collecting the decisions happens on the UI thread, in a pause of
