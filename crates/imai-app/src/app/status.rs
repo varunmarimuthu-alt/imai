@@ -120,32 +120,22 @@ impl ImaiApp {
                             ui.separator();
                             let colour = if l.failure { tokens::REJECT } else { p.text2 };
                             let most = all * 0.4;
-                            let size = theme::fitting(ui, &l.text, most, LINES);
+                            let words = theme::fitted(ui, &l.text, most, LINES, colour);
                             let r = ui
-                                .scope(|ui| {
-                                    ui.set_max_width(most);
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&l.text).size(size).color(colour),
-                                        )
-                                        .wrap()
+                                .add(
+                                    egui::Label::new(words)
                                         .sense(egui::Sense::click())
                                         .selectable(false),
-                                    )
-                                })
-                                .inner
+                                )
                                 .on_hover_text("Every write this session (click)");
                             open_log = r.clicked();
                         }
                         ui.separator();
                         // The rest of the bar, on two lines and smaller if it must.
                         let room = ui.available_width();
-                        let size = theme::fitting(ui, &text, room, LINES);
+                        let words = theme::fitted(ui, &text, room, LINES, p.text2);
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.add(
-                                egui::Label::new(RichText::new(&text).size(size).color(p.text2))
-                                    .wrap(),
-                            );
+                            ui.label(words);
                         });
                     });
                 });

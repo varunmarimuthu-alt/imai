@@ -100,11 +100,11 @@ impl Viewer {
         );
         // The words below it first, then the graph has the rest.
         let w = ui.available_width();
-        let size = theme::fitting(ui, &note, w, note.lines().count());
+        let note = theme::fitted(ui, &note, w, note.lines().count().max(1), p.text2);
         let words = if note.is_empty() {
             0.0
         } else {
-            height(ui, &note, size, w) + ui.spacing().item_spacing.y
+            note.size().y + ui.spacing().item_spacing.y
         };
         let h = (ui.available_height() - words).clamp(2.0 * UNIT, w * 0.75);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
@@ -164,7 +164,7 @@ impl Viewer {
             );
         }
         if !label.is_empty() {
-            ui.label(RichText::new(label).size(size).color(p.text2));
+            ui.label(label);
         }
     }
 
@@ -245,24 +245,13 @@ impl Viewer {
         } else {
             format!("{what} · loading the full preview…")
         };
-        let size = theme::fitting(ui, &note, wide, 1);
-        ui.label(RichText::new(note).size(size).color(p.text2));
+        ui.label(theme::fitted(ui, &note, wide, 1, p.text2));
         response.on_hover_text(if self.closeup_actual {
             "Click for the whole face"
         } else {
             "Click for 100 %"
         });
     }
-}
-
-/// How high `text` is at this size in this width.
-fn height(ui: &Ui, text: &str, size: f32, width: f32) -> f32 {
-    let font = egui::FontId::proportional(size);
-    ui.ctx().fonts_mut(|f| {
-        f.layout(text.to_owned(), font, Color32::WHITE, width)
-            .size()
-            .y
-    })
 }
 
 /// The part of a photo of size `full` to show in a box shaped like `shape`: `high` pixels high
