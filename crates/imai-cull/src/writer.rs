@@ -129,6 +129,8 @@ pub enum Verified {
     /// Read back, but the cache could not be bypassed on this file system, so the check proves
     /// the data reached the operating system, not necessarily the drive. Logged with the reason.
     CachedRead,
+    /// Not read again: Imai's own copy, verified when it was made, was given another folder.
+    Moved,
 }
 
 impl Verified {
@@ -137,6 +139,7 @@ impl Verified {
         match self {
             Self::FromDisk => "disk",
             Self::CachedRead => "cache",
+            Self::Moved => "moved",
         }
     }
 }
@@ -602,6 +605,85 @@ impl GuardedWriter {
         Ok(())
     }
 
+    /// Gives one of Imai's own copies another name inside the output folder, without copying it
+    /// (approved by the owner for Imai's own copies, CLAUDE.md rule 4). `from` must be a plain
+    /// file with no other name and `bytes` long, as Imai recorded it; its contents are not read
+    /// or changed. Never replaces anything: a file at `to` is [`CullError::Exists`]. If `to` is
+    /// the same file (one folder under two spellings), nothing is done.
+    ///
+    /// The new name is made before the old one goes, so a crash leaves the file under one name
+    /// or both, never neither.
+    ///
+    /// # Errors
+    /// [`CullError::NotOwn`] if the file is gone or not as recorded, or any other [`CullError`].
+    /// On error the file is still at `from`.
+    pub fn move_own(&self, from: &Path, to: &Path, bytes: u64) -> Result<(), CullError> {
+        let (from_parts, from_name) = split_destination(from)?;
+        let (to_parts, to_name) = split_destination(to)?;
+        let Some(from_dir) = self.existing_dir(&from_parts)? else {
+            return Err(CullError::NotOwn(self.output.join(from)));
+        };
+        let source = from_dir.join(&from_name);
+        let m = fs::symlink_metadata(&source).map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                CullError::NotOwn(source.clone())
+            } else {
+                io_err("inspect", &source)(e)
+            }
+        })?;
+        if !m.file_type().is_file() || m.len() != bytes {
+            return Err(CullError::NotOwn(source));
+        }
+        let to_dir = self.ensure_dir(&to_parts)?;
+        let target = to_dir.join(&to_name);
+        if let Ok(there) = fs::symlink_metadata(&target) {
+            let same = there.file_type().is_file()
+                && file_id(&source).map_err(io_err("inspect", &source))?
+                    == file_id(&target).map_err(io_err("inspect", &target))?;
+            if !same {
+                return Err(CullError::Exists(target));
+            }
+            if same_plain_file(None, &m) {
+                // One name, spelled two ways.
+                return Ok(());
+            }
+            // A crash came between the two steps below: finish it. The file keeps its new name.
+        } else {
+            if !same_plain_file(None, &m) {
+                return Err(CullError::NotOwn(source));
+            }
+            if let Err(e) = fs::hard_link(&source, &target) {
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    return Err(CullError::Exists(target));
+                }
+                // No hard links here (FAT, exFAT, some network shares): renaming, after a last
+                // look that the name is still free.
+                if fs::symlink_metadata(&target).is_ok() {
+                    return Err(CullError::Exists(target));
+                }
+                fs::rename(&source, &target).map_err(io_err("rename", &source))?;
+                sync_dir(&to_dir);
+                sync_dir(&from_dir);
+                return Ok(());
+            }
+        }
+        sync_dir(&to_dir);
+        if let Err(e) = fs::remove_file(&source) {
+            // Held by another program: back to the one name it had.
+            let _ = fs::remove_file(&target);
+            return Err(io_err("rename", &source)(e));
+        }
+        sync_dir(&from_dir);
+        Ok(())
+    }
+
+    /// Whether two paths (relative to the output root) are one existing file: a folder under
+    /// two spellings on Windows and on cards, or a link.
+    pub fn is_same_file(&self, a: &Path, b: &Path) -> bool {
+        let id = |p: &Path| file_id(&self.output.join(p));
+        matches!((id(a), id(b)), (Ok(a), Ok(b)) if a == b)
+    }
+
     /// The first free name for `dest`: `dest` itself, else `stem-2.ext`, `stem-3.ext`, …
     /// (never stacking numbers: `DSC_1-2.NEF` is followed by `DSC_1-3.NEF`).
     ///
@@ -633,6 +715,7 @@ impl GuardedWriter {
     /// are left. Returns how many were removed.
     pub fn clean_stale_temps(&self, age: std::time::Duration) -> usize {
         let mut removed = 0;
+        let input_id = file_id(&self.input).ok();
         let mut stack = vec![self.output.clone()];
         while let Some(dir) = stack.pop() {
             let Ok(read) = fs::read_dir(&dir) else {
@@ -642,7 +725,13 @@ impl GuardedWriter {
                 let Ok(t) = e.file_type() else { continue };
                 let path = e.path();
                 if t.is_dir() {
-                    stack.push(path);
+                    // Only folders every write would accept: never a mount point (a bind mount
+                    // of the card inside the output) or the input under another name.
+                    let safe = fs::canonicalize(&path)
+                        .is_ok_and(|r| self.check_folder(&r, input_id.as_ref()).is_ok());
+                    if safe {
+                        stack.push(path);
+                    }
                 } else if t.is_file()
                     && e.file_name().to_string_lossy().starts_with(".imai-tmp-")
                     && e.metadata()

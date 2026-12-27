@@ -63,6 +63,11 @@ pub struct Analysis {
     places: Vec<Place>,
     /// Each moment's frames (indexes), in capture order.
     members: HashMap<usize, Vec<usize>>,
+    /// Each burst's frames (indexes), in capture order.
+    bursts: HashMap<usize, Vec<usize>>,
+    /// How well the animal is in focus, by photo id, where that was measured; it then decides
+    /// over the focus point's sharpness.
+    animal: HashMap<usize, f64>,
     /// What `places` was worked out from: (photos, ready, gap in ms, measured, suggest).
     key: Option<(usize, bool, u64, usize, bool)>,
     /// What the scorer was last asked for: (current moment, current photo / stretch, photos,
@@ -102,6 +107,8 @@ impl Analysis {
             cached,
             places: Vec::new(),
             members: HashMap::new(),
+            bursts: HashMap::new(),
+            animal: HashMap::new(),
             key: None,
             plan: None,
             dirty: false,
@@ -266,9 +273,51 @@ impl Analysis {
                 }
             }
         }
+        for frames in members.values() {
+            self.best_in_focus(photos, frames, &mut places);
+        }
         self.places = places;
         self.members = members;
+        self.bursts.clear();
+        for (i, p) in self.places.iter().enumerate() {
+            if let Some(b) = p.burst {
+                self.bursts.entry(b).or_default().push(i);
+            }
+        }
         self.generation += 1;
+    }
+
+    /// Ranks a moment by how well the animal is in focus, once that is known of every frame.
+    fn best_in_focus(&self, photos: &[Photo], frames: &[usize], places: &mut [Place]) {
+        let keys: Option<Vec<f64>> = frames
+            .iter()
+            .map(|&i| self.animal.get(&photos[i].id).copied())
+            .collect();
+        let Some(keys) = keys.filter(|k| k.len() > 1 && k.iter().any(|v| *v > 0.0)) else {
+            return;
+        };
+        let keys: Vec<Option<f64>> = keys.into_iter().map(Some).collect();
+        for (pos, r) in imai_vision::rank(&keys).into_iter().enumerate() {
+            let place = &mut places[frames[r]];
+            place.rank = Some(pos + 1);
+            place.of_best = None;
+            place.marks.suggested = self.suggest && pos == 0;
+            // Compared at full size (see `Viewer::focus_keys`): as good as the best.
+            place.marks.soft &= pos > 0 && keys[r].is_none_or(|k| k <= 1.0);
+        }
+    }
+
+    /// Takes how well the animal is in focus in each photo, by its id.
+    pub fn set_animal(&mut self, keys: HashMap<usize, f64>) {
+        if self.animal != keys {
+            self.animal = keys;
+            self.key = None;
+        }
+    }
+
+    /// Every moment's frames, in capture order.
+    pub fn moments(&self) -> impl Iterator<Item = &Vec<usize>> {
+        self.members.values()
     }
 
     /// Asks the scorer for every unmeasured photo: the current moment first, then by distance.
@@ -316,6 +365,11 @@ impl Analysis {
         self.cache_applied = None;
     }
 
+    /// Makes the measuring wait while a photo to look at is decoded.
+    pub fn hold(&self, on: bool) {
+        self.scorer.hold(on);
+    }
+
     /// Sets what was measured for a photo, as if the scorer had (tests, and a photo measured
     /// again).
     #[doc(hidden)]
@@ -356,12 +410,11 @@ impl Analysis {
 
     /// The frames of photo `i`'s burst, in capture order (empty for a single shot).
     pub fn burst_frames(&self, i: usize) -> Vec<usize> {
-        let Some(b) = self.places.get(i).and_then(|p| p.burst) else {
-            return Vec::new();
-        };
-        (0..self.places.len())
-            .filter(|&j| self.places[j].burst == Some(b))
-            .collect()
+        let burst = self.places.get(i).and_then(|p| p.burst);
+        burst
+            .and_then(|b| self.bursts.get(&b))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The moments of photo `i`'s burst, in order: (moment, its frames).

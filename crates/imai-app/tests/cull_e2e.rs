@@ -76,6 +76,7 @@ fn a_full_cull_of_500_files_end_to_end() {
     let out_tmp = tempfile::tempdir().unwrap();
     let out = out_tmp.path().join("Culled");
     std::fs::create_dir_all(&out).unwrap();
+    let chosen = out.clone();
 
     let mut h = harness(egui::Theme::Dark, Some(&f.root), Some(settings.path()));
     wait_ready(&mut h);
@@ -88,7 +89,7 @@ fn a_full_cull_of_500_files_end_to_end() {
     h.step();
     assert_eq!(
         h.state().picker_purpose(),
-        Some(imai_app::picker::Purpose::Save)
+        Some(imai_app::picker::Purpose::Home)
     );
     h.get_by_role(Role::TextInput).click();
     h.step();
@@ -208,6 +209,9 @@ fn a_full_cull_of_500_files_end_to_end() {
     h.state_mut().wait_writes(Duration::from_secs(5));
     let v = h.state().viewer.as_ref().unwrap();
     assert_eq!(v.cull.failures, Vec::<String>::new());
+    // The shoot's own folder in the one that was chosen.
+    let out = v.cull.output().unwrap().to_path_buf();
+    assert_eq!(out.parent(), Some(chosen.as_path()));
     let mut expected = BTreeSet::new();
     let mut rated = 0;
     for p in v.lib.photos.iter().chain(&v.lib.hidden) {
