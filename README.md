@@ -24,7 +24,7 @@ Imai 2 is a rewrite in Rust for Windows and Linux (macOS later), now in beta: it
 - **First and last pass:** soft frames suggested as rejects (copied only when you confirm), and
   a review of picks that are soft, blown or beaten by a sharper pick.
 - **Sidecars for your editor** (Lightroom, Capture One, darktable, digiKam and others), a
-  session scorecard, card import with a backup, and a layout you resize by dragging edges.
+  session scorecard, card import with a backup, and panels that keep their share of the window and always show everything.
 - **Names for your picks (Ctrl+N):** species suggested on your computer, confirmed by you, and
   sorted into folders if you like.
 - **The animal's face** beside every photo, found by Imai, with its sharpness judged there.
@@ -34,8 +34,9 @@ Imai 2 is a rewrite in Rust for Windows and Linux (macOS later), now in beta: it
 - **Is the eye sharp?** Told for the best frames and your picks, at full size.
 - **Search my photos (Ctrl+J):** find any photo by what it shows, in your own words, on your own
   computer. **Progress** shows month by month where focus is missed.
-- **Autopick, only if you turn it on:** Imai picks and rejects by the score when you ask, and one
-  Ctrl+Z takes it back.
+- **With the mouse, if you like (M):** left click keeps, right click rejects.
+- **Autopick, only if you turn it on:** Imai learns from your picks and rejects, picks as you do when
+  you ask, leaves you what it is unsure of, and one Ctrl+Z takes it back.
 
 **Imai 1.x is still the stable version.**
 [⬇ Download the latest 1.x release](https://github.com/varunmarimuthu-alt/imai/releases/latest).

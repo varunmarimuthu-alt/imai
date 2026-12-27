@@ -66,6 +66,7 @@ impl ImaiApp {
         let icon = self.icons.pick.clone();
         let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
         let mut chosen = None;
+        let mut mouse = self.settings.mouse_cull;
         let open = floating(ctx, "How do you want to cull?", &icon, anchor, |ui| {
             ui.set_width(52.0 * UNIT);
             for (by, name, about) in WAYS {
@@ -77,12 +78,16 @@ impl ImaiApp {
                 ui.label(RichText::new(about).small().color(p.text2));
                 ui.add_space(UNIT);
             }
+            ui.checkbox(&mut mouse, super::mouse::WORDS)
+                .on_hover_text(super::mouse::ABOUT);
+            ui.add_space(UNIT);
             ui.label(
-                RichText::new("Change it at any time with G, or in Settings.")
+                RichText::new("Change it at any time with G and M, or in Settings.")
                     .small()
                     .color(p.text2),
             );
         });
+        self.settings.mouse_cull = mouse;
         // Closing it is no choice against anything: Imai stays as it was.
         if let Some(by) = chosen.or((!open).then_some(CullBy::All)) {
             self.set_cull_by(by);

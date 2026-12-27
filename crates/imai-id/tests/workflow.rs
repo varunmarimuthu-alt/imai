@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use imai_id::engine::{Engine, EngineConfig, GroupModel, Identification, Status};
 use imai_id::image::Rgb;
@@ -18,7 +18,7 @@ use imai_id::model::{FnModel, Tensor};
 use imai_id::npy::Matrix;
 use imai_id::pack::{DetectorSpec, EncoderSpec, Group};
 use imai_id::photo::Photo;
-use imai_id::second::{Answer, Named, NoAnswer, Question, SecondOpinion, hear, weigh};
+use imai_id::second::{Answer, InTurn, Named, NoAnswer, Question, SecondOpinion, hear, weigh};
 use imai_id::taxonomy::{Species, Taxonomy};
 use imai_id::workflow::{self, By, Options, Step};
 
@@ -117,6 +117,7 @@ impl<F: Fn(&Question) -> Result<Answer, NoAnswer> + Sync> SecondOpinion for Who<
 
 fn says(common: &str, confidence: f32) -> Answer {
     Answer {
+        by: None,
         kind: "bird".into(),
         order: String::new(),
         species: vec![Named {
@@ -377,4 +378,71 @@ fn species_with_the_same_english_name_get_folders_of_their_own() {
         workflow::folder(&id).as_deref(),
         Some("Birds/Slate Flash (Rapala manea)")
     );
+}
+
+/// Gives what it was told to, and counts how often it was asked.
+struct Told(&'static str, Result<Answer, NoAnswer>, AtomicUsize);
+
+impl SecondOpinion for Told {
+    fn ask(&self, _: &Question, _: &AtomicBool) -> Result<Answer, NoAnswer> {
+        self.2.fetch_add(1, Ordering::Relaxed);
+        self.1.clone()
+    }
+    fn name(&self) -> &str {
+        self.0
+    }
+}
+
+impl SecondOpinion for &Told {
+    fn ask(&self, q: &Question, s: &AtomicBool) -> Result<Answer, NoAnswer> {
+        (*self).ask(q, s)
+    }
+    fn name(&self) -> &str {
+        self.0
+    }
+}
+
+#[test]
+fn the_next_ai_takes_over_when_one_gives_no_answer() {
+    let told = |who, what| Told(who, what, AtomicUsize::new(0));
+    let ask = |t: &InTurn<&Told>| t.ask(&Question::default(), &AtomicBool::new(false));
+    let times = |t: &Told| t.2.load(Ordering::Relaxed);
+    let good = || Ok(says("Robin", 0.9));
+
+    // Out of quota: it is not asked again.
+    let (a, b) = (told("A", Err(NoAnswer::QuotaUsedUp)), told("B", good()));
+    let t = InTurn::new(&a, Some(&b));
+    for _ in 0..4 {
+        assert_eq!(ask(&t).unwrap().by.as_deref(), Some("B"));
+    }
+    assert_eq!((times(&a), times(&b), t.name()), (1, 4, "B"));
+
+    // Down: three times, then the other one first.
+    let down = || Err(NoAnswer::Failed("down".into()));
+    let (a, b) = (told("A", down()), told("B", good()));
+    let t = InTurn::new(&a, Some(&b));
+    for _ in 0..5 {
+        ask(&t).unwrap();
+    }
+    assert_eq!((times(&a), times(&b)), (3, 5));
+
+    // It answers: the other hears nothing.
+    let (a, b) = (told("A", good()), told("B", good()));
+    let t = InTurn::new(&a, Some(&b));
+    assert_eq!(ask(&t).unwrap().by.as_deref(), Some("A"));
+    assert_eq!(times(&b), 0);
+
+    // Both are out: both reasons, and it is over only if it is for both.
+    let (a, b) = (
+        told("A", Err(NoAnswer::QuotaUsedUp)),
+        told("B", Err(NoAnswer::Refused("bad key".into()))),
+    );
+    let e = ask(&InTurn::new(&a, Some(&b))).unwrap_err();
+    assert!(e.is_final(), "{e}");
+    assert!(
+        e.to_string().contains("quota") && e.to_string().contains("B: "),
+        "{e}"
+    );
+    let a = told("A", down());
+    assert!(!ask(&InTurn::new(&a, Some(&b))).unwrap_err().is_final());
 }

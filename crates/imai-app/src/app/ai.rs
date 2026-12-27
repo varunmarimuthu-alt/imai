@@ -4,19 +4,15 @@
 //! Settings → Second opinion: on or off, which AI, its key and its model, and a check that it
 //! answers.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError};
 
-use egui::{Align, Button, Layout, RichText, Ui};
+use egui::{Button, RichText, Ui};
 use imai_id::ai::SERVICES;
 
 use super::{UNIT, section, state_dot};
 use crate::ai::{AiChoice, KeysFrom, OWN_ADDRESS};
 use crate::theme::{self, tokens};
-
-const OLLAMA: &str = "ollama";
-const GET_OLLAMA: &str = "https://ollama.com/download";
 
 enum Done {
     /// Whether there is a key.
@@ -25,82 +21,6 @@ enum Done {
     Saved(Result<(bool, bool), String>),
     /// The models the AI offers.
     Models(Result<Vec<String>, String>),
-}
-
-/// The models offered for Ollama: its name for them, and what to expect.
-const FOR_OLLAMA: [(&str, &str); 2] = [
-    ("qwen3-vl:8b-instruct", "Best, 6.1 GB"),
-    ("qwen3-vl:4b-instruct", "Smaller, 3.3 GB"),
-];
-
-/// Which of the models for Ollama, and what to expect of them.
-fn choose_size(ui: &mut Ui, choice: &mut AiChoice) {
-    ui.horizontal(|ui| {
-        for (i, (model, about)) in FOR_OLLAMA.into_iter().enumerate() {
-            let tip = "A larger model names species better, but needs more memory and time.";
-            let is = choice.model_used() == model;
-            if ui.selectable_label(is, about).on_hover_text(tip).clicked() {
-                // The first is its usual one.
-                choice.model = if i == 0 { String::new() } else { model.into() };
-            }
-        }
-    });
-    ui.label(
-        RichText::new(
-            "These name common birds but are often wrong, and always sure. So Imai only shows \
-             what they say as a suggestion.",
-        )
-        .small()
-        .color(theme::current(ui.ctx()).text2),
-    );
-}
-
-/// A model Ollama is downloading. It goes on when Settings is closed.
-pub(super) struct Pull {
-    model: String,
-    stop: Arc<AtomicBool>,
-    /// Bytes there, and bytes in all.
-    seen: Arc<Mutex<(u64, u64)>>,
-    rx: Receiver<Result<(), String>>,
-}
-
-impl Drop for Pull {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
-}
-
-impl Pull {
-    fn start(ctx: &egui::Context, choice: &AiChoice) -> Result<Self, String> {
-        let ai = choice.connect(None)?;
-        let (tx, rx) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let seen = Arc::new(Mutex::new((0, 0)));
-        let (s, n) = (Arc::clone(&stop), Arc::clone(&seen));
-        let repaint = super::repaint_fn(ctx);
-        std::thread::Builder::new()
-            .name("imai-ollama".into())
-            .spawn(move || {
-                let mut told = std::time::Instant::now();
-                let r = ai.pull(&s, &mut |done, all| {
-                    *n.lock().unwrap_or_else(PoisonError::into_inner) = (done, all);
-                    if told.elapsed().as_millis() > 250 {
-                        told = std::time::Instant::now();
-                        repaint();
-                    }
-                });
-                tracing::info!(op = "ollama", ok = r.is_ok(), "download ended");
-                let _ = tx.send(r.map_err(|e| e.to_string()));
-                repaint();
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(Self {
-            model: choice.model_used().to_owned(),
-            stop,
-            seen,
-            rx,
-        })
-    }
 }
 
 /// The section's state while Settings is open.
@@ -115,8 +35,6 @@ pub(super) struct AiSettings {
     has_key: Option<bool>,
     models: Vec<String>,
     message: Option<(bool, String)>,
-    /// Whether Ollama answered; `None` until it was tried.
-    ollama: Option<bool>,
     rx: Option<Receiver<Done>>,
 }
 
@@ -160,10 +78,6 @@ impl AiSettings {
                     ),
                 });
             }
-            Done::Models(m) if self.service == OLLAMA => {
-                self.ollama = Some(m.is_ok());
-                self.models = m.unwrap_or_default();
-            }
             Done::Models(Ok(m)) => {
                 self.message = Some((true, "It answers. The key and the address work.".into()));
                 self.models = m;
@@ -193,140 +107,60 @@ impl AiSettings {
         }
     }
 
-    /// Ollama's own rows: is it there, which model, and its download.
-    fn ollama_rows(&mut self, ui: &mut Ui, choice: &mut AiChoice, pull: &mut Option<Pull>) {
-        let p = theme::current(ui.ctx());
-        if let Some(running) = pull {
-            match running.rx.try_recv() {
-                Err(TryRecvError::Empty) => {
-                    let (done, all) = *running.seen.lock().unwrap_or_else(PoisonError::into_inner);
-                    #[allow(clippy::cast_precision_loss)] // for a bar and one decimal
-                    let (part, gb) = (done as f32 / all.max(1) as f32, |b: u64| b as f32 / 1e9);
-                    let mut stop = false;
-                    ui.horizontal(|ui| {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let cancel = ui
-                                .button("Cancel")
-                                .on_hover_text("It goes on from there the next time.");
-                            let text = if all == 0 {
-                                format!("Getting {}…", running.model)
-                            } else {
-                                format!("{:.1} of {:.1} GB", gb(done), gb(all))
-                            };
-                            ui.add(egui::ProgressBar::new(part).text(text));
-                            stop = cancel.clicked();
-                        });
-                    });
-                    if stop {
-                        *pull = None;
-                    }
-                    return;
-                }
-                Ok(Ok(())) => {
-                    self.message = Some((true, "The model is there.".into()));
-                }
-                Ok(Err(e)) => self.message = Some((false, e)),
-                Err(TryRecvError::Disconnected) => {
-                    self.message = Some((false, "The download stopped unexpectedly.".into()));
-                }
-            }
-            *pull = None;
-            // What is there now.
-            self.ollama = None;
-        }
-        if self.ollama.is_none() {
-            if self.rx.is_none() {
-                self.look_for_models(ui.ctx(), choice, None);
-            }
-            ui.label(RichText::new("Looking for Ollama…").small().color(p.text2));
-            return;
-        }
-        if self.ollama == Some(false) {
-            ui.horizontal_wrapped(|ui| {
-                state_dot(ui, Some(tokens::SUGGEST));
-                ui.label(
-                    RichText::new(
-                        "Ollama is not running on this computer. It is free: install it, open \
-                         it, then look again.",
-                    )
-                    .small(),
-                );
-            });
-            ui.horizontal(|ui| {
-                if ui.button("Get Ollama").on_hover_text(GET_OLLAMA).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(GET_OLLAMA));
-                }
-                if ui.button("Look again").clicked() {
-                    self.ollama = None;
-                }
-            });
-            return;
-        }
-        choose_size(ui, choice);
-        let wanted = choice.model_used().to_owned();
-        let there = self
-            .models
-            .iter()
-            .any(|m| m.trim_end_matches(":latest") == wanted.trim_end_matches(":latest"));
-        if there {
-            ui.horizontal(|ui| {
-                state_dot(ui, Some(tokens::PICK));
-                ui.label(RichText::new(format!("Ready: {wanted}")).small());
-            });
-        } else if choice.stays_here()
-            && ui
-                .button(format!("Download {wanted}"))
-                .on_hover_text("Ollama downloads it from ollama.com. Nothing else is sent.")
-                .clicked()
-        {
-            self.message = None;
-            match Pull::start(ui.ctx(), choice) {
-                Ok(p) => *pull = Some(p),
-                Err(e) => self.message = Some((false, e)),
-            }
-        }
-    }
-
-    fn look_for_models(&mut self, ctx: &egui::Context, choice: &AiChoice, keys: Option<&KeysFrom>) {
-        let (k, c) = (keys.map(|k| Arc::clone(&k.0)), choice.clone());
+    fn look_for_models(&mut self, ctx: &egui::Context, choice: &AiChoice, keys: &KeysFrom) {
+        let (k, c) = (Arc::clone(&keys.0), choice.clone());
         self.work(ctx, move || {
             Done::Models(
-                k.map_or(Ok(None), |k| k.get(&c.key_id()))
+                k.get(&c.key_id())
                     .and_then(|key| c.connect(key.as_deref()))
                     .and_then(|ai| ai.models().map_err(|e| e.to_string())),
             )
         });
     }
 
-    /// Draws the section.
-    #[allow(clippy::too_many_lines)] // one section, top to bottom
-    pub(super) fn ui(
-        &mut self,
-        ui: &mut Ui,
-        choice: &mut AiChoice,
-        keys: &KeysFrom,
-        pull: &mut Option<Pull>,
-    ) {
+    /// Draws the section for the AI asked first.
+    pub(super) fn ui(&mut self, ui: &mut Ui, choice: &mut AiChoice, keys: &KeysFrom) {
         let p = theme::current(ui.ctx());
-        self.poll();
         section(ui, &p, "Second opinion");
         ui.checkbox(
             &mut choice.on,
             "Ask by itself about every pick Imai cannot name for sure",
         );
+        if !choice.on {
+            ui.label(
+                RichText::new(
+                    "Off: everything is named on your computer. An AI is asked only when you \
+                     press Ask beside a name.",
+                )
+                .small()
+                .color(p.text2),
+            );
+        }
+        self.rows(ui, choice, keys, "AI");
+    }
+
+    /// Draws the rows for the AI asked when the first gives no answer.
+    pub(super) fn backup_ui(&mut self, ui: &mut Ui, choice: &mut AiChoice, keys: &KeysFrom) {
+        ui.checkbox(
+            &mut choice.on,
+            "Ask another AI when that one gives no answer",
+        )
+        .on_hover_text("When it is down, refuses the key or its quota is used up.");
+        if choice.on {
+            self.rows(ui, choice, keys, "Second AI");
+        }
+    }
+
+    /// Which AI, its key, its model, and whether it answers.
+    fn rows(&mut self, ui: &mut Ui, choice: &mut AiChoice, keys: &KeysFrom, name: &str) {
+        let p = theme::current(ui.ctx());
+        self.poll();
         let small = |ui: &mut Ui, text: &str| {
             ui.label(RichText::new(text).small().color(p.text2));
         };
-        if !choice.on {
-            small(
-                ui,
-                "Off: everything is named on your computer. An AI is asked only when you press \
-                 Ask beside a name.",
-            );
-        }
         ui.horizontal(|ui| {
-            let label = ui.label("AI");
-            egui::ComboBox::from_id_salt("ai-service")
+            let label = ui.label(name);
+            egui::ComboBox::from_id_salt(name)
                 .selected_text(choice.name())
                 .show_ui(ui, |ui| {
                     for s in SERVICES {
@@ -372,26 +206,20 @@ impl AiSettings {
         if choice.needs_key() || choice.known().is_none() {
             self.key_row(ui, choice, keys);
         }
-        if choice.service == OLLAMA {
-            self.ollama_rows(ui, choice, pull);
-        }
         self.model_row(ui, choice);
         let busy = self.rx.is_some();
-        // Ollama is looked for without being asked: it is on this computer.
-        if choice.service != OLLAMA {
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(!busy, Button::new("Check that it answers"))
-                    .clicked()
-                {
-                    self.message = None;
-                    self.look_for_models(ui.ctx(), choice, Some(keys));
-                }
-                if busy {
-                    ui.spinner();
-                }
-            });
-        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!busy, Button::new("Check that it answers"))
+                .clicked()
+            {
+                self.message = None;
+                self.look_for_models(ui.ctx(), choice, keys);
+            }
+            if busy {
+                ui.spinner();
+            }
+        });
         if let Some((good, text)) = &self.message {
             ui.horizontal(|ui| {
                 state_dot(ui, Some(if *good { tokens::PICK } else { tokens::REJECT }));
@@ -459,7 +287,7 @@ impl AiSettings {
             )
             .labelled_by(label.id);
             if !self.models.is_empty() {
-                egui::ComboBox::from_id_salt("ai-models")
+                egui::ComboBox::from_id_salt(("ai-models", &self.service))
                     .selected_text("Choose…")
                     .show_ui(ui, |ui| {
                         if !usual.is_empty() && ui.button(format!("Usual: {usual}")).clicked() {

@@ -14,8 +14,10 @@ mod ai;
 pub mod finish;
 mod groups;
 mod keys;
+mod layout;
 mod learning;
 mod menus;
+mod mouse;
 mod names;
 mod notes;
 mod passes;
@@ -34,7 +36,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::epaint::{CornerRadius, Margin, Stroke};
+use egui::epaint::{CornerRadius, Stroke};
 use egui::load::Bytes;
 use egui::{
     Align2, Button, Frame, Image, ImageSource, Key, KeyboardShortcut, Modifiers, RichText, Sense,
@@ -52,15 +54,6 @@ use widgets::{
     apply, banner, close_button, floating, grid, keycap, panel_header, section, state_dot,
 };
 pub use widgets::{shortcut_text, window_id};
-
-/// The right-hand panel's order, top to bottom: the animal's face first, then the histogram, then
-/// the camera and lens settings.
-const SIDE_ORDER: [&str; 3] = ["close-up", "histogram", "info"];
-
-/// The right-hand panel's narrowest: room for the Info rows.
-const SIDE_MIN: f32 = 30.0 * UNIT;
-/// The filmstrip's lowest: thumbnails still recognisable.
-const FILMSTRIP_MIN: f32 = 9.0 * UNIT;
 
 /// Options decided before the window opens.
 #[derive(Debug, Clone, Default)]
@@ -159,6 +152,7 @@ struct Icons {
     reject: ImageSource<'static>,
     unmark: ImageSource<'static>,
     undo: ImageSource<'static>,
+    mouse: ImageSource<'static>,
     zoom: ImageSource<'static>,
     info: ImageSource<'static>,
     histogram: ImageSource<'static>,
@@ -176,6 +170,7 @@ impl Icons {
             reject: brand_icon!("reject"),
             unmark: brand_icon!("unmark"),
             undo: brand_icon!("undo"),
+            mouse: brand_icon!("mouse"),
             zoom: brand_icon!("search"),
             info: brand_icon!("info"),
             histogram: brand_icon!("histogram"),
@@ -250,8 +245,8 @@ pub struct ImaiApp {
     /// The second opinion's part of Settings.
     ai_settings: ai::AiSettings,
     ask_first: bool,
-    /// A model being downloaded for Ollama.
-    pull: Option<ai::Pull>,
+    /// The same for the second AI.
+    ai_backup_settings: ai::AiSettings,
     /// The Progress page is open, and what it was worked out from.
     progress_open: bool,
     progress: Option<(u64, crate::notes::progress::Progress)>,
@@ -264,6 +259,14 @@ pub struct ImaiApp {
     /// What was learned from confirmed names, for every folder.
     learning: crate::learning::Learning,
     learning_settings: learning::LearningSettings,
+    /// What the user keeps and rejects, learned from every decision.
+    tastes: crate::taste::Tastes,
+    /// What the decisions were last learned from, and when.
+    heard_decisions: ([u64; 5], Instant),
+    /// The photo under the mouse button now held, if a click on it may decide it.
+    mouse: mouse::Mouse,
+    /// How the Info text fits.
+    fit: layout::Fit,
     /// The Notes page is open.
     notes_open: bool,
     /// Field Notes were shown for this folder once everything was decided or saved.
@@ -310,6 +313,7 @@ impl ImaiApp {
             .unwrap_or_default();
         ctx.set_theme(settings.theme.pref());
         let learning = crate::learning::Learning::new(&store);
+        let tastes = crate::taste::Tastes::new(&store);
         let mut app = Self {
             icons: Icons::load(),
             motion_pref: MotionPref::System,
@@ -347,9 +351,13 @@ impl ImaiApp {
             keys: options.keys,
             ai_settings: ai::AiSettings::default(),
             ask_first: options.ask_first,
-            pull: None,
+            ai_backup_settings: ai::AiSettings::default(),
             learning,
             learning_settings: learning::LearningSettings::default(),
+            tastes,
+            heard_decisions: ([0; 5], Instant::now()),
+            mouse: mouse::Mouse::default(),
+            fit: layout::Fit::default(),
             notes_open: false,
             notes_shown: false,
             finish: finish::Finish::default(),
@@ -492,6 +500,7 @@ impl ImaiApp {
             self.panel_visible("histogram"),
         );
         if let Some(v) = &mut self.viewer {
+            v.mouse_culls = self.settings.mouse_cull;
             v.by_group = self.settings.cull_by == Some(crate::settings::CullBy::Groups);
             v.burst_gap = self.settings.burst_gap.clamp(
                 *imai_vision::bursts::BURST_GAP_RANGE.start(),
@@ -587,9 +596,50 @@ impl ImaiApp {
         }
     }
 
+    /// Learns from the user's picks and rejects, if that is on: while they cull, in a moment
+    /// of rest, and when the folder closes.
+    fn hear_decisions(&mut self, now: bool) {
+        let repaint = Arc::clone(&self.repaint);
+        self.tastes.poll(&self.store, move || repaint());
+        let Some(v) = &self.viewer else { return };
+        let key = v.scored_key();
+        let resting = v.looked_at_for() > Duration::from_millis(500);
+        let due = resting && self.heard_decisions.1.elapsed() > Duration::from_secs(5);
+        if !self.settings.learn_culling
+            || !v.ready
+            || !v.notes.is_ready()
+            || !self.tastes.is_read()
+            || key == self.heard_decisions.0
+            || !(now || due)
+        {
+            return;
+        }
+        self.heard_decisions = (key, Instant::now());
+        let decisions = v.decisions();
+        // A folder opened again whose measurements are not there yet teaches nothing new.
+        if !decisions.is_empty() || v.decided().1 == 0 {
+            self.tastes.hear(&v.shoot_key(), decisions);
+        }
+    }
+
+    /// Autopick goes by this, once it has learned enough.
+    fn taste(&self) -> Option<imai_vision::taste::Taste> {
+        self.tastes
+            .taste()
+            .copied()
+            .filter(|t| self.settings.autopick_mine && t.is_ready())
+    }
+
+    /// What was learned from the user's decisions (tests).
+    pub fn tastes(&self) -> &crate::taste::Tastes {
+        &self.tastes
+    }
+
     /// Writes the session record if it changed (throttled unless `now`), on the store's thread.
     fn save_session(&mut self, now: bool) {
         self.hear_names();
+        self.hear_decisions(now);
+        self.tastes.save(&self.store, now);
         self.learning.save(&self.store, now);
         let Some(v) = &mut self.viewer else { return };
         let due = now || self.last_names_save.elapsed() > Duration::from_secs(2);
@@ -696,29 +746,6 @@ impl ImaiApp {
         self.finish.step == Some(finish::Step::Ask) && !self.is_page_open()
     }
 
-    fn filmstrip(&mut self, ui: &mut Ui) {
-        let p = theme::current(ui.ctx());
-        let reduced = self.reduced_motion();
-        let Some(v) = &mut self.viewer else { return };
-        // Resized by dragging its top edge (a thin line shows on hover); thumbnails scale with
-        // its height, which is remembered.
-        let max = (ui.ctx().content_rect().height() * 0.4).max(FILMSTRIP_MIN);
-        let shown = egui::Panel::bottom("filmstrip")
-            .frame(Frame::new().fill(p.surface))
-            .resizable(true)
-            .default_size(self.settings.filmstrip_height.clamp(FILMSTRIP_MIN, max))
-            .size_range(FILMSTRIP_MIN..=max)
-            .show(ui, |ui| {
-                if let Some(i) = v.filmstrip(ui, reduced) {
-                    v.go(i);
-                }
-            });
-        let h = shown.response.rect.height().round();
-        if (h - self.settings.filmstrip_height).abs() >= 1.0 {
-            self.settings.filmstrip_height = h;
-        }
-    }
-
     fn central(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let p = theme::current(ctx);
         if self.viewer.is_none() {
@@ -754,6 +781,7 @@ impl ImaiApp {
                         v.loupe(ui);
                     }
                 }
+                self.mouse_cull(ctx);
             });
     }
 
@@ -837,81 +865,6 @@ impl ImaiApp {
                     });
                 });
             });
-    }
-
-    /// Draws one panel's contents.
-    fn panel_body(&mut self, ui: &mut Ui, name: &str) {
-        let p = theme::current(ui.ctx());
-        let Some(v) = &mut self.viewer else { return };
-        match name {
-            "info" => {
-                egui::Grid::new("info-grid")
-                    .num_columns(2)
-                    .spacing(Vec2::new(2.0 * UNIT, UNIT / 4.0))
-                    .min_row_height(2.0 * UNIT)
-                    .show(ui, |ui| {
-                        for (k, val) in v.info_rows() {
-                            ui.label(RichText::new(k).small().color(p.text2));
-                            ui.label(RichText::new(val).small());
-                            ui.end_row();
-                        }
-                    });
-            }
-            "histogram" => v.histogram_panel(ui),
-            _ => v.closeup_panel(ui),
-        }
-    }
-
-    /// The Histogram, Info and Close-up panels, stacked in a panel at the right edge, beside
-    /// the photo rather than over it. Each can be collapsed to its header or closed (the
-    /// toolbar buttons bring it back); the choices are saved.
-    fn panels(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        if self.viewer.is_none() {
-            return;
-        }
-        let p = theme::current(ctx);
-        let open: Vec<(&str, &str)> = SIDE_ORDER
-            .iter()
-            .filter_map(|n| PANELS.iter().copied().find(|(name, _)| name == n))
-            .filter(|(n, _)| self.settings.panel(n).open)
-            .collect();
-        if open.is_empty() {
-            self.side_rect = None;
-            return;
-        }
-        // Resized by dragging its left edge (a thin line shows on hover); the histogram and
-        // close-up fit its width, which is remembered.
-        let max = (ctx.content_rect().width() * 0.5).max(SIDE_MIN);
-        let shown = egui::Panel::right("side")
-            .frame(
-                Frame::new()
-                    .fill(p.surface)
-                    .inner_margin(Margin::same(grid(1))),
-            )
-            .resizable(true)
-            .default_size(self.settings.side_width.clamp(SIDE_MIN, max))
-            .size_range(SIDE_MIN..=max)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for (name, title) in open {
-                        let mut state = self.settings.panel(name);
-                        let icon = self.icons.panel(name);
-                        let action = panel_header(ui, &p, title, &icon, state);
-                        apply(&mut state, action);
-                        if !state.collapsed && state.open {
-                            self.panel_body(ui, name);
-                        }
-                        ui.add_space(UNIT);
-                        ui.separator();
-                        self.settings.panels.insert(name.to_owned(), state);
-                    }
-                });
-            });
-        self.side_rect = Some(shown.response.rect);
-        let w = shown.response.rect.width().round();
-        if (w - self.settings.side_width).abs() >= 1.0 {
-            self.settings.side_width = w;
-        }
     }
 
     /// Where the right-hand panel is on screen, if shown (tests).

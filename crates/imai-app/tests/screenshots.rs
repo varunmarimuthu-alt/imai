@@ -284,7 +284,7 @@ fn screenshots_of_both_themes() {
         save(&mut h, &format!("{name}-viewer.png"));
 
         // Filtered to picks, and the list of writes.
-        h.get_by_label("All 24…").click();
+        h.get_by_label("Stars or label…").click();
         h.step();
         save(&mut h, &format!("{name}-filter-menu.png"));
         h.get_by_label("Picks 2").click();
@@ -724,6 +724,51 @@ fn showcase_groups() {
         std::thread::sleep(Duration::from_millis(20));
     }
     save(&mut h, "showcase-8-groups.png");
+}
+
+/// The panels at three window sizes, with mouse culling on: everything in them is shown.
+/// `IMAI_SHOWCASE_BURSTS` is the folder.
+#[test]
+#[ignore = "needs a folder of bursts"]
+fn showcase_window_sizes() {
+    let Some(root) = std::env::var_os("IMAI_SHOWCASE_BURSTS").map(PathBuf::from) else {
+        println!("skipped: IMAI_SHOWCASE_BURSTS is not set");
+        return;
+    };
+    let settings = tempfile::tempdir().unwrap();
+    let options = AppOptions {
+        reduced_motion: true,
+        settings_dir: Some(settings.path().to_path_buf()),
+        available_memory: 2 << 30,
+        open: Some(root),
+        ..AppOptions::default()
+    };
+    let mut h = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_theme(egui::Theme::Dark)
+        .wgpu()
+        .build_eframe(move |cc| {
+            imai_app::gpu::install(cc);
+            ImaiApp::new(&cc.egui_ctx, options.clone())
+        });
+    h.input_mut().max_texture_side = Some(8192);
+    h.state_mut()
+        .set_cull_by(imai_app::settings::CullBy::Groups);
+    h.state_mut().set_mouse_cull(true);
+    wait(&mut h);
+    let t = Instant::now();
+    while !h.state().viewer.as_ref().unwrap().scores_complete() && t.elapsed().as_secs() < 90 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for (n, w, tall) in [(1, 960.0, 600.0), (2, 1280.0, 800.0), (3, 1920.0, 1080.0)] {
+        h.set_size(egui::vec2(w, tall));
+        for _ in 0..80 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        save(&mut h, &format!("showcase-9-size-{n}.png"));
+    }
 }
 
 /// Searching a library of the owner's choice (`IMAI_SHOWCASE_LIBRARY`) for `IMAI_SHOWCASE_WORDS`,

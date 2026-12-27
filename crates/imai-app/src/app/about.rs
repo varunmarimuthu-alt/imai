@@ -17,6 +17,7 @@ use crate::theme::{self, UNIT, tokens};
 
 impl ImaiApp {
     /// The shortcuts sheet: every key in one overlay (? or F1).
+    #[allow(clippy::too_many_lines)] // the list of keys
     pub(super) fn cheatsheet(&mut self, ctx: &egui::Context) {
         let p = theme::current(ctx);
         let rows: Vec<(String, &str)> = vec![
@@ -24,6 +25,10 @@ impl ImaiApp {
             ("Home  End".into(), "First / last photo"),
             ("N".into(), "Next undecided photo"),
             ("G".into(), "All photos, or group by group"),
+            (
+                "M".into(),
+                "Mouse culling: left click picks, right click rejects",
+            ),
             ("Page Down  Page Up".into(), "Next / previous group"),
             ("P  X  U".into(), "Pick, reject, clear"),
             ("1 – 5  0".into(), "Stars; 0 clears"),

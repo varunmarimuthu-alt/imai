@@ -10,7 +10,7 @@
 //! were at least 95% sure of nearly every wrong name.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde_json::Value;
 
@@ -56,6 +56,8 @@ pub struct Answer {
     pub order: String,
     /// The species, then up to two others, best first.
     pub species: Vec<Named>,
+    /// Who said so, when it was not simply the one asked ([`InTurn`]).
+    pub by: Option<String>,
 }
 
 /// Why there is no answer.
@@ -141,7 +143,97 @@ pub fn parse(reply: &str) -> Option<Answer> {
         kind: text(&v, "kind").to_lowercase(),
         order: text(&v, "order"),
         species,
+        by: None,
     })
+}
+
+/// Failures in a row before the next one is asked first.
+const TURNED_AWAY: usize = 3;
+
+/// Several to ask, in the user's order: the next one is asked about a photo only when the one
+/// before gave no answer. One that refuses, has used up its quota or fails again and again is
+/// not asked any more.
+pub struct InTurn<T> {
+    all: Vec<T>,
+    /// The one asked first now.
+    at: AtomicUsize,
+    failed: AtomicUsize,
+}
+
+impl<T: SecondOpinion> std::fmt::Debug for InTurn<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.all.iter().map(SecondOpinion::name))
+            .finish()
+    }
+}
+
+impl<T: SecondOpinion> InTurn<T> {
+    /// In this order. At least one.
+    pub fn new(first: T, others: impl IntoIterator<Item = T>) -> Self {
+        let mut all = vec![first];
+        all.extend(others);
+        Self {
+            all,
+            at: AtomicUsize::new(0),
+            failed: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl<T: SecondOpinion> SecondOpinion for InTurn<T> {
+    fn ask(&self, question: &Question, stop: &AtomicBool) -> Result<Answer, NoAnswer> {
+        let from = self.at.load(Ordering::Relaxed);
+        let mut why: Option<NoAnswer> = None;
+        for (i, who) in self.all.iter().enumerate().skip(from) {
+            let e = match who.ask(question, stop) {
+                Ok(mut a) => {
+                    if i == from {
+                        self.failed.store(0, Ordering::Relaxed);
+                    }
+                    a.by = Some(who.name().to_owned());
+                    return Ok(a);
+                }
+                Err(e) => e,
+            };
+            if stop.load(Ordering::Relaxed) {
+                return Err(e);
+            }
+            if i == from && i + 1 < self.all.len() {
+                let often = self.failed.fetch_add(1, Ordering::Relaxed) + 1 >= TURNED_AWAY;
+                if e.is_final() || often {
+                    // Whoever of the threads comes first moves on, once.
+                    let to = i + 1;
+                    let _ =
+                        self.at
+                            .compare_exchange(from, to, Ordering::Relaxed, Ordering::Relaxed);
+                    self.failed.store(0, Ordering::Relaxed);
+                }
+            }
+            // Final for the rest of the photos only if it is for everyone asked.
+            why = Some(match why {
+                None => e,
+                Some(first) => {
+                    let both = format!("{first}; {}: {e}", who.name());
+                    if first.is_final() && e.is_final() {
+                        NoAnswer::Refused(both)
+                    } else {
+                        NoAnswer::Failed(both)
+                    }
+                }
+            });
+        }
+        Err(why.unwrap_or_else(|| NoAnswer::Failed("nobody was asked".into())))
+    }
+
+    fn name(&self) -> &str {
+        let at = self.at.load(Ordering::Relaxed).min(self.all.len() - 1);
+        self.all[at].name()
+    }
+
+    fn settles(&self) -> bool {
+        self.all.iter().all(SecondOpinion::settles)
+    }
 }
 
 /// "Corvus splendens protegatus" is Corvus splendens to every list.
@@ -168,7 +260,7 @@ pub fn hear(
     answer: &Answer,
     priors: &BTreeMap<Group, Vec<f32>>,
 ) -> Identification {
-    let who = opinion.name();
+    let who = answer.by.as_deref().unwrap_or_else(|| opinion.name());
     let weighed = weigh(eng, local, answer, priors, who);
     if opinion.settles() {
         return weighed;

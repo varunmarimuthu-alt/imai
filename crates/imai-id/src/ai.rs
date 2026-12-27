@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The opt-in second opinion from an AI of the user's choice: a company's service with the
-//! user's own key, open models hosted by someone, or an open model on this computer (Ollama, LM
-//! Studio, llama.cpp), where nothing leaves it. Listed in SECURITY.md. For each photo the
+//! user's own key, or open models hosted by someone. Listed in SECURITY.md. For each photo the
 //! offline engine is unsure of, one request to the one service chosen carries a small JPEG of
 //! the subject (made here from pixels, so it holds no metadata), the region and country, the
 //! month and the offline guesses. Never the photo itself, its name, its coordinates or the town.
@@ -141,35 +140,6 @@ pub const SERVICES: &[Service] = &[
         key_variable: "GROQ_API_KEY",
         model: "",
         about: "open models, hosted",
-    },
-    Service {
-        key: "ollama",
-        name: "Ollama",
-        // Ollama listens there only, and "localhost" may mean another address first.
-        base: "http://127.0.0.1:11434/v1",
-        form: Form::Chat,
-        key_variable: "",
-        // The kind that answers at once instead of thinking aloud for minutes first.
-        model: "qwen3-vl:8b-instruct",
-        about: "open models on this computer",
-    },
-    Service {
-        key: "lmstudio",
-        name: "LM Studio",
-        base: "http://localhost:1234/v1",
-        form: Form::Chat,
-        key_variable: "",
-        model: "",
-        about: "open models on this computer",
-    },
-    Service {
-        key: "llamacpp",
-        name: "llama.cpp",
-        base: "http://localhost:8080/v1",
-        form: Form::Chat,
-        key_variable: "",
-        model: "default",
-        about: "open models on this computer",
     },
 ];
 
@@ -413,7 +383,13 @@ impl Ai {
     /// # Errors
     /// As [`Ai::new`].
     pub fn at(base: &str, key: Option<&str>, model: Option<&str>) -> Result<Self, IdError> {
-        Self::build("the AI", base, Form::Chat, key, model.unwrap_or_default())
+        Self::build(
+            "Your own AI",
+            base,
+            Form::Chat,
+            key,
+            model.unwrap_or_default(),
+        )
     }
 
     fn build(
@@ -449,8 +425,8 @@ impl Ai {
         &self.model
     }
 
-    /// Whether everything stays on this computer. Ollama passes models named "…cloud" on to
-    /// its own servers, so those do not count.
+    /// Whether everything stays on this computer. Programs that serve open models there may pass
+    /// those named "…cloud" on to servers of their own, so those do not count.
     pub fn stays_here(&self) -> bool {
         self.here && !self.model.ends_with("cloud")
     }
@@ -582,53 +558,6 @@ impl Ai {
         Ok(names)
     }
 
-    /// Has Ollama, on this computer, download the model chosen. `seen` hears how many bytes are
-    /// there and how many there will be, as far as known. A download that is stopped goes on
-    /// where it was the next time.
-    ///
-    /// # Errors
-    /// [`IdError::Network`] with Ollama's own words, or "stopped".
-    pub fn pull(&self, stop: &AtomicBool, seen: &mut dyn FnMut(u64, u64)) -> Result<(), IdError> {
-        use std::io::BufRead as _;
-        let bad = |why: String| IdError::Network(format!("{}: {why}", self.name));
-        if !self.stays_here() {
-            return Err(bad("models are only downloaded to this computer".into()));
-        }
-        let root = self.base.trim_end_matches("/v1");
-        let r = self
-            .agent
-            .post(format!("{root}/api/pull"))
-            .header("content-type", "application/json")
-            .send(json!({"model": self.model, "stream": true}).to_string())
-            .map_err(|e| bad(e.to_string()))?;
-        if r.status().as_u16() != 200 {
-            let h = Heard::read(r).map_err(&bad)?;
-            return Err(bad(message(&h.json())));
-        }
-        // A model comes in several parts, each with its own size.
-        let mut parts = std::collections::BTreeMap::<String, (u64, u64)>::new();
-        for line in std::io::BufReader::new(r.into_body().into_reader()).lines() {
-            if stop.load(Ordering::Relaxed) {
-                return Err(bad("stopped".into()));
-            }
-            let line = line.map_err(|e| bad(e.to_string()))?;
-            let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-            if v.get("error").is_some() {
-                return Err(bad(message(&v)));
-            }
-            if v.get("status").and_then(Value::as_str) == Some("success") {
-                return Ok(());
-            }
-            let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
-            if let Some(d) = v.get("digest").and_then(Value::as_str) {
-                parts.insert(d.to_owned(), (n("completed"), n("total")));
-                let sum = parts.values().fold((0, 0), |s, p| (s.0 + p.0, s.1 + p.1));
-                seen(sum.0, sum.1);
-            }
-        }
-        Err(bad("the download ended early".into()))
-    }
-
     /// Waits out a pause, in short naps so that a stop is noticed.
     fn wait(&self, stop: &AtomicBool) {
         while !stop.load(Ordering::Relaxed) {
@@ -686,6 +615,8 @@ enum Reply {
     Answer(Answer),
     /// Ask again after this long.
     Later(Duration),
+    /// It answered, but not with what was asked for. Asking once more often helps.
+    Garbled,
     No(NoAnswer),
 }
 
@@ -738,7 +669,7 @@ fn understand(form: Form, h: &Heard, back_off: Duration) -> Reply {
     match h.status {
         200 => match parse(&said(form, &v)) {
             Some(a) => Reply::Answer(a),
-            None => Reply::No(NoAnswer::Failed("the reply could not be read".into())),
+            None => Reply::Garbled,
         },
         429 => {
             if about(&[
@@ -789,6 +720,7 @@ impl SecondOpinion for Ai {
         let body = self.body(q).to_string();
         let mut back_off = Duration::from_secs(3);
         let mut last = String::new();
+        let mut garbled = false;
         for tried in 1..=TRIES {
             // Too many requests pass with patience; a service that is down seldom does.
             let mut patience = TRIES_WHEN_DOWN;
@@ -819,6 +751,13 @@ impl SecondOpinion for Ai {
             match reply {
                 Reply::Answer(a) => return Ok(a),
                 Reply::No(n) => return Err(n),
+                Reply::Garbled if garbled => {
+                    return Err(NoAnswer::Failed("the reply could not be read".into()));
+                }
+                Reply::Garbled => {
+                    garbled = true;
+                    continue;
+                }
                 Reply::Later(_) if tried >= patience => break,
                 Reply::Later(d) => self.hold(d),
             }
@@ -926,7 +865,7 @@ mod tests {
                 "POST /v1/chat/completions ",
             ),
             (
-                "ollama",
+                "openrouter",
                 json!({"choices": [{"message": {"content":
                     format!("<think>{{perhaps}} a kite?</think>\n```json\n{BIRD}\n```")}}]}),
                 "authorization: bearer k3y",
@@ -943,65 +882,6 @@ mod tests {
             assert!(sent.contains("/9g="), "{key}: the picture");
             assert!(sent.contains("Tamil Nadu, India in December"), "{key}");
         }
-    }
-
-    #[test]
-    fn ollama_downloads_a_model_and_says_how_far_it_is() {
-        let lines = [
-            r#"{"status":"pulling manifest"}"#,
-            r#"{"status":"pulling a","digest":"sha256:a","total":100,"completed":40}"#,
-            r#"{"status":"pulling b","digest":"sha256:b","total":10}"#,
-            r#"{"status":"pulling a","digest":"sha256:a","total":100,"completed":100}"#,
-        ];
-        let of = |last: &str| format!("{}\n{last}\n", lines.join("\n"));
-        let (base, t) = serve(vec![
-            (200, "", of(r#"{"status":"success"}"#)),
-            (200, "", of(r#"{"error":"no space left on device"}"#)),
-            (200, "", of("")),
-            (500, "", r#"{"error":"no such model"}"#.into()),
-            (200, "", of(r#"{"status":"success"}"#)),
-        ]);
-        let ai = |model| Ai::new(service("ollama").unwrap(), Some(&base), None, model).unwrap();
-        let mut seen = Vec::new();
-        ai(None)
-            .pull(&GO_ON, &mut |a, b| seen.push((a, b)))
-            .unwrap();
-        assert_eq!(seen, [(40, 100), (40, 110), (100, 110)]);
-        for why in ["no space left", "ended early", "no such model"] {
-            let e = ai(None).pull(&GO_ON, &mut |_, _| ()).unwrap_err();
-            assert!(e.to_string().contains(why), "{e}");
-        }
-        let e = ai(None).pull(&AtomicBool::new(true), &mut |_, _| ());
-        assert!(e.unwrap_err().to_string().contains("stopped"));
-        let sent = t.join().unwrap().remove(0);
-        assert!(sent.starts_with("POST /api/pull "), "{sent}");
-        assert!(sent.contains("qwen3-vl:8b-instruct"), "{sent}");
-        // Ollama would not download those, but run them on its own servers.
-        assert!(ai(Some("x-cloud")).pull(&GO_ON, &mut |_, _| ()).is_err());
-    }
-
-    /// A real Ollama with a small model (`IMAI_TEST_OLLAMA` names it): downloads it and asks
-    /// about the photo in `IMAI_TEST_PHOTO`.
-    #[test]
-    #[ignore = "needs Ollama"]
-    fn a_real_ollama_answers() {
-        let model = std::env::var("IMAI_TEST_OLLAMA").unwrap();
-        let photo = crate::photo::load(std::path::Path::new(
-            &std::env::var("IMAI_TEST_PHOTO").unwrap(),
-        ))
-        .unwrap();
-        let ai = Ai::new(service("ollama").unwrap(), None, None, Some(&model)).unwrap();
-        let mut last = (0, 0);
-        ai.pull(&GO_ON, &mut |a, b| last = (a, b)).unwrap();
-        println!("downloaded {last:?}; there now: {:?}", ai.models().unwrap());
-        let q = Question {
-            jpeg: subject_jpeg(&photo.pixels, None).unwrap(),
-            ..question()
-        };
-        let began = Instant::now();
-        let a = ai.ask(&q, &GO_ON).unwrap();
-        println!("{:.0} s: {a:?}", began.elapsed().as_secs_f32());
-        assert_ne!(a.species.len(), 0);
     }
 
     #[test]
@@ -1030,7 +910,6 @@ mod tests {
             ),
             (429, "", err("insufficient_quota"), "quota"),
             (400, "", err("Unable to process input image"), "failed"),
-            (200, "", "{}".into(), "failed"),
         ] {
             let shown = body.clone();
             let (base, t) = serve(vec![(status, extra, body)]);
@@ -1044,6 +923,19 @@ mod tests {
             assert_eq!(got, want, "{status} {shown}");
             assert_eq!(t.join().unwrap().len(), 1, "{status}: asked once");
         }
+    }
+
+    #[test]
+    fn a_reply_that_makes_no_sense_is_asked_for_once_more() {
+        let good = json!({"choices": [{"message": {"content": BIRD}}]}).to_string();
+        let bad = || (200, "", "{}".to_owned());
+        let (base, t) = serve(vec![bad(), (200, "", good), bad(), bad()]);
+        let ai = Ai::at(&base, None, Some("m")).unwrap();
+        let a = ai.ask(&question(), &GO_ON).unwrap();
+        assert_eq!(a.species[0].common, "Shikra");
+        let e = ai.ask(&question(), &GO_ON).unwrap_err();
+        assert_eq!(e, NoAnswer::Failed("the reply could not be read".into()));
+        assert_eq!(t.join().unwrap().len(), 4);
     }
 
     #[test]
@@ -1069,13 +961,7 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        let ai = Ai::new(
-            service("ollama").unwrap(),
-            Some(&format!("http://localhost:{port}/v1")),
-            None,
-            None,
-        )
-        .unwrap();
+        let ai = Ai::at(&format!("http://localhost:{port}/v1"), None, Some("m")).unwrap();
         let t = Instant::now();
         let e = ai.ask(&question(), &GO_ON).unwrap_err();
         assert!(
@@ -1137,8 +1023,8 @@ mod tests {
     #[test]
     fn addresses_keys_and_models_can_only_be_that() {
         for s in SERVICES {
-            let here = check_address(s.base).unwrap();
-            assert_eq!(here, s.key_variable.is_empty(), "{}", s.key);
+            assert!(!check_address(s.base).unwrap(), "{}", s.key);
+            assert_ne!(s.key_variable, "", "{}", s.key);
             assert!(
                 s.model.is_empty() || is_model_name(s.model, s.form),
                 "{}",
@@ -1177,12 +1063,9 @@ mod tests {
         assert!(Ai::new(gemini, None, Some("a b"), None).is_err());
         let ai = Ai::new(gemini, None, Some(" s3cret "), None).unwrap();
         assert!(!format!("{ai:?}").contains("s3cret"));
-        let ollama = |m| Ai::new(service("ollama").unwrap(), None, None, m).unwrap();
-        assert!(ollama(None).stays_here());
-        assert!(
-            !ollama(Some("qwen3-vl:235b-cloud")).stays_here(),
-            "Ollama's servers"
-        );
+        let own = |m| Ai::at("http://localhost:1/v1", None, Some(m)).unwrap();
+        assert!(own("m").stays_here());
+        assert!(!own("m-cloud").stays_here(), "passed on to other servers");
     }
 
     #[test]

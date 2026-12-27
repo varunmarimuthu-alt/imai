@@ -11,6 +11,9 @@ use crate::picker::Purpose;
 use crate::session::{self, SaveMode};
 use crate::theme::{self, UNIT, tokens};
 
+/// The status bar's height has room for this many lines.
+const LINES: usize = 2;
+
 impl ImaiApp {
     pub(super) fn status_text(&self) -> String {
         let mut parts = Vec::new();
@@ -93,7 +96,7 @@ impl ImaiApp {
             .exact_size(4.0 * UNIT)
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new(text).small().color(p.text2));
+                    let all = ui.available_width();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(concat!("Imai ", env!("CARGO_PKG_VERSION")))
@@ -116,16 +119,34 @@ impl ImaiApp {
                         if let Some(l) = last {
                             ui.separator();
                             let colour = if l.failure { tokens::REJECT } else { p.text2 };
+                            let most = all * 0.4;
+                            let size = theme::fitting(ui, &l.text, most, LINES);
                             let r = ui
-                                .add(
-                                    egui::Label::new(RichText::new(&l.text).small().color(colour))
-                                        .truncate()
+                                .scope(|ui| {
+                                    ui.set_max_width(most);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&l.text).size(size).color(colour),
+                                        )
+                                        .wrap()
                                         .sense(egui::Sense::click())
                                         .selectable(false),
-                                )
+                                    )
+                                })
+                                .inner
                                 .on_hover_text("Every write this session (click)");
                             open_log = r.clicked();
                         }
+                        ui.separator();
+                        // The rest of the bar, on two lines and smaller if it must.
+                        let room = ui.available_width();
+                        let size = theme::fitting(ui, &text, room, LINES);
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(&text).size(size).color(p.text2))
+                                    .wrap(),
+                            );
+                        });
                     });
                 });
             });

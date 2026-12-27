@@ -85,6 +85,14 @@ pub struct Viewer {
     order_key: Option<(u64, Filter, usize, u64, bool, usize, u64)>,
     /// Where the photo was drawn in the last frame.
     loupe_area: Option<Rect>,
+    /// A left click picks and a right click rejects: a double click is two clicks then.
+    pub mouse_culls: bool,
+    /// The photo clicked on (index), and whether with the left button.
+    pub(crate) clicked: Option<(usize, bool)>,
+    /// The photos (ids) whose picture was on screen in this frame.
+    pub(crate) painted: Vec<usize>,
+    /// The pointer is on the photo area.
+    pub(crate) is_hovered: bool,
     /// Toolbar counts and what they were computed from.
     counts: (Option<(u64, Filter, usize, bool)>, session::Counts),
     /// Loupe zoom.
@@ -302,6 +310,10 @@ impl Viewer {
             order_key: None,
             counts: (None, session::Counts::default()),
             loupe_area: None,
+            mouse_culls: false,
+            clicked: None,
+            painted: Vec::new(),
+            is_hovered: false,
             zoom: Zoom::default(),
             peeking: false,
             show_focus: true,
@@ -649,6 +661,11 @@ impl Viewer {
             .chain(&self.lib.hidden)
             .cloned()
             .collect()
+    }
+
+    /// Whether the photo itself was on screen in the last frame (tests).
+    pub fn shows_the_photo(&self) -> bool {
+        self.current().is_some_and(|p| self.painted.contains(&p.id))
     }
 
     /// Undoes the last action and shows that photo.

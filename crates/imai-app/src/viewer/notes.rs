@@ -12,6 +12,7 @@ use imai_cull::book::{Decision, Edit, PhotoKey};
 use imai_vision::autopick::{self, Choice, Frame, Rules};
 use imai_vision::clarity::Verdict;
 use imai_vision::quality::Parts;
+use imai_vision::taste::{Example, Look, Taste};
 
 use super::Viewer;
 use crate::library::Photo;
@@ -352,8 +353,94 @@ impl Viewer {
         self.analysis.set_animal(keys);
     }
 
-    /// What Autopick would do, by photo.
-    pub fn autopick_plan(&self, rules: Rules) -> Vec<Choice> {
+    /// What the learner is told about every photo; `None` for one not measured, or in a moment
+    /// that is not measured to the end.
+    fn looks(&self) -> Vec<Option<Look>> {
+        let keys = self.focus_keys();
+        let mut out = vec![None; self.lib.photos.len()];
+        for frames in self.analysis.moments() {
+            let seen: Option<Vec<(usize, Assessed, f64)>> = frames
+                .iter()
+                .map(|&i| {
+                    let p = self.lib.photos.get(i)?;
+                    let a = *self.notes.get(&id(p))?;
+                    Some((i, a, keys.get(&p.id).copied().unwrap_or(0.0)))
+                })
+                .collect();
+            let Some(mut seen) = seen else { continue };
+            seen.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+            let last = seen.len() - 1;
+            for (place, (i, a, _)) in seen.iter().enumerate() {
+                let parts = a.parts();
+                let yes = |b: bool| if b { 100 } else { 0 };
+                let doing = a.doing.unwrap_or(0);
+                let flight = imai_id::search::Doing::Flight.bit();
+                let rank = ((last - place) * 100)
+                    .checked_div(last)
+                    .and_then(|r| u8::try_from(r).ok())
+                    .unwrap_or(100);
+                out[*i] = Some([
+                    parts.sharpness.unwrap_or(0),
+                    parts.light,
+                    parts.framing.unwrap_or(50),
+                    parts.size.unwrap_or(0),
+                    rank,
+                    yes(place == 0),
+                    yes(a.verdict == Verdict::Sharp),
+                    a.eye.is_sharp().map_or(50, yes),
+                    yes(doing & flight != 0),
+                    yes(doing & !flight != 0),
+                    yes(last == 0),
+                ]);
+            }
+        }
+        out
+    }
+
+    /// The user's own decisions so far, to learn from. Autopick's are not theirs.
+    pub fn decisions(&self) -> Vec<Example> {
+        let looks = self.looks();
+        self.lib
+            .photos
+            .iter()
+            .enumerate()
+            .zip(looks)
+            .filter_map(|((i, p), look)| {
+                let kept = self.cull.decision(p)? == Decision::Pick;
+                (!self.is_auto(i)).then_some(Example {
+                    look: look?,
+                    kept,
+                    moment: self.analysis.place(i)?.moment,
+                })
+            })
+            .collect()
+    }
+
+    /// This shoot, as a number: another card in the same drive is another shoot.
+    pub fn shoot_key(&self) -> String {
+        let first = self.lib.photos.iter().filter_map(session::captured).min();
+        let name = format!("{} {}", self.lib.root.display(), first.unwrap_or_default());
+        format!("{:016x}", draw(&name))
+    }
+
+    /// What Autopick would do, by photo: as the user would, once that is `taste`, else by
+    /// `rules`.
+    pub fn autopick_plan(&self, rules: Rules, taste: Option<&Taste>) -> Vec<Choice> {
+        if let Some(t) = taste {
+            let frames: Vec<(usize, Option<Look>, bool)> = self
+                .lib
+                .photos
+                .iter()
+                .zip(self.looks())
+                .enumerate()
+                .map(|(i, (p, look))| {
+                    let place = self.analysis.place(i);
+                    let moment = place.map_or(usize::MAX - i, |a| a.moment);
+                    (moment, look, self.cull.decision(p).is_some())
+                })
+                .collect();
+            return t.choose(&frames);
+        }
         let keys = self.focus_keys();
         let frames: Vec<Frame> = self
             .lib
@@ -375,9 +462,9 @@ impl Viewer {
         autopick::choose(&frames, rules)
     }
 
-    /// Autopick: picks and rejects by `rules`, as one undoable step. Returns how many of each.
-    pub fn autopick(&mut self, rules: Rules) -> (usize, usize) {
-        let plan = self.autopick_plan(rules);
+    /// Autopick: picks and rejects by [`Viewer::autopick_plan`], as one undoable step. Returns how many of each.
+    pub fn autopick(&mut self, rules: Rules, taste: Option<&Taste>) -> (usize, usize) {
+        let plan = self.autopick_plan(rules, taste);
         let mut edits = Vec::new();
         let mut auto = Vec::new();
         for (p, c) in self.lib.photos.iter().zip(plan) {

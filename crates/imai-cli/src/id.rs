@@ -893,12 +893,13 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
                 match picture(&photo, r).map(|j| c.ask(&question(j, r, pp, &photo, &loc), &go_on)) {
                     Some(Ok(a)) => {
                         answered += 1;
+                        failures = 0;
                         imai_id::second::hear(&eng, c, r, &a, &pp.priors)
                     }
                     Some(Err(e)) => {
                         failures += 1;
                         // As the workflow: one that never answers is not asked for ever.
-                        if e.is_final() || (answered == 0 && failures >= workflow::GIVE_UP) {
+                        if e.is_final() || failures >= workflow::GIVE_UP {
                             ai_problem = Some(e.to_string());
                         }
                         r.clone()

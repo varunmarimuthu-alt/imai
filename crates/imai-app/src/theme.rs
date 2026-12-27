@@ -273,6 +273,27 @@ fn grid_i8(n: u8) -> i8 {
     v
 }
 
+/// The largest small text (down to [`TINY`]) at which `text` takes at most `lines` lines in
+/// `width`.
+pub fn fitting(ui: &egui::Ui, text: &str, width: f32, lines: usize) -> f32 {
+    let mut size = tokens::SIZE_SMALL;
+    let takes = |size: f32| {
+        let font = FontId::proportional(size);
+        ui.ctx().fonts_mut(|f| {
+            f.layout(text.to_owned(), font, Color32::WHITE, width)
+                .rows
+                .len()
+        })
+    };
+    while size > TINY && takes(size) > lines {
+        size -= 0.5;
+    }
+    size
+}
+
+/// The smallest text, where there is no room for more.
+const TINY: f32 = 8.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;

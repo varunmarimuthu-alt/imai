@@ -27,6 +27,8 @@ impl Viewer {
         let response = ui.allocate_rect(rect, Sense::hover());
         let response =
             response.union(ui.interact(hit, response.id.with("hit"), Sense::click_and_drag()));
+        self.painted.clear();
+        self.is_hovered = response.hovered();
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p.bg);
         if self.view != views::View::Single && self.moment_view(ui, rect, &response) {
@@ -110,6 +112,10 @@ impl Viewer {
             }
         };
         self.image_rect = Some(img_rect);
+        self.painted.push(id);
+        if response.clicked() || response.secondary_clicked() {
+            self.clicked = Some((self.cur, response.clicked()));
+        }
         painter.image(
             tex.id(),
             img_rect,
@@ -146,8 +152,9 @@ impl Viewer {
         if self.zoom.scale.is_some() && response.dragged() {
             self.zoom.center -= response.drag_delta() / scale_pts;
         }
-        // Double-click: fit ↔ 100 % at the cursor.
-        if response.double_clicked() {
+        // Double-click: fit ↔ 100 % at the cursor. The wheel button does the same, also when
+        // clicks pick and reject.
+        if response.middle_clicked() || (response.double_clicked() && !self.mouse_culls) {
             if self.zoom.scale.is_some() {
                 self.zoom.scale = None;
             } else if let Some(pos) = response.interact_pointer_pos() {

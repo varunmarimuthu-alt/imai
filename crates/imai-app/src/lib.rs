@@ -25,6 +25,7 @@ pub mod session;
 pub mod settings;
 pub mod sharpness;
 pub mod storage;
+pub mod taste;
 pub mod theme;
 pub mod viewer;
 

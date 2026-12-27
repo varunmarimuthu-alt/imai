@@ -200,6 +200,9 @@ impl ImaiApp {
         if self.viewer.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::G)) {
             self.toggle_cull_by();
         }
+        if self.viewer.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::M)) {
+            self.set_mouse_cull(!self.settings.mouse_cull);
+        }
         let advance = self.settings.auto_advance;
         let Some(v) = &mut self.viewer else { return };
         let k = |key: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));

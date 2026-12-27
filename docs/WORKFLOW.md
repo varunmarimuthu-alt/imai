@@ -85,6 +85,11 @@ Z 8 files: 1.4 ms per file to open, inspect and make a thumbnail.
 - **Decide:** P pick, X reject, U clear, moving on after each (auto-advance, in Settings).
 - **Rate and label:** 1–5 stars, 0 clears; 6–9 red, yellow, green, blue (the same key again
   clears). Both show in the toolbar (clickable) and on the filmstrip.
+- **With the mouse** (M; off at first; also in the toolbar, Options and Settings): on the photo a left click
+  picks and a right click rejects, then the next photo as with the keys. In Compare, Survey and Burst the
+  frame clicked on is decided and nothing moves. The wheel button zooms, dragging pans. A click counts only for
+  the photo that was on screen when the button went down, not when it closes a menu, brings Imai to the
+  front, or while a window is open over the photo.
 - **All photos, or group by group** (G; asked once, with the first folder; also in Options and Settings).
   A group is a burst, by the burst gap in Settings, or a single shot. The open group's frames are in the
   filmstrip, every other group is one stack. A decision goes to the next undecided frame of the group,
@@ -211,6 +216,14 @@ and the lowest score (60). Ctrl+K then shows what it would do, and does it when 
 - a moment with no good frame keeps its best one undecided for you, and so does a photo that
   could not be judged;
 - a moment in which you decided anything is not touched.
+
+**Picking as you do.** Every pick and reject of yours is learned from, five seconds or so after you pause
+(Settings can turn that off). What is learned from: sharpness, light, framing, size, the place in the
+moment by focus, the eye, flight and other behaviour, and whether it is a single shot. With 200 decisions, 40 of
+each kind, Imai fits its model and tests it on moments it was not taught. From that test come the
+limits: it picks only where at least 80% were your keepers, and rejects only where at most 4%
+were. If it finds no such limits it goes by the score, as above. Untouched moments, and at least one
+frame of every moment, stay yours either way. Autopick's own choices teach it nothing.
 
 Its photos are marked "Auto" until you decide them yourself. One Ctrl+Z takes it all back.
 

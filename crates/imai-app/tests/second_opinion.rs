@@ -287,17 +287,32 @@ fn a_picture_and_a_question_are_copied_and_the_answer_is_pasted_back() {
 }
 
 #[test]
-fn settings_says_when_ollama_is_not_there() {
-    if std::net::TcpStream::connect("127.0.0.1:11434").is_ok() {
-        return; // it is
-    }
+fn the_second_ai_is_asked_when_the_first_gives_no_answer() {
+    let refuses = pretend_ai::start(DRONGO, "another-key");
+    let answers = pretend_ai::start(DRONGO, KEY);
     let (_tmp, mut h) = app(None);
-    h.state_mut().settings.ai.service = "ollama".into();
-    settings_open(&mut h);
-    pump(&mut h, |h| {
-        h.query_by_label_contains("Ollama is not running").is_some()
-    });
-    h.get_by_role_and_label(Role::Button, "Get Ollama");
-    h.get_by_role_and_label(Role::Button, "Look again");
-    h.get_by_label_contains("Nothing leaves it");
+    choose(&mut h, &refuses);
+    let s = &mut h.state_mut().settings;
+    s.ai_backup = s.ai.clone();
+    s.ai_backup.address.clone_from(&answers.address);
+    s.ai_backup.on = false;
+    let second = s.ai_backup.key_id();
+    h.state().keys().set(&second, Some(KEY)).unwrap();
+
+    name_picks(&mut h);
+    let problem = h.state().viewer.as_ref().unwrap().names.problem.clone();
+    assert!(problem.unwrap().contains("wrong key"));
+    assert_eq!(
+        answers.asked.lock().unwrap().len(),
+        0,
+        "not chosen: not asked"
+    );
+
+    h.state_mut().settings.ai_backup.on = true;
+    name_picks(&mut h);
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(v.names.problem, None);
+    assert_eq!(answers.asked.lock().unwrap().len(), 1);
+    let e = v.names.get(&photo_id(&v.lib.photos[1])).unwrap();
+    assert_eq!(e.guesses[1].name.common, DRONGO);
 }

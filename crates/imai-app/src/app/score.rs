@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use egui::{Align2, Button, DragValue, RichText, Ui, Vec2};
 use imai_vision::autopick::{Choice, Rules};
 use imai_vision::quality::{self, CHOICES, WEIGHTS};
+use imai_vision::taste::{ENOUGH as ENOUGH_TO_LEARN, OF_EACH, Taste};
 
 use super::{AUTOPICK, ImaiApp, UNIT, floating, section, shortcut_text, state_dot};
 use crate::notes::report::ENOUGH;
@@ -19,7 +20,7 @@ use crate::theme::{self, Palette, tokens};
 
 /// What Autopick would do (pick, reject, leave; none while scoring), and what it was worked
 /// out from.
-pub(super) type Plan = (([u64; 5], u64, Rules), Option<(usize, usize, usize)>);
+pub(super) type Plan = (([u64; 5], u64, Rules, bool), Option<(usize, usize, usize)>);
 
 /// How long a photo must have been on screen before the background work goes on.
 const SETTLED: Duration = Duration::from_millis(500);
@@ -166,6 +167,10 @@ impl ImaiApp {
         if !self.autopick_open {
             return;
         }
+        let taste = self.taste();
+        let learned = self.tastes.taste().copied();
+        let known = self.tastes.known();
+        let mut mine = self.settings.autopick_mine;
         let Some(v) = &self.viewer else {
             self.autopick_open = false;
             return;
@@ -175,10 +180,10 @@ impl ImaiApp {
         let mut rules = self.settings.autopick_rules.sane();
         let mut go = false;
         // Worked out again only when something changed, not in every frame.
-        let key = (v.scored_key(), v.cull.generation, rules);
+        let key = (v.scored_key(), self.tastes.generation, rules, mine);
         if self.autopick_plan.is_none_or(|(k, _)| k != key) {
             let counts = v.scores_complete().then(|| {
-                let plan = v.autopick_plan(rules);
+                let plan = v.autopick_plan(rules, taste.as_ref());
                 let n = |c: Choice| plan.iter().filter(|x| **x == c).count();
                 (n(Choice::Pick), n(Choice::Reject), n(Choice::Leave))
             });
@@ -192,7 +197,17 @@ impl ImaiApp {
                 ui.label(format!("Autopick needs to find the animal first. {why}"));
                 return;
             }
-            choices(ui, &mut rules);
+            if learned.is_some_and(|t| t.is_ready()) {
+                ui.checkbox(&mut mine, "Pick as I do");
+            }
+            ui.label(
+                RichText::new(what_it_knows(learned.as_ref(), known))
+                    .small()
+                    .color(p.text2),
+            );
+            if taste.is_none() {
+                choices(ui, &mut rules);
+            }
             ui.add_space(UNIT);
             let Some((picks, rejects, left)) = plan else {
                 let (done, all) = v.scored();
@@ -212,7 +227,7 @@ impl ImaiApp {
                 (
                     left.saturating_sub(decided),
                     tokens::SUGGEST,
-                    "are left for you: no good frame, not judged, or in a moment you began",
+                    "are left for you: not sure, not judged, or in a moment you began",
                 ),
                 (
                     decided,
@@ -241,6 +256,7 @@ impl ImaiApp {
             go = ui.add_enabled(picks + rejects > 0, b).clicked();
         });
         self.settings.autopick_rules = rules;
+        self.settings.autopick_mine = mine;
         if go {
             self.autopick();
         }
@@ -252,12 +268,19 @@ impl ImaiApp {
     /// Picks and rejects by the rules in Settings, once every photo is scored.
     pub fn autopick(&mut self) {
         let rules = self.settings.autopick_rules;
+        let taste = self.taste();
         let Some(v) = &mut self.viewer else { return };
         if !self.settings.autopick || !v.scores_complete() {
             return;
         }
-        let (picked, rejected) = v.autopick(rules);
-        tracing::info!(op = "autopick", picked, rejected, "done");
+        let (picked, rejected) = v.autopick(rules, taste.as_ref());
+        tracing::info!(
+            op = "autopick",
+            picked,
+            rejected,
+            learned = taste.is_some(),
+            "done"
+        );
         v.note = Some(format!(
             "Autopick: {} picked, {} rejected (Ctrl+Z undoes it)",
             thousands(picked),
@@ -269,6 +292,33 @@ impl ImaiApp {
     /// Opens the Autopick window, if it is turned on.
     pub fn open_autopick(&mut self) {
         self.autopick_open = self.settings.autopick && self.viewer.is_some();
+    }
+}
+
+/// How far learning from the user's decisions is, in words.
+pub(super) fn what_it_knows(taste: Option<&Taste>, (kept, all): (usize, usize)) -> String {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 100
+    let percent = |v: f32| (v * 100.0).round() as u32;
+    match taste {
+        Some(t) if t.is_ready() => format!(
+            "Learned from {} of your picks and rejects. Tested on decisions it had not seen, it \
+             would have made {} % of them itself, {} % of those the way you did. The rest it \
+             leaves to you.",
+            thousands(t.from),
+            percent(t.covers),
+            percent(t.right)
+        ),
+        Some(t) => format!(
+            "Learning from you: {} picks and rejects so far, but it cannot tell yet what you \
+             keep. Until then it goes by the score.",
+            thousands(t.from)
+        ),
+        None => format!(
+            "Learning from you: {} decisions so far. It needs {ENOUGH_TO_LEARN}, with at least \
+             {OF_EACH} picks ({kept}) and {OF_EACH} rejects ({}).",
+            thousands(all),
+            all - kept
+        ),
     }
 }
 

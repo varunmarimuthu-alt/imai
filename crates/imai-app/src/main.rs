@@ -38,7 +38,7 @@ fn main() -> anyhow::Result<()> {
         .with_title("Imai")
         .with_app_id("imai")
         .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([720.0, 480.0]);
+        .with_min_inner_size([960.0, 600.0]);
     match eframe::icon_data::from_png_bytes(ICON_PNG) {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(e) => tracing::warn!(error = %e, "app icon could not be decoded"),

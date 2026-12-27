@@ -213,6 +213,14 @@ impl ImaiApp {
                 self.set_cull_by(by);
             }
         }
+        let mut mouse = self.settings.mouse_cull;
+        if ui
+            .checkbox(&mut mouse, "Mouse culling  (M)")
+            .on_hover_text(super::mouse::WORDS)
+            .changed()
+        {
+            self.set_mouse_cull(mouse);
+        }
         ui.separator();
         ui.checkbox(&mut self.show_toolbar, "Toolbar");
         ui.checkbox(&mut self.show_status_bar, "Status bar");
@@ -284,6 +292,12 @@ impl ImaiApp {
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     let ctx = ui.ctx().clone();
+                    // Closer together where there is less room, so nothing is left out.
+                    let tight = ctx.content_rect().width() < TIGHT;
+                    if tight {
+                        ui.spacing_mut().button_padding.x = UNIT / 2.0;
+                        ui.spacing_mut().item_spacing.x = UNIT / 2.0;
+                    }
                     let tip =
                         |s: &str, k: &KeyboardShortcut| format!("{s} ({})", shortcut_text(&ctx, k));
                     if Self::icon_button(
@@ -344,6 +358,11 @@ impl ImaiApp {
                     let undo =
                         Self::icon_button(ui, &self.icons.undo, &tip("Undo", &UNDO), has, false)
                             .clicked();
+                    let mouse_on = self.settings.mouse_cull;
+                    let words = format!("{} (M)", super::mouse::WORDS);
+                    if Self::icon_button(ui, &self.icons.mouse, &words, has, mouse_on).clicked() {
+                        self.set_mouse_cull(!mouse_on);
+                    }
                     ui.separator();
                     let zoomed = self.viewer.as_ref().is_some_and(|v| v.zoom.scale.is_some());
                     let zoom =
@@ -371,8 +390,9 @@ impl ImaiApp {
                         ui.separator();
                         Self::marks_row(ui, v, &p);
                         ui.separator();
-                        // The panel and settings buttons on the right need about 26 units.
-                        let room = ui.available_width() - 26.0 * UNIT;
+                        // Without the panel and settings buttons on the right.
+                        let right = if tight { 22.0 } else { 32.0 };
+                        let room = ui.available_width() - right * UNIT;
                         Self::filter_row(ui, v, &p, room);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -475,9 +495,9 @@ impl ImaiApp {
         let c = v.counts();
         let mut set = None;
         // Too narrow for the chips: one menu button naming the filter and its count.
-        if room < 60.0 * UNIT {
+        if room < 56.0 * UNIT {
             let label = RichText::new(format!(
-                "{} {}…",
+                "Show: {} {}",
                 v.filter.name(),
                 session::thousands(c.shown)
             ))
@@ -605,6 +625,9 @@ impl ImaiApp {
             .on_disabled_hover_text(format!("{tip}: open a folder first"))
     }
 }
+
+/// Windows narrower than this have a tighter toolbar.
+const TIGHT: f32 = 1600.0;
 
 /// A menu entry with its keyboard shortcut shown on the right.
 pub(super) fn menu_item<'a>(

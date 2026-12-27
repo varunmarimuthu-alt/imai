@@ -255,7 +255,13 @@ impl Viewer {
 
     /// Shift+P / Shift+X: decides the pinned frame without moving.
     pub fn decide_pinned(&mut self, d: Decision) {
-        let Some(i) = self.pinned() else { return };
+        if let Some(i) = self.pinned() {
+            self.decide_at(i, d);
+        }
+    }
+
+    /// Decides photo `i` without moving.
+    pub fn decide_at(&mut self, i: usize, d: Decision) {
         let Some(p) = self.lib.photos.get(i) else {
             return;
         };
@@ -426,6 +432,7 @@ impl Viewer {
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                     Color32::WHITE,
                 );
+                self.painted.push(photo.id);
                 self.overlays_on(&tp, img, photo.id, tz != TileZoom::Fit);
             } else {
                 tp.text(
@@ -520,7 +527,7 @@ impl Viewer {
                     egui::StrokeKind::Outside,
                 );
             }
-            if response.clicked()
+            if (response.clicked() || response.secondary_clicked())
                 && response
                     .interact_pointer_pos()
                     .is_some_and(|pos| t.contains(pos))
@@ -535,14 +542,18 @@ impl Viewer {
         }
         self.view_tiles = tiles;
         if let Some(i) = clicked {
-            self.go(i);
+            if self.mouse_culls {
+                self.clicked = Some((i, response.clicked()));
+            } else if response.clicked() {
+                self.go(i);
+            }
         }
         if let TileZoom::Synced(s, _) = tz
             && response.dragged()
         {
             self.zoom.center -= response.drag_delta() / s;
         }
-        if response.double_clicked() {
+        if response.middle_clicked() || (response.double_clicked() && !self.mouse_culls) {
             self.toggle_zoom();
         }
         true

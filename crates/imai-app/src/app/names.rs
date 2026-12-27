@@ -95,10 +95,11 @@ impl ImaiApp {
         let tasks = v.name_tasks(again);
         let knowing = crate::naming::Knowing {
             place: self.settings.naming_place.clone(),
-            second: self.settings.ai.on.then(|| crate::ai::Second {
-                choice: self.settings.ai.clone(),
-                keys: self.keys.clone(),
-            }),
+            second: self
+                .settings
+                .ai
+                .on
+                .then(|| self.settings.second(&self.keys)),
             learned: self
                 .settings
                 .learn
@@ -155,10 +156,7 @@ impl ImaiApp {
             path,
             place: self.settings.naming_place.clone(),
             hints: hints(v.names.of_moment(&row.ids)),
-            ai: (!copy).then(|| crate::ai::Second {
-                choice: self.settings.ai.clone(),
-                keys: self.keys.clone(),
-            }),
+            ai: (!copy).then(|| self.settings.second(&self.keys)),
         };
         v.names
             .ask(&self.models, &row.ids, about, super::repaint_fn(ctx));

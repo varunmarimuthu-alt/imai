@@ -40,8 +40,7 @@ The identification engine and its test tool; the app shows its suggestions in Pa
 - **Picks of a moment decide together.** A very sure sharpest frame settles its moment; otherwise
   up to three frames are weighed as one, and frames that surely disagree are left to you.
 - **An optional second opinion, from the AI you choose.** Gemini, Claude, ChatGPT's models, Mistral,
-  Grok, OpenRouter and others with your own key, or an open model on your own computer (Ollama, LM
-  Studio, llama.cpp), where nothing leaves it. Only photos Imai is unsure of are asked about, with a
+  Grok, OpenRouter and others with your own key. Only photos Imai is unsure of are asked about, with a
   small crop, the region and the month. An answer counts when it agrees with one of Imai's guesses
   or is very sure, and is usual for the place. If the AI fails, the offline answers stand.
 - **Picks are never brushed off.** When the detector finds nothing and there is no focus point, the
@@ -63,6 +62,18 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **Cull with the mouse (M).** Left click on the photo keeps it, right click rejects it, and the next
+  photo comes as always. Only on the photo: everywhere else the mouse works as usual. The wheel button
+  zooms. Off until you turn it on, with M, the mouse button in the toolbar, under Options or in Settings.
+- **Imai learns how you cull.** Every pick and reject you make teaches it what you keep, in every
+  shoot, on your computer only. After 200 decisions (40 of each kind at least) Autopick, if you turned it on, can pick as
+  you do. It tests itself first on decisions it has not seen, tells you how often it agreed with you, and leaves
+  the photos it is unsure of to you. It can be told to forget.
+- **The panels keep their share of the window** at every size, and everything in them is always shown:
+  text and pictures are made to fit, and nothing is cut off or scrolls. The toolbar and the status bar fit too.
+- **A second AI in reserve.** If the AI you chose is down, refuses the key or is out of quota, another one of
+  your choice can be asked instead. Off until you choose one. A garbled answer is asked for once more, and an AI
+  that fails six times in a row is left alone.
 - **Cull group by group.** Photos taken in one burst are a group. The filmstrip opens one group at a time
   and shows the others as stacks with how many photos they hold, so you see what comes next. The best
   frame has a star. When every frame of a group is decided, the next group opens by itself, at its best
@@ -76,9 +87,6 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
 - **Or use any AI app, without a key.** "Copy for an AI app" copies a small cut of the animal, then a
   ready question, to paste into Claude, Gemini or ChatGPT. Paste the answer back and Imai finds the
   species in it.
-- **Ollama, set up from Settings.** Imai looks for Ollama on your computer, offers two sizes of model and
-  has Ollama download the one you choose. Free, no key, and nothing leaves your computer. These models are often
-  wrong and always sure, so what they say is only ever a suggestion; it never sorts a photo.
 - **When culling is done, Imai does the rest.** Once every photo is decided (or with Ctrl+S if you leave
   some), the keepers are saved, Field Notes open with "Done" and how many were saved, and one
   question follows: start sorting into species folders, or stop here. Can be turned off in Settings.
@@ -242,7 +250,7 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   photos around you first.
 - **Resize everything:** drag the right panel's left edge or the filmstrip's top edge (a thin
   line shows on hover; there are no buttons). Thumbnails grow with the filmstrip, the histogram
-  and close-up fit the panel, the photo takes the rest, and the sizes are kept.
+  and close-up fit the panel, the photo takes the rest, and the shares are kept.
 - **The filmstrip keeps the shown photo in its middle,** right under the photo.
 - **Keep best (B):** in a burst, picks the sharpest frame and rejects the rest in one step
   (one Ctrl+Z undoes it), then moves past the burst. Frames you already picked stay picked.

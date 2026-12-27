@@ -98,8 +98,15 @@ impl Viewer {
                 .font(theme::semibold(tokens::SIZE_SMALL))
                 .color(source_colour),
         );
-        let w = ui.available_width().max(16.0 * UNIT);
-        let h = (w * 0.375).clamp(8.0 * UNIT, 20.0 * UNIT);
+        // The words below it first, then the graph has the rest.
+        let w = ui.available_width();
+        let size = theme::fitting(ui, &note, w, note.lines().count());
+        let words = if note.is_empty() {
+            0.0
+        } else {
+            height(ui, &note, size, w) + ui.spacing().item_spacing.y
+        };
+        let h = (ui.available_height() - words).clamp(2.0 * UNIT, w * 0.75);
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::same(tokens::RADIUS / 2), p.bg);
@@ -157,7 +164,7 @@ impl Viewer {
             );
         }
         if !label.is_empty() {
-            ui.label(RichText::new(label).small().color(p.text2));
+            ui.label(RichText::new(label).size(size).color(p.text2));
         }
     }
 
@@ -188,10 +195,13 @@ impl Viewer {
     /// 100 % and back.
     pub fn closeup_panel(&mut self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
-        // As wide as the panel (which the user sizes), within reason, and three quarters as
-        // high, so the histogram and the settings stay in view below it.
-        let wide = ui.available_width().clamp(16.0 * UNIT, 64.0 * UNIT);
-        let shape = Vec2::new(wide, wide * 0.75);
+        // All of the panel but a line of words below it.
+        let wide = ui.available_width();
+        let line = tokens::SIZE_SMALL * 1.5 + ui.spacing().item_spacing.y;
+        let shape = Vec2::new(
+            wide,
+            (ui.available_height() - line).clamp(2.0 * UNIT, wide.max(2.0 * UNIT)),
+        );
         let (rect, response) = ui.allocate_exact_size(shape, Sense::click());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::same(tokens::RADIUS / 2), p.bg);
@@ -235,13 +245,24 @@ impl Viewer {
         } else {
             format!("{what} · loading the full preview…")
         };
-        ui.label(RichText::new(note).small().color(p.text2));
+        let size = theme::fitting(ui, &note, wide, 1);
+        ui.label(RichText::new(note).size(size).color(p.text2));
         response.on_hover_text(if self.closeup_actual {
             "Click for the whole face"
         } else {
             "Click for 100 %"
         });
     }
+}
+
+/// How high `text` is at this size in this width.
+fn height(ui: &Ui, text: &str, size: f32, width: f32) -> f32 {
+    let font = egui::FontId::proportional(size);
+    ui.ctx().fonts_mut(|f| {
+        f.layout(text.to_owned(), font, Color32::WHITE, width)
+            .size()
+            .y
+    })
 }
 
 /// The part of a photo of size `full` to show in a box shaped like `shape`: `high` pixels high

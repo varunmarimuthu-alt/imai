@@ -15,6 +15,7 @@ pub mod clarity;
 pub mod overlay;
 pub mod quality;
 pub mod sharpness;
+pub mod taste;
 
 pub use bursts::{
     BURST_GAP_DEFAULT, Frame, Split, group_bursts, moments, rank, seconds, split_moments,

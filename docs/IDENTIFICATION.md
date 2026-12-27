@@ -54,7 +54,6 @@ those, to an AI. `imai-cli ai` lists them and `imai-cli ai <name>` lists the mod
 | `gemini`, `claude`, `openai`, `mistral`, `grok` | the companies' own services | `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY` | set for all but `grok` |
 | `openrouter` | one key for hundreds of models, open ones included | `OPENROUTER_API_KEY` | an open model, Qwen3-VL |
 | `deepinfra`, `together`, `groq` | open models, hosted | `DEEPINFRA_API_KEY`, `TOGETHER_API_KEY`, `GROQ_API_KEY` | `deepinfra`: Qwen3-VL |
-| `ollama`, `lmstudio`, `llamacpp` | open models on this computer; nothing leaves it | none | `ollama`: `qwen3-vl:8b-instruct` (first `ollama pull qwen3-vl:8b-instruct`) |
 
 `--ai-model <model>` picks another model; it must be one that sees pictures. Any other service that speaks OpenAI's
 `chat/completions` form works with `--ai-url <address> --ai-model <model>`. Keys are read from the environment
@@ -62,21 +61,23 @@ those, to an AI. `imai-cli ai` lists them and `imai-cli ai <name>` lists the mod
 
 An AI elsewhere is sent a crop of the animal at most 1,024 pixels long without any metadata, the region and country,
 the month and Imai's guesses; never the photo, its name, its coordinates or the town. What it may do with them is
-up to its own terms. A photo that may show a person and no animal is never sent. Ollama passes models whose name ends in `cloud` on to its own servers; Imai says so before asking.
+up to its own terms. A photo that may show a person and no animal is never sent.
 
 An answer settles a photo only if the species is in the installed lists, is not unusual for the place, and either is
 one of Imai's own guesses (with at least 60% confidence) or is given with at least 90%. Otherwise the photo stays
 *check*, with the suggestion shown first. If the key is refused, the quota runs out or the AI cannot be reached, Imai
 says so and the offline answers stand.
 
-An AI on your own computer never settles a photo. On six clear bird photos, Ollama with Qwen3-VL 8B named two right
-and one more as its second choice; 4B named none right (one with the right scientific name but another bird's English
-name); 2B, on two photos, was far off. Nearly all said they were 95% sure or more. So what it says is shown second,
-after Imai's own guess, and the photo stays *check*.
+In the app a second AI can be chosen for when the first gives no answer. It is asked about a photo only then. After
+three failures in a row, a refused key or a used-up quota it takes over for the rest of the run. A reply that cannot be
+read is asked for once more; six failures in a row end the asking.
+
+Models on your own computer were tried with Ollama and are not offered: the best one named two of six clear birds
+right and was 95% sure or more of nearly every wrong name. An address of your own on this computer still works, but its answer
+is shown second, after Imai's own guess, and never settles a photo.
 
 In the app the same AI can be asked about one photo, with the Ask button in the Names window, whether or not it is asked by
-itself. Its answer is then only a suggestion, however sure it is. Settings downloads a model for Ollama; the 8B one
-(6.1 GB) names better, the 4B one (3.3 GB) is for computers with less memory.
+itself. Its answer is then only a suggestion, however sure it is.
 
 ## The Part 6 gate: 100 sorted NEFs
 

@@ -1,0 +1,45 @@
+<!--
+SPDX-FileCopyrightText: 2026 Varun Marimuthu
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
+# Part 17 self-audit: the mouse, learning how you cull, panels that fit, online AIs only
+
+Issue #50; asked for by the owner on 27 December 2026. Built on Part 16 (#49).
+
+| Requirement | Tests |
+| --- | --- |
+| Left click picks, right click rejects, the next photo comes; only when turned on, only on the photo | `mouse.rs`: `left_picks_right_rejects_and_the_next_photo_comes`, `outside_the_photo_the_mouse_works_as_always` |
+| A click decides only the photo the user saw | `a_click_meant_for_something_else_decides_nothing` (closing a menu, a window open, coming to the front, the photo changing under the button) |
+| Learning from every pick and reject | `every_decision_of_the_users_is_learned_from_and_only_theirs`, `decisions_add_up_over_folders_and_runs_and_can_be_forgotten`, `it_learns_what_this_photographer_likes` |
+| It does not act on what it cannot tell | `decisions_without_a_pattern_teach_it_to_leave_photos_alone`, `it_waits_for_enough_and_never_throws_a_moment_away` |
+| Panels keep their share of the window and show everything | `everything_in_the_right_panel_is_shown_at_every_window_size` (960 × 600 to 1920 × 1080), `the_filmstrip_and_the_right_panel_resize_by_their_edges_and_remember_it`; looked at in the pictures of `showcase_window_sizes` |
+| Ollama removed | `a_service_no_longer_offered_turns_the_asking_off` |
+| The online AI is robust | `the_next_ai_takes_over_when_one_gives_no_answer`, `the_second_ai_is_asked_when_the_first_gives_no_answer`, `a_reply_that_makes_no_sense_is_asked_for_once_more` |
+
+## Checklist
+
+1. **Automatic.** fmt, clippy, tests, deny, audit, reuse.
+2. **Data safety.** One new file of Imai's own, `learned/culling.json`, through `imai_app::storage` and listed in SECURITY.md. A
+   click takes the same way as P and X. Nothing new touches the input or the output.
+3. **Responsiveness.** Learning runs on a thread of its own. Collecting the decisions happens on the UI thread, in a pause of
+   at least half a second and at most every five. The Info text was first laid out several times a frame and slowed the
+   window; it is laid out once now. Measured in an unoptimised build: 6 ms a frame at rest (9 before this part), 26 to 31 ms on
+   the frame that shows a new photo (30 to 34 before).
+4. **Network and privacy.** Fewer addresses: Ollama, LM Studio and llama.cpp are gone. New: a second AI, off until
+   chosen, asked only when the first gives no answer. Someone who had a removed service chosen gets the asking turned **off**,
+   not another service in its place.
+5. **Interface.** The mouse has a key (M), a toolbar button, a menu entry and a setting. The toolbar's buttons
+   overlapped in a 960-pixel window; they stand closer now. The smallest window is 960 × 600 (was 720 × 480).
+
+## Risks
+
+- What is learned rests on what Imai measures. Someone who keeps photos for pose or rarity will see it stay unsure, which it says.
+- The limits (80% and 4%) are chosen and reported on the same held-back decisions, so the shown agreement is slightly kind.
+- Below 9 points the Info text is small. It gets there only in small windows with many rows.
+
+## Not tested
+
+- The learning on real culls: only on made-up decisions so far.
+- The online AIs with real keys.
+- A real mouse on Windows; the tests send the same events the system would.

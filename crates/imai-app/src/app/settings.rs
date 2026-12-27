@@ -166,8 +166,11 @@ impl ImaiApp {
                             .small()
                             .color(p.text2),
                     );
-                    self.ai_settings
-                        .ui(ui, &mut s.ai, &self.keys, &mut self.pull);
+                    self.ai_settings.ui(ui, &mut s.ai, &self.keys);
+                    self.ai_backup_settings
+                        .backup_ui(ui, &mut s.ai_backup, &self.keys);
+                    self.learning_settings
+                        .culling(ui, &mut s.learn_culling, &mut self.tastes);
                     self.learning_settings
                         .ui(ui, &mut s.learn, &mut self.learning);
                     section(ui, &p, "Bursts and suggestions");
@@ -180,6 +183,8 @@ impl ImaiApp {
                             }
                         }
                     });
+                    ui.checkbox(&mut s.mouse_cull, super::mouse::WORDS)
+                        .on_hover_text(super::mouse::ABOUT);
                     ui.horizontal(|ui| {
                         ui.label("Frames up to");
                         ui.add(

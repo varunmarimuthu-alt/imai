@@ -8,6 +8,7 @@ use egui::{RichText, Ui};
 
 use super::{UNIT, section};
 use crate::learning::Learning;
+use crate::taste::Tastes;
 use crate::theme;
 
 /// The section's state while Settings is open.
@@ -15,12 +16,31 @@ use crate::theme;
 pub(super) struct LearningSettings {
     /// "Forget everything" was pressed once and asks again.
     sure: bool,
+    /// The same for the decisions.
+    sure_culling: bool,
 }
 
 impl LearningSettings {
-    pub(super) fn ui(&mut self, ui: &mut Ui, on: &mut bool, learning: &mut Learning) {
+    /// Learning from picks and rejects.
+    pub(super) fn culling(&mut self, ui: &mut Ui, on: &mut bool, tastes: &mut Tastes) {
         let p = theme::current(ui.ctx());
         section(ui, &p, "Learning");
+        ui.checkbox(on, "Learn from my picks and rejects, for Autopick");
+        let text = super::score::what_it_knows(tastes.taste(), tastes.known());
+        ui.label(
+            RichText::new(format!("{text} It stays on this computer."))
+                .small()
+                .color(p.text2),
+        );
+        if tastes.known().1 > 0 {
+            ask_twice(ui, &mut self.sure_culling, "Forget my decisions", || {
+                tastes.forget();
+            });
+        }
+    }
+
+    pub(super) fn ui(&mut self, ui: &mut Ui, on: &mut bool, learning: &mut Learning) {
+        let p = theme::current(ui.ctx());
         ui.checkbox(on, "Learn from the names I confirm");
         let small = |ui: &mut Ui, text: String| {
             ui.label(RichText::new(text).small().color(p.text2));
@@ -69,18 +89,29 @@ impl LearningSettings {
         if let Some((group, common)) = forget {
             learning.forget(Some((&group, &common)));
         }
-        ui.horizontal(|ui| {
-            if !self.sure {
-                self.sure = ui.button("Forget everything…").clicked();
-                return;
-            }
-            if ui.button("Yes, forget everything").clicked() {
-                learning.forget(None);
-                self.sure = false;
-            }
-            if ui.button("Keep it").clicked() {
-                self.sure = false;
-            }
+        ask_twice(ui, &mut self.sure, "Forget everything", || {
+            learning.forget(None);
         });
     }
+}
+
+/// A button that asks once more before it does what it says.
+fn ask_twice(ui: &mut Ui, sure: &mut bool, what: &str, go: impl FnOnce()) {
+    ui.horizontal(|ui| {
+        if !*sure {
+            *sure = ui.button(format!("{what}…")).clicked();
+            return;
+        }
+        let mut lower = what.to_owned();
+        if let Some(f) = lower.get_mut(..1) {
+            f.make_ascii_lowercase();
+        }
+        if ui.button(format!("Yes, {lower}")).clicked() {
+            go();
+            *sure = false;
+        }
+        if ui.button("Keep it").clicked() {
+            *sure = false;
+        }
+    });
 }

@@ -136,7 +136,7 @@ fn ask(models: &dyn Models, about: &About, stop: &AtomicBool) -> Result<Done, St
     tracing::info!(op = "ask", "one photo is asked about");
     let who = about.ai.as_ref().map_or("", |a| a.choice.name());
     ai.ask(&question, stop)
-        .map(|a| Done::Answered(who.to_owned(), a))
+        .map(|a| Done::Answered(a.by.clone().unwrap_or_else(|| who.to_owned()), a))
         .map_err(|e| format!("{who}: {e}."))
 }
 

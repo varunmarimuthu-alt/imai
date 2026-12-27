@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use imai_id::ai::{Ai, SERVICES, Service, service};
+use imai_id::second::InTurn;
 use serde::{Deserialize, Serialize};
 
 /// The choice that means "at an address of my own".
@@ -43,6 +44,14 @@ impl Default for AiChoice {
 }
 
 impl AiChoice {
+    /// A choice saved by an earlier Imai of a service no longer offered: off, and back to the
+    /// usual one. Never another service in its place without the user.
+    pub fn mend(&mut self) {
+        if self.service != OWN_ADDRESS && service(&self.service).is_none() {
+            *self = Self::default();
+        }
+    }
+
     /// The known service chosen; `None` for an address of the user's own.
     pub fn known(&self) -> Option<&'static Service> {
         (self.service != OWN_ADDRESS).then(|| service(&self.service).unwrap_or(&SERVICES[0]))
@@ -231,6 +240,8 @@ impl Keys for SystemKeys {
 pub struct Second {
     /// Which AI.
     pub choice: AiChoice,
+    /// The one asked when that one gives no answer, if the user chose one.
+    pub backup: Option<AiChoice>,
     /// Where its key is.
     pub keys: KeysFrom,
 }
@@ -240,14 +251,26 @@ impl Second {
     ///
     /// # Errors
     /// Why not, in words for the user.
-    pub fn connect(&self) -> Result<Ai, String> {
-        let key = self.keys.0.get(&self.choice.key_id())?;
-        let ai = self.choice.connect(key.as_deref())?;
+    pub fn connect(&self) -> Result<InTurn<Ai>, String> {
+        let first = self.one(&self.choice);
+        let Some(backup) = &self.backup else {
+            return first.map(|ai| InTurn::new(ai, None));
+        };
+        match (first, self.one(backup)) {
+            (Ok(a), Ok(b)) => Ok(InTurn::new(a, Some(b))),
+            (Ok(ai), Err(why)) | (Err(why), Ok(ai)) => {
+                tracing::warn!(op = "second_opinion", %why, "only one of the two AIs can be asked");
+                Ok(InTurn::new(ai, None))
+            }
+            (Err(a), Err(_)) => Err(a),
+        }
+    }
+
+    fn one(&self, choice: &AiChoice) -> Result<Ai, String> {
+        let key = self.keys.0.get(&choice.key_id())?;
+        let ai = choice.connect(key.as_deref())?;
         if ai.model().is_empty() {
-            return Err(format!(
-                "Choose a model for {} in Settings.",
-                self.choice.name()
-            ));
+            return Err(format!("Choose a model for {} in Settings.", choice.name()));
         }
         Ok(ai)
     }
@@ -270,6 +293,19 @@ mod tests {
     }
 
     #[test]
+    fn a_service_no_longer_offered_turns_the_asking_off() {
+        let old = r#"{"ai": {"on": true, "service": "ollama", "model": "qwen3-vl:4b-instruct"}}"#;
+        let s = crate::settings::Settings::from_json(old.as_bytes());
+        assert_eq!(
+            s.ai,
+            AiChoice::default(),
+            "nothing is sent anywhere instead"
+        );
+        let kept = r#"{"ai": {"on": true, "service": "gemini"}}"#;
+        assert!(crate::settings::Settings::from_json(kept.as_bytes()).ai.on);
+    }
+
+    #[test]
     fn a_key_is_asked_for_only_where_one_is_needed() {
         let of = |s: &str| AiChoice {
             service: s.into(),
@@ -280,7 +316,6 @@ mod tests {
             assert_eq!(c.connect(None).is_err(), c.needs_key(), "{}", s.key);
             assert!(c.connect(Some("k")).is_ok(), "{}", s.key);
         }
-        assert!(of("ollama").connect(None).unwrap().stays_here());
         assert!(of(OWN_ADDRESS).connect(None).is_err(), "no address yet");
         let own = |address: &str| AiChoice {
             address: address.into(),
@@ -299,7 +334,7 @@ mod tests {
             ..AiChoice::default()
         };
         let mut all: Vec<AiChoice> = SERVICES.iter().map(|s| of(s.key, "", "")).collect();
-        all.push(of("ollama", "", "qwen3-vl:235b-cloud"));
+        all.push(of(OWN_ADDRESS, "http://localhost:1/v1", "m-cloud"));
         for a in [
             "http://localhost:1/v1",
             "https://127.0.0.1/v1",
@@ -352,6 +387,7 @@ mod tests {
         let keys = KeysFrom(Arc::new(SessionKeys::default()));
         keys.0.set("claude", Some("one")).unwrap();
         let mut s = Second {
+            backup: None,
             choice: AiChoice::default(),
             keys,
         };

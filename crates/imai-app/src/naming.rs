@@ -1295,6 +1295,7 @@ mod tests {
             confidence,
         };
         let answer = |kind: &str, species| Answer {
+            by: None,
             kind: kind.into(),
             order: String::new(),
             species,

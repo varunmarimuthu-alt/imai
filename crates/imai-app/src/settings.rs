@@ -109,10 +109,10 @@ pub struct Settings {
     pub import_date_folders: bool,
     /// The image editors used after culling, so the XMP sidecars suit them.
     pub editors: Vec<Editor>,
-    /// The right-hand panel's width, in points (dragged by its edge).
-    pub side_width: f32,
-    /// The filmstrip's height, in points (dragged by its edge).
-    pub filmstrip_height: f32,
+    /// The right-hand panel's share of the window's width, whatever the window's size.
+    pub side_share: f32,
+    /// The filmstrip's share of the window's height.
+    pub strip_share: f32,
     /// The filmstrip shown (S).
     pub show_filmstrip: bool,
     /// The longest gap between frames of one burst, in seconds.
@@ -131,8 +131,16 @@ pub struct Settings {
     pub naming_place: String,
     /// The second opinion on picks the offline engine is unsure of: off unless turned on.
     pub ai: crate::ai::AiChoice,
+    /// The AI asked when that one gives no answer (`on`: there is one).
+    pub ai_backup: crate::ai::AiChoice,
     /// Learn from the names the user confirms.
     pub learn: bool,
+    /// Learn from every pick and reject what the user keeps, for Autopick.
+    pub learn_culling: bool,
+    /// Autopick picks as the user would, once it has learned that.
+    pub autopick_mine: bool,
+    /// Cull with the mouse: on the photo, a left click picks and a right click rejects.
+    pub mouse_cull: bool,
     /// Score every photo in the background.
     pub score: bool,
     /// Field Notes open by themselves once every photo is decided.
@@ -237,8 +245,8 @@ impl Default for Settings {
             import_template: imai_cull::import::DEFAULT_TEMPLATE.to_owned(),
             import_date_folders: true,
             editors: vec![Editor::Lightroom],
-            side_width: 38.0 * crate::theme::UNIT,
-            filmstrip_height: 13.0 * crate::theme::UNIT,
+            side_share: SIDE_SHARE.1,
+            strip_share: STRIP_SHARE.1,
             show_filmstrip: true,
             burst_gap: imai_vision::BURST_GAP_DEFAULT,
             peaking_colour: PeakingColour::default(),
@@ -248,7 +256,11 @@ impl Default for Settings {
             first_pass_rejects: false,
             naming_place: String::new(),
             ai: crate::ai::AiChoice::default(),
+            ai_backup: crate::ai::AiChoice::default(),
             learn: true,
+            learn_culling: true,
+            autopick_mine: true,
+            mouse_cull: false,
             score: true,
             notes_when_done: true,
             finish_by_itself: true,
@@ -259,6 +271,11 @@ impl Default for Settings {
         }
     }
 }
+
+/// The right-hand panel's share of the window's width: least, usual, most.
+pub const SIDE_SHARE: (f32, f32, f32) = (0.18, 0.25, 0.45);
+/// The filmstrip's share of its height.
+pub const STRIP_SHARE: (f32, f32, f32) = (0.09, 0.14, 0.35);
 
 /// The settings file's name.
 pub const FILE: &str = "settings.json";
@@ -276,6 +293,18 @@ impl Settings {
             tracing::warn!(op = "load_settings", error = %e, "settings unreadable; using defaults");
             Self::default()
         });
+        s.ai.mend();
+        for (share, (least, usual, most)) in [
+            (&mut s.side_share, SIDE_SHARE),
+            (&mut s.strip_share, STRIP_SHARE),
+        ] {
+            *share = if share.is_finite() {
+                share.clamp(least, most)
+            } else {
+                usual
+            };
+        }
+        s.ai_backup.mend();
         // Keep hand-edited or damaged values within what Settings offers: the photos the UI
         // wants are never evicted from the cache, so a huge read-ahead would hold that many
         // screen previews in memory whatever the cache size.
@@ -294,6 +323,19 @@ impl Settings {
     /// A panel's state (default if never saved).
     pub fn panel(&self, name: &str) -> PanelState {
         self.panels.get(name).copied().unwrap_or_default()
+    }
+
+    /// The AIs to ask, in turn, with the keys kept in `keys`.
+    pub fn second(&self, keys: &crate::ai::KeysFrom) -> crate::ai::Second {
+        crate::ai::Second {
+            choice: self.ai.clone(),
+            backup: self
+                .ai_backup
+                .on
+                .then(|| self.ai_backup.clone())
+                .filter(|b| b.key_id() != self.ai.key_id()),
+            keys: keys.clone(),
+        }
     }
 
     /// The sidecars for the chosen editors.

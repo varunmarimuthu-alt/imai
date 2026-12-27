@@ -124,7 +124,7 @@ fn keyboard_navigation_decisions_undo_and_auto_advance() {
     assert_eq!(h.state().viewer.as_ref().unwrap().cur, 0);
     let c = h.state_mut().viewer.as_mut().unwrap().counts();
     assert_eq!((c.picks, c.rejects, c.unmarked), (1, 0, 29));
-    h.get_by_label("All 30…");
+    h.get_by_label("All 30");
     // Redo puts the reject back.
     h.key_press_modifiers(
         egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
@@ -742,11 +742,62 @@ fn the_filmstrip_and_the_right_panel_resize_by_their_edges_and_remember_it() {
     // Nothing large marks the edges: no widget for them in the accessibility tree.
     assert!(h.query_by_label_contains("resize").is_none());
 
-    let (sw, fh) = (
-        h.state().settings.side_width,
-        h.state().settings.filmstrip_height,
-    );
-    assert!((sw - side.width()).abs() < 2.0 && (fh - strip.height()).abs() < 2.0);
+    // Remembered as shares of the window, which hold when it changes size.
+    let share = |h: &egui_kittest::Harness<'_, imai_app::ImaiApp>| {
+        let side = h.state().side_panel_rect().unwrap();
+        let (strip, _) = h.state().viewer.as_ref().unwrap().strip_rects().unwrap();
+        let all = h.ctx.content_rect();
+        (side.width() / all.width(), strip.height() / all.height())
+    };
+    let before = share(&h);
+    let s = &h.state().settings;
+    assert!((s.side_share - before.0).abs() < 0.005 && (s.strip_share - before.1).abs() < 0.005);
+    h.set_size(egui::vec2(1900.0, 1050.0));
+    h.step();
+    h.step();
+    let after = share(&h);
+    assert!((after.0 - before.0).abs() < 0.005 && (after.1 - before.1).abs() < 0.005);
+}
+
+#[test]
+fn everything_in_the_right_panel_is_shown_at_every_window_size() {
+    let _serial = serial();
+    let f = make_folder(6);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.step();
+    for (w, tall) in [
+        (960.0, 600.0),
+        (1092.0, 614.0),
+        (1280.0, 800.0),
+        (1920.0, 1080.0),
+    ] {
+        h.set_size(egui::vec2(w, tall));
+        for _ in 0..3 {
+            h.key_press(egui::Key::ArrowRight);
+            h.step();
+            h.step();
+        }
+        let side = h.state().side_panel_rect().unwrap();
+        let rows = h.state().viewer.as_ref().unwrap().info_rows();
+        assert!(rows.len() > 8, "{rows:?}");
+        let mut last = side.min.y;
+        for (_, value) in &rows {
+            let r = h
+                .get_all_by_label(value)
+                .map(|n| n.rect())
+                .find(|r| side.contains(r.center()))
+                .unwrap_or_else(|| panic!("{value:?} at {w}"));
+            assert!(side.contains_rect(r), "{value:?} at {w}: {r:?} in {side:?}");
+            assert!(
+                r.min.y >= last - 0.5,
+                "{value:?} at {w} covers the row above"
+            );
+            last = r.max.y;
+        }
+        assert!(h.state().info_text() >= 7.0);
+    }
 }
 
 #[test]

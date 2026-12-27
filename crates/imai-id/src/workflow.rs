@@ -29,7 +29,7 @@ use crate::taxonomy::Species;
 
 /// A first frame this sure needs no other frame.
 const SETTLED: f32 = 0.90;
-/// Failures in a row, with no answer yet, before the second opinion is given up.
+/// Failures in a row before the second opinion is given up.
 pub const GIVE_UP: usize = 6;
 
 /// Makes the picture sent for a second opinion from the photo and the subject's box.
@@ -356,12 +356,12 @@ fn ask(
 ) {
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
-    let (answers, failures) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let failures = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         let (tx, rx) = mpsc::channel();
         for _ in 0..4.min(waiting.len()) {
             let (tx, next, stop) = (tx.clone(), &next, &stop);
-            let (answers, failures) = (&answers, &failures);
+            let failures = &failures;
             scope.spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     let i = next.fetch_add(1, Ordering::Relaxed);
@@ -370,12 +370,11 @@ fn ask(
                     // Decided here, not where the answers are read, so no thread asks on.
                     match &reply {
                         Ok(_) => {
-                            answers.fetch_add(1, Ordering::Relaxed);
+                            failures.store(0, Ordering::Relaxed);
                         }
                         Err(e) => {
                             let failed = failures.fetch_add(1, Ordering::Relaxed) + 1;
-                            let hopeless =
-                                failed >= GIVE_UP && answers.load(Ordering::Relaxed) == 0;
+                            let hopeless = failed >= GIVE_UP;
                             if e.is_final() || hopeless {
                                 stop.store(true, Ordering::Relaxed);
                             }
