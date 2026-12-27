@@ -60,11 +60,18 @@ enum Msg {
     One(String, Option<Assessed>),
 }
 
+/// A photo, and what is measured in it: one photo can come more than once, for different things.
+type Kind = (String, Option<assess::More>, bool);
+
+fn kind(j: &Job) -> Kind {
+    (j.id.clone(), j.more.map(|m| m.1), j.raw)
+}
+
 /// What the window and the worker share.
 #[derive(Default)]
 struct Shared {
-    /// What to measure, and the id of the photo in hand.
-    queue: Mutex<(VecDeque<Job>, String)>,
+    /// What to measure, and the job in hand or just done.
+    queue: Mutex<(VecDeque<Job>, Option<Kind>)>,
     stop: AtomicBool,
     /// Wait: the photo on screen is being decoded.
     hold: AtomicBool,
@@ -77,7 +84,11 @@ impl Shared {
         self.last.store(jobs.is_empty(), Ordering::Relaxed);
         let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         // The photo in hand is still missing from what the window knows: not twice.
-        q.0 = jobs.into_iter().filter(|j| j.id != q.1).collect();
+        // But the photo last in hand may be the only one that needs something more.
+        q.0 = jobs
+            .into_iter()
+            .filter(|j| q.1.as_ref() != Some(&kind(j)))
+            .collect();
     }
 
     /// The next job; `None` to end.
@@ -91,7 +102,7 @@ impl Shared {
                 let last = self.last.load(Ordering::Relaxed);
                 let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(job) = q.0.pop_front() {
-                    q.1.clone_from(&job.id);
+                    q.1 = Some(kind(&job));
                     return Some(job);
                 }
                 if last {
@@ -539,6 +550,40 @@ impl History {
 #[allow(clippy::unwrap_used)] // tests
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_photo_last_in_hand_is_measured_again_for_something_else() {
+        // Regression: the closer look at it was dropped as "in hand" each time, and the worker
+        // waited for ever when no other photo needed one.
+        let whole = Job {
+            id: "a".into(),
+            path: "a.nef".into(),
+            moment: 0,
+            focus: None,
+            raw: false,
+            more: None,
+        };
+        let seen: Assessed = serde_json::from_value(serde_json::json!({
+            "verdict": "sharp", "clear": null, "focus": null, "closer": null,
+            "closer_tried": false, "light": {"blown_animal": 0.0, "blown_frame": 0.0,
+            "lights": 0.0}, "head": null, "on_head": false, "animal": null, "grain": null,
+            "room": null, "room_tried": false}))
+        .unwrap();
+        let closer = Job {
+            more: Some((seen, assess::More::Closer)),
+            ..whole.clone()
+        };
+        let s = Shared::default();
+        s.put(vec![whole.clone()]);
+        assert!(s.next().unwrap().more.is_none());
+        // The window does not know yet that it is done: not twice.
+        s.put(vec![whole]);
+        assert_eq!(s.queue.lock().unwrap().0.len(), 0);
+        s.put(vec![closer]);
+        assert!(s.next().is_some_and(|j| j.more.is_some()));
+        s.put(Vec::new());
+        assert!(s.next().is_none());
+    }
 
     #[test]
     fn a_card_culled_on_two_days_counts_as_two_sessions() {

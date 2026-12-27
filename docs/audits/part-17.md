@@ -30,6 +30,9 @@ Issue #50; asked for by the owner on 27 December 2026. Built on Part 16 (#49).
    at least half a second and at most every five. The Info text was first laid out several times a frame and slowed the
    window; it is laid out once now. Measured in an unoptimised build: 6 ms a frame at rest (9 before this part), 26 to 31 ms on
    the frame that shows a new photo (30 to 34 before).
+   Two CI runs timed out waiting for the scores. The cause was older than this part: when the photo measured last was also
+   the only one that needed a closer look, that look was dropped as "in hand" and the worker waited for ever. Field Notes
+   would then never have been ready. Fixed; `the_photo_last_in_hand_is_measured_again_for_something_else`.
 4. **Network and privacy.** Fewer addresses: Ollama, LM Studio and llama.cpp are gone. New: a second AI, off until
    chosen, asked only when the first gives no answer. Someone who had a removed service chosen gets the asking turned **off**,
    not another service in its place.
