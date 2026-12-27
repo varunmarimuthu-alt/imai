@@ -26,7 +26,8 @@ impl Viewer {
         let response = response.union(ui.interact(hit, response.id.with("hit"), Sense::click()));
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p.surface);
-        let order = self.order().to_vec();
+        let (strip, group) = self.strip();
+        let order: Vec<usize> = strip.iter().map(|s| s.0).collect();
         let n = order.len();
         if n == 0 {
             self.visible.clear();
@@ -43,13 +44,16 @@ impl Viewer {
         }
         // The current photo's place in the shown order (where it would be, if filtered out).
         let pos = pipeline::position_in(&order, self.cur).min(n - 1);
+        // Another group opened: the frames are in other places, so there is nothing to slide.
+        let slides = group == self.strip_group;
+        self.strip_group = group;
         let cell_h = rect.height() - 2.0 * UNIT;
         let cell_w = (cell_h * 1.5).round();
         let gap = UNIT;
         let step = cell_w + gap;
         #[allow(clippy::cast_precision_loss)] // indices far below 2^24
         let target = pos as f32 * step + cell_w / 2.0 - rect.width() / 2.0;
-        if reduced_motion || (target - self.strip_offset).abs() > rect.width() * 3.0 {
+        if reduced_motion || !slides || (target - self.strip_offset).abs() > rect.width() * 3.0 {
             self.strip_offset = target;
         } else {
             let d = target - self.strip_offset;
@@ -88,6 +92,21 @@ impl Viewer {
             let x = rect.min.x + i as f32 * step - self.strip_offset;
             let cell =
                 Rect::from_min_size(Pos2::new(x, rect.min.y + UNIT), Vec2::new(cell_w, cell_h));
+            let stack = strip.get(i).and_then(|s| s.1);
+            if stack.is_some() {
+                // The edges of the photos behind.
+                for back in [2.0, 1.0] {
+                    let behind = cell.translate(Vec2::new(back * 3.0, -back * 3.0));
+                    let r = CornerRadius::same(tokens::RADIUS / 2);
+                    painter.rect_filled(behind, r, p.surface);
+                    painter.rect_stroke(
+                        behind,
+                        r,
+                        Stroke::new(1.0, p.text2.gamma_multiply(0.6)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
             painter.rect_filled(cell, CornerRadius::same(tokens::RADIUS / 2), p.bg);
             if i == pos {
                 self.strip_area = Some((rect, Some(cell)));
@@ -173,8 +192,11 @@ impl Viewer {
                 painter.rect_filled(r, CornerRadius::same(3), fill);
                 painter.galley(r.min + Vec2::new(3.0, 0.0), galley, ink);
             }
-            let tag = if place.marks.suggested {
-                Some(("Best focus", tokens::SUGGEST, Color32::BLACK))
+            let star = self.by_group && place.burst.is_some() && self.star(idx) == Some(idx);
+            let tag = if star {
+                Some(("★ Best", tokens::SUGGEST, Color32::BLACK))
+            } else if place.marks.suggested && !self.by_group {
+                Some(("★ Best focus", tokens::SUGGEST, Color32::BLACK))
             } else if place.marks.soft {
                 Some(("Soft", Color32::from_black_alpha(170), Color32::WHITE))
             } else {
@@ -208,7 +230,7 @@ impl Viewer {
                     4.0,
                 ));
             }
-            if place.marks.suggested {
+            if star || (place.marks.suggested && !self.by_group) {
                 painter.rect_stroke(
                     cell.shrink(1.0),
                     CornerRadius::same(tokens::RADIUS / 2),
@@ -216,7 +238,10 @@ impl Viewer {
                     egui::StrokeKind::Inside,
                 );
             }
-            if let Some(b) = place.burst {
+            if let Some(s) = stack {
+                stack_words(&painter, cell, s);
+            }
+            if let Some(b) = place.burst.filter(|_| stack.is_none()) {
                 let next = order.get(i + 1).and_then(|&n| self.analysis.place(n));
                 let same_moment =
                     next.is_some_and(|n| n.burst == Some(b) && n.moment == place.moment);
@@ -295,6 +320,20 @@ impl Viewer {
         }
         clicked
     }
+}
+
+/// In the middle of a closed group: how many photos it has, and what became of them.
+fn stack_words(painter: &egui::Painter, cell: Rect, s: super::groups::Stack) {
+    let text = match s.open {
+        0 => format!("{} of {} kept", s.picked, s.photos),
+        n if n == s.photos => format!("{n} photos"),
+        n => format!("{n} of {} open", s.photos),
+    };
+    let font = egui::FontId::proportional(12.0);
+    let galley = painter.layout_no_wrap(text, font, Color32::WHITE);
+    let r = Rect::from_center_size(cell.center(), galley.size() + Vec2::new(10.0, 5.0));
+    painter.rect_filled(r, CornerRadius::same(5), Color32::from_black_alpha(180));
+    painter.galley(r.min + Vec2::new(5.0, 2.5), galley, Color32::WHITE);
 }
 
 /// How far from a panel's edge its resize grip reaches; clicks there are left to the grip.

@@ -101,6 +101,8 @@ impl ImaiApp {
                 self.search.open = false;
             } else if self.is_asking_to_sort() {
                 self.stop_here();
+            } else if self.asks_how_to_cull() {
+                self.set_cull_by(crate::settings::CullBy::All);
             } else if self.progress_open {
                 self.progress_open = false;
             } else if self.notes_open {
@@ -190,10 +192,14 @@ impl ImaiApp {
             || self.autopick_open
             || self.summary.is_some()
             || self.is_asking_to_sort()
+            || self.asks_how_to_cull()
         {
             return;
         }
         self.names_keys(ctx);
+        if self.viewer.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::G)) {
+            self.toggle_cull_by();
+        }
         let advance = self.settings.auto_advance;
         let Some(v) = &mut self.viewer else { return };
         let k = |key: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
@@ -205,6 +211,12 @@ impl ImaiApp {
         }
         if k(Key::ArrowLeft) || k(Key::ArrowUp) || k(Key::Backspace) {
             v.prev();
+        }
+        if k(Key::PageDown) {
+            v.step_group(true);
+        }
+        if k(Key::PageUp) {
+            v.step_group(false);
         }
         if k(Key::Home) {
             v.go_end(false);

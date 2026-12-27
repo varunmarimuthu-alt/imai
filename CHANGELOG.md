@@ -63,6 +63,13 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **Cull group by group.** Photos taken in one burst are a group. The filmstrip opens one group at a time
+  and shows the others as stacks with how many photos they hold, so you see what comes next. The best
+  frame has a star. When every frame of a group is decided, the next group opens by itself, at its best
+  frame; groups you passed over come round again at the end. K keeps the best frame and rejects the rest of the group; Page Down
+  and Page Up go to the next and previous group.
+- **You choose how to cull.** Imai asks once, with the first folder: group by group, or all photos as
+  before. Change it with G, under Options, or in Settings.
 - **Ask an AI about one photo.** In the Names window, one button asks the AI you chose about the photo
   shown and puts up to three suggestions first, for you to choose from. Nothing is asked by itself
   unless you turn that on.

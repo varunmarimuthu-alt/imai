@@ -31,6 +31,7 @@ fn main() -> anyhow::Result<()> {
             .map(|p| std::path::absolute(&p).unwrap_or(p)),
         models: imai_app::naming::ModelsFrom::default(),
         keys: imai_app::ai::KeysFrom::default(),
+        ask_first: true,
     };
 
     let mut viewport = egui::ViewportBuilder::default()

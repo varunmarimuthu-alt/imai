@@ -12,6 +12,7 @@
 mod about;
 mod ai;
 pub mod finish;
+mod groups;
 mod keys;
 mod learning;
 mod menus;
@@ -76,6 +77,8 @@ pub struct AppOptions {
     pub models: crate::naming::ModelsFrom,
     /// Where the user's AI keys are kept (tests use a pretend store).
     pub keys: crate::ai::KeysFrom,
+    /// Ask how to cull with the first folder, if the settings do not say (not in most tests).
+    pub ask_first: bool,
 }
 
 /// Whether animations play.
@@ -246,6 +249,7 @@ pub struct ImaiApp {
     keys: crate::ai::KeysFrom,
     /// The second opinion's part of Settings.
     ai_settings: ai::AiSettings,
+    ask_first: bool,
     /// A model being downloaded for Ollama.
     pull: Option<ai::Pull>,
     /// The Progress page is open, and what it was worked out from.
@@ -342,6 +346,7 @@ impl ImaiApp {
             models: options.models,
             keys: options.keys,
             ai_settings: ai::AiSettings::default(),
+            ask_first: options.ask_first,
             pull: None,
             learning,
             learning_settings: learning::LearningSettings::default(),
@@ -487,6 +492,7 @@ impl ImaiApp {
             self.panel_visible("histogram"),
         );
         if let Some(v) = &mut self.viewer {
+            v.by_group = self.settings.cull_by == Some(crate::settings::CullBy::Groups);
             v.burst_gap = self.settings.burst_gap.clamp(
                 *imai_vision::bursts::BURST_GAP_RANGE.start(),
                 *imai_vision::bursts::BURST_GAP_RANGE.end(),
@@ -991,6 +997,7 @@ impl eframe::App for ImaiApp {
         self.draw_progress(&ctx);
         self.draw_search(&ctx);
         self.draw_finish(&ctx);
+        self.draw_how_to_cull(&ctx);
         self.poll_scores(&ctx);
         self.draw_autopick(&ctx);
         if self.show_filters {

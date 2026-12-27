@@ -23,6 +23,8 @@ impl ImaiApp {
             ("← →".into(), "Previous / next photo"),
             ("Home  End".into(), "First / last photo"),
             ("N".into(), "Next undecided photo"),
+            ("G".into(), "All photos, or group by group"),
+            ("Page Down  Page Up".into(), "Next / previous group"),
             ("P  X  U".into(), "Pick, reject, clear"),
             ("1 – 5  0".into(), "Stars; 0 clears"),
             ("6  7  8  9".into(), "Red, yellow, green, blue label"),

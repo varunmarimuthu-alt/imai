@@ -172,6 +172,15 @@ impl ImaiApp {
                         .ui(ui, &mut s.learn, &mut self.learning);
                     section(ui, &p, "Bursts and suggestions");
                     ui.horizontal(|ui| {
+                        ui.label("Cull");
+                        for (by, name, about) in super::groups::WAYS {
+                            let now = s.cull_by.unwrap_or(crate::settings::CullBy::All);
+                            if ui.radio(now == by, name).on_hover_text(about).clicked() {
+                                s.cull_by = Some(by);
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
                         ui.label("Frames up to");
                         ui.add(
                             egui::DragValue::new(&mut s.burst_gap)

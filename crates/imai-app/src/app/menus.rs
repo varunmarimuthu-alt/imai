@@ -199,6 +199,21 @@ impl ImaiApp {
             ui.checkbox(&mut v.show_focus, "Focus point  (A)");
         }
         ui.separator();
+        ui.label(
+            RichText::new("Cull  (G)")
+                .small()
+                .color(theme::current(ctx).text2),
+        );
+        for (by, name, about) in super::groups::WAYS {
+            let now = self
+                .settings
+                .cull_by
+                .unwrap_or(crate::settings::CullBy::All);
+            if ui.radio(now == by, name).on_hover_text(about).clicked() {
+                self.set_cull_by(by);
+            }
+        }
+        ui.separator();
         ui.checkbox(&mut self.show_toolbar, "Toolbar");
         ui.checkbox(&mut self.show_status_bar, "Status bar");
         ui.separator();

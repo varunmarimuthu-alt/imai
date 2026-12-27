@@ -17,6 +17,8 @@ Imai 2 is a rewrite in Rust for Windows and Linux (macOS later), now in beta: it
 - **Moments:** bursts split where you paused or the focus point jumped; the sharpest frame of
   each moment is marked in amber, never decided for you. J jumps to it, K keeps it and
   rejects the rest.
+- **Group by group, if you like:** one burst open at a time, the others as stacks, a star on the
+  best frame, and the next group opens by itself. Or all photos in one strip. Press G to change.
 - **Compare, Survey and Burst views** (C, V, B), with zoom kept in step.
 - **Focus peaking (E) and the clipping view (H)**, drawn on the GPU; a RAW-first histogram.
 - **First and last pass:** soft frames suggested as rejects (copied only when you confirm), and

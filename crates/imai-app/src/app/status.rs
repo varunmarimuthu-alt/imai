@@ -17,6 +17,14 @@ impl ImaiApp {
         if let Some(v) = &self.viewer {
             if !v.is_empty() {
                 parts.push(format!("Photo {} of {}", v.cur + 1, v.len()));
+                if let Some(g) = v.group_place {
+                    let photo = if g.photos > 1 {
+                        format!(", photo {} of {}", g.photo, g.photos)
+                    } else {
+                        String::new()
+                    };
+                    parts.push(format!("Group {} of {}{photo}", g.group, g.groups));
+                }
             }
             if let Some((d, t)) = v.cull.save_progress() {
                 parts.push(format!("saving {} of {t} photos", d.min(t)));

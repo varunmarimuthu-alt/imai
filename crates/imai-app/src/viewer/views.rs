@@ -102,7 +102,8 @@ impl Viewer {
 
     /// J: to the suggested frame of the current moment; says why when there is none.
     pub fn jump_suggested(&mut self) {
-        if let Some(i) = self.analysis.suggested_in(self.cur) {
+        let star = self.by_group.then(|| self.star(self.cur)).flatten();
+        if let Some(i) = star.or_else(|| self.analysis.suggested_in(self.cur)) {
             self.go(i);
         } else {
             self.note = Some(self.no_suggestion());
@@ -122,9 +123,14 @@ impl Viewer {
 
     /// K: keeps the current frame and rejects the rest of its moment, as one undoable step,
     /// then moves to the first photo after the moment. Frames already picked stay picked, so a
-    /// second keeper is never thrown away.
+    /// second keeper is never thrown away. Culling group by group, all of that for the group.
     pub fn keep_current(&mut self) {
-        let frames = self.analysis.moment_frames(self.cur);
+        let burst = self.analysis.burst_frames(self.cur);
+        let frames = if self.by_group && !burst.is_empty() {
+            burst
+        } else {
+            self.analysis.moment_frames(self.cur)
+        };
         if frames.len() < 2 {
             self.note = Some("Keep: this photo is a single shot".to_owned());
             return;
@@ -147,7 +153,11 @@ impl Viewer {
         }
         // The photo after the moment as the filmstrip stands now: once decided, the moment's
         // frames may leave it (under the Unmarked filter, say).
-        let next = self.after(&frames);
+        let next = if self.by_group {
+            self.after_in_groups(&frames)
+        } else {
+            self.after(&frames)
+        };
         let all = self.all_photos();
         self.apply_edits(edits, &all);
         let rejected = frames.len() - 1 - kept;

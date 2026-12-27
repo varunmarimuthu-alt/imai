@@ -678,6 +678,54 @@ fn showcase_autopick() {
     save(&mut h, "showcase-6-autopicked.png");
 }
 
+/// Culling group by group: the question at first start, then the second group half done.
+/// `IMAI_SHOWCASE_BURSTS` is the folder.
+#[test]
+#[ignore = "needs a folder of bursts"]
+fn showcase_groups() {
+    let Some(root) = std::env::var_os("IMAI_SHOWCASE_BURSTS").map(PathBuf::from) else {
+        println!("skipped: IMAI_SHOWCASE_BURSTS is not set");
+        return;
+    };
+    let settings = tempfile::tempdir().unwrap();
+    let options = AppOptions {
+        reduced_motion: true,
+        settings_dir: Some(settings.path().to_path_buf()),
+        available_memory: 2 << 30,
+        open: Some(root),
+        ask_first: true,
+        ..AppOptions::default()
+    };
+    let mut h = Harness::builder()
+        .with_size([1360.0, 860.0])
+        .with_pixels_per_point(1.5)
+        .with_theme(egui::Theme::Dark)
+        .wgpu()
+        .build_eframe(move |cc| {
+            imai_app::gpu::install(cc);
+            ImaiApp::new(&cc.egui_ctx, options.clone())
+        });
+    h.input_mut().max_texture_side = Some(8192);
+    h.state_mut().settings.keepers_home = Some(settings.path().to_string_lossy().into());
+    wait(&mut h);
+    save(&mut h, "showcase-7-how-to-cull.png");
+    h.get_by_label("Group by group").click();
+    h.step();
+    let t = Instant::now();
+    while !h.state().viewer.as_ref().unwrap().scores_complete() && t.elapsed().as_secs() < 90 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    v.keep_current();
+    v.decide(Some(Decision::Pick), true);
+    for _ in 0..200 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    save(&mut h, "showcase-8-groups.png");
+}
+
 /// Searching a library of the owner's choice (`IMAI_SHOWCASE_LIBRARY`) for `IMAI_SHOWCASE_WORDS`,
 /// with the installed search model; a pretend one if there is none.
 #[test]

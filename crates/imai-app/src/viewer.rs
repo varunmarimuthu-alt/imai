@@ -24,6 +24,7 @@ use crate::session::{self, Cull, Decision, Filter};
 mod cull_log;
 mod develop;
 mod filmstrip;
+pub mod groups;
 mod info;
 mod loupe;
 pub mod names;
@@ -156,6 +157,12 @@ pub struct Viewer {
     closeup_actual: bool,
     /// The longest gap between frames of a burst, in seconds (a setting).
     pub burst_gap: f64,
+    /// Group by group ([`groups`]), instead of all photos (a setting).
+    pub by_group: bool,
+    /// Where the photo shown is among the groups, as of the last frame.
+    pub group_place: Option<groups::GroupPlace>,
+    /// The group last open in the filmstrip.
+    strip_group: usize,
     /// When the analysis was last saved to Imai's data folder.
     analysis_saved: Instant,
     paths: Arc<RwLock<Vec<PathBuf>>>,
@@ -332,6 +339,9 @@ impl Viewer {
             weights: imai_vision::quality::WEIGHTS,
             closeup_actual: false,
             burst_gap: imai_vision::BURST_GAP_DEFAULT,
+            by_group: false,
+            group_place: None,
+            strip_group: 0,
             analysis_saved: Instant::now(),
             paths,
             pipeline,
@@ -607,6 +617,11 @@ impl Viewer {
                 at
             })
             .copied();
+        let next = if self.by_group && advance {
+            self.after_in_groups(&[cur])
+        } else {
+            next
+        };
         let all = self.all_photos();
         self.apply_edits(vec![(k, edit)], &all);
         if advance && let Some(i) = next {
@@ -877,11 +892,21 @@ impl Viewer {
             ctx.request_repaint_after(CLOSEUP_DWELL);
         }
         let full = self.zoom.scale.is_some() || self.peeking || (closeup_open && dwelt);
-        let wanted: Vec<Key> =
-            pipeline::wanted_for(self.cur, &order, self.read_ahead, full, &self.visible)
-                .into_iter()
-                .filter_map(|(i, l)| self.lib.photos.get(i).map(|p| (p.id, l)))
-                .collect();
+        let mut first =
+            pipeline::wanted_for(self.cur, &order, self.read_ahead, full, &self.visible);
+        self.group_place = None;
+        if self.by_group {
+            self.group_place = self.find_group_place();
+            // The next group opens at its best frame, which may be far from here.
+            let soon = self.next_group_opens_at().map(|i| (i, Level::Screen));
+            if let Some(s) = soon.filter(|s| !first.contains(s)) {
+                first.insert(first.len().min(3), s);
+            }
+        }
+        let wanted: Vec<Key> = first
+            .into_iter()
+            .filter_map(|(i, l)| self.lib.photos.get(i).map(|p| (p.id, l)))
+            .collect();
         let wanted = self.view_wants(wanted);
         self.pipeline.want(&wanted);
         // The photo on screen and the next ones come before any measuring.

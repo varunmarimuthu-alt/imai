@@ -73,7 +73,7 @@ fn choose_output(h: &mut Harness<'_, ImaiApp>, out: &Path) {
     });
 }
 
-const PLAIN: [Key; 34] = [
+const PLAIN: [Key; 38] = [
     Key::P,
     Key::P,
     Key::P,
@@ -95,6 +95,10 @@ const PLAIN: [Key; 34] = [
     Key::L,
     Key::S,
     Key::I,
+    Key::G,
+    Key::PageDown,
+    Key::PageDown,
+    Key::PageUp,
     Key::Num0,
     Key::Num1,
     Key::Num2,

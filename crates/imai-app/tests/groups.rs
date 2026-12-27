@@ -1,0 +1,233 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Culling group by group: a burst of four, a single shot, and a burst of three.
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use common::models::{Fake, from};
+use common::scene::{photo, taken_at};
+use common::{harness_with, pump, wait_ready};
+use egui::Key;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use imai_app::session::Decision;
+use imai_app::settings::CullBy;
+use imai_app::{AppOptions, ImaiApp};
+
+fn folder() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    // The third is the only sharp one of the first burst.
+    let shots = [
+        (0, "soft"),
+        (100, "soft"),
+        (200, ""),
+        (300, "soft"),
+        (20_000, ""),
+        (40_000, "soft"),
+        (40_100, ""),
+        (40_200, "soft"),
+    ];
+    for (i, (ms, spoil)) in shots.into_iter().enumerate() {
+        let jpeg = taken_at(&photo(spoil, 7), ms);
+        std::fs::write(tmp.path().join(format!("DSC_{:04}.JPG", i + 1)), jpeg).unwrap();
+    }
+    tmp
+}
+
+fn open(by: CullBy) -> (tempfile::TempDir, Harness<'static, ImaiApp>) {
+    let tmp = folder();
+    let models = from(&std::sync::Arc::new(Fake::default()));
+    let mut h = harness_with(egui::Theme::Dark, Some(tmp.path()), None, models);
+    h.state_mut().settings.cull_by = Some(by);
+    // No question about where to save in the middle.
+    h.state_mut().settings.keepers_home = Some(tmp.path().join("away").to_string_lossy().into());
+    wait_ready(&mut h);
+    pump(&mut h, |h| {
+        let v = h.state().viewer.as_ref().unwrap();
+        v.scores_complete() && v.star(0).is_some() && v.star(5).is_some()
+    });
+    h.step();
+    (tmp, h)
+}
+
+/// A photo in the filmstrip; for a stack: its photos, those open, those picked.
+type Cell = (usize, Option<(usize, usize, usize)>);
+
+fn cur(h: &Harness<'_, ImaiApp>) -> usize {
+    h.state().viewer.as_ref().unwrap().cur
+}
+
+fn press(h: &mut Harness<'_, ImaiApp>, key: Key) {
+    h.key_press(key);
+    h.step();
+    h.step();
+}
+
+fn decisions(h: &Harness<'_, ImaiApp>) -> String {
+    let v = h.state().viewer.as_ref().unwrap();
+    let of = |p| match v.cull.decision(p) {
+        Some(Decision::Pick) => 'P',
+        Some(Decision::Reject) => 'X',
+        None => '-',
+    };
+    v.lib.photos.iter().map(of).collect()
+}
+
+#[test]
+fn a_group_is_decided_and_the_next_opens_at_its_best() {
+    let (_tmp, mut h) = open(CullBy::Groups);
+    let strip = |h: &mut Harness<'_, ImaiApp>| -> Vec<Cell> {
+        let s = h.state_mut().viewer.as_mut().unwrap().strip().0;
+        s.into_iter()
+            .map(|(i, s)| (i, s.map(|s| (s.photos, s.open, s.picked))))
+            .collect()
+    };
+    // The open group's frames, the single shot, and the last burst behind its best.
+    assert_eq!(
+        strip(&mut h),
+        [
+            (0, None),
+            (1, None),
+            (2, None),
+            (3, None),
+            (4, None),
+            (6, Some((3, 3, 0)))
+        ]
+    );
+    h.get_by_label_contains("Group 1 of 3, photo 1 of 4");
+
+    // J the star; deciding goes on in the group, then back to what was passed over.
+    press(&mut h, Key::J);
+    assert_eq!(cur(&h), 2);
+    press(&mut h, Key::P);
+    assert_eq!(cur(&h), 3);
+    press(&mut h, Key::X);
+    assert_eq!(cur(&h), 0, "the group's earlier ones are still open");
+    press(&mut h, Key::X);
+    press(&mut h, Key::X);
+    assert_eq!((cur(&h), decisions(&h).as_str()), (4, "XXPX----"));
+    // The single shot, then the last group, at its best.
+    press(&mut h, Key::X);
+    assert_eq!(cur(&h), 6);
+    assert_eq!(
+        strip(&mut h),
+        [
+            (2, Some((4, 0, 1))),
+            (4, None),
+            (5, None),
+            (6, None),
+            (7, None)
+        ]
+    );
+    // K: the whole group in one key.
+    press(&mut h, Key::K);
+    assert_eq!(decisions(&h), "XXPXXXPX");
+    assert_eq!(cur(&h), 6, "nothing is left to go to");
+}
+
+#[test]
+fn groups_are_stepped_through_and_left_open_ones_come_round_again() {
+    let (_tmp, mut h) = open(CullBy::Groups);
+    press(&mut h, Key::PageDown);
+    assert_eq!(cur(&h), 4);
+    press(&mut h, Key::PageDown);
+    assert_eq!(cur(&h), 6);
+    press(&mut h, Key::PageDown);
+    assert_eq!(cur(&h), 6, "the last");
+    press(&mut h, Key::K);
+    // The first group was passed over.
+    assert_eq!((cur(&h), decisions(&h).as_str()), (2, "-----XPX"));
+    press(&mut h, Key::PageDown);
+    press(&mut h, Key::PageUp);
+    assert_eq!(cur(&h), 2);
+
+    // G: all photos, the photo shown stays; deciding goes to the next photo.
+    press(&mut h, Key::G);
+    assert_eq!(h.state().settings.cull_by, Some(CullBy::All));
+    assert_eq!(cur(&h), 2);
+    let strip = h.state_mut().viewer.as_mut().unwrap().strip().0;
+    assert!(strip.len() == 8 && strip.iter().all(|s| s.1.is_none()));
+    press(&mut h, Key::P);
+    assert_eq!(cur(&h), 3);
+}
+
+#[test]
+fn the_first_folder_asks_how_to_cull_once() {
+    let tmp = folder();
+    for (choice, by) in [("Group by group", CullBy::Groups), ("", CullBy::All)] {
+        let options = AppOptions {
+            ask_first: true,
+            open: Some(tmp.path().to_path_buf()),
+            ..AppOptions::default()
+        };
+        let mut h = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()));
+        wait_ready(&mut h);
+        h.step();
+        // Nothing is decided behind it.
+        press(&mut h, Key::P);
+        assert_eq!(decisions(&h), "--------");
+        if choice.is_empty() {
+            press(&mut h, Key::Escape);
+        } else {
+            h.get_by_label(choice).click();
+            h.step();
+            h.step();
+        }
+        assert_eq!(h.state().settings.cull_by, Some(by));
+        assert!(h.query_by_label_contains("How do you want").is_none());
+        press(&mut h, Key::P);
+        assert!(decisions(&h).contains('P'));
+    }
+}
+
+/// `cargo test --test groups -- --ignored --nocapture`: a frame of the window in both ways.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn a_big_folder_stays_smooth() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut small = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_fn(96, 64, |x, y| {
+        image::Rgb([u8::try_from((x * 37 + y * 91) % 256).unwrap(); 3])
+    })
+    .write_to(&mut small, image::ImageFormat::Jpeg)
+    .unwrap();
+    for i in 0..4000u32 {
+        // Bursts of eight, two seconds apart; a minute holds thirty.
+        let jpeg = taken_at(small.get_ref(), i / 8 % 30 * 2000 + i % 8 * 50);
+        std::fs::write(tmp.path().join(format!("DSC_{i:04}.JPG")), jpeg).unwrap();
+    }
+    let mut h = harness_with(
+        egui::Theme::Dark,
+        Some(tmp.path()),
+        None,
+        from(&std::sync::Arc::new(Fake::default())),
+    );
+    wait_ready(&mut h);
+    pump(&mut h, |h| {
+        h.state().viewer.as_ref().unwrap().star(3999).is_some()
+    });
+    for by in [CullBy::All, CullBy::Groups, CullBy::All, CullBy::Groups] {
+        h.state_mut().set_cull_by(by);
+        let mut took: Vec<_> = (0..100)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                h.step();
+                t.elapsed()
+            })
+            .collect();
+        took.sort();
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        let t = std::time::Instant::now();
+        let cells = v.strip().0.len();
+        println!(
+            "{by:?}: {:?}, strip {:?}, {cells} cells",
+            took[50],
+            t.elapsed()
+        );
+    }
+}

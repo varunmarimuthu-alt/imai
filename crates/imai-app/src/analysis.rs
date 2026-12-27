@@ -63,6 +63,8 @@ pub struct Analysis {
     places: Vec<Place>,
     /// Each moment's frames (indexes), in capture order.
     members: HashMap<usize, Vec<usize>>,
+    /// Each burst's frames (indexes), in capture order.
+    bursts: HashMap<usize, Vec<usize>>,
     /// How well the animal is in focus, by photo id, where that was measured; it then decides
     /// over the focus point's sharpness.
     animal: HashMap<usize, f64>,
@@ -105,6 +107,7 @@ impl Analysis {
             cached,
             places: Vec::new(),
             members: HashMap::new(),
+            bursts: HashMap::new(),
             animal: HashMap::new(),
             key: None,
             plan: None,
@@ -275,6 +278,12 @@ impl Analysis {
         }
         self.places = places;
         self.members = members;
+        self.bursts.clear();
+        for (i, p) in self.places.iter().enumerate() {
+            if let Some(b) = p.burst {
+                self.bursts.entry(b).or_default().push(i);
+            }
+        }
         self.generation += 1;
     }
 
@@ -401,12 +410,11 @@ impl Analysis {
 
     /// The frames of photo `i`'s burst, in capture order (empty for a single shot).
     pub fn burst_frames(&self, i: usize) -> Vec<usize> {
-        let Some(b) = self.places.get(i).and_then(|p| p.burst) else {
-            return Vec::new();
-        };
-        (0..self.places.len())
-            .filter(|&j| self.places[j].burst == Some(b))
-            .collect()
+        let burst = self.places.get(i).and_then(|p| p.burst);
+        burst
+            .and_then(|b| self.bursts.get(&b))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The moments of photo `i`'s burst, in order: (moment, its frames).

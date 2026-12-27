@@ -53,6 +53,16 @@ impl Default for PanelState {
     }
 }
 
+/// How the photos are gone through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CullBy {
+    /// One after the other.
+    All,
+    /// Burst by burst.
+    Groups,
+}
+
 /// The saved settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -71,6 +81,8 @@ pub struct Settings {
     pub recursive: bool,
     /// Move to the next photo after a decision.
     pub auto_advance: bool,
+    /// All photos, or group by group; `None` until the user has been asked.
+    pub cull_by: Option<CullBy>,
     /// Panels by name ("info", "histogram", "close-up"), positions included.
     pub panels: BTreeMap<String, PanelState>,
     /// The last folder saved to, offered first next time.
@@ -211,6 +223,7 @@ impl Default for Settings {
             standalone_jpegs: StandaloneJpegs::default(),
             recursive: false,
             auto_advance: true,
+            cull_by: None,
             panels: BTreeMap::new(),
             last_output: None,
             keepers_home: None,
