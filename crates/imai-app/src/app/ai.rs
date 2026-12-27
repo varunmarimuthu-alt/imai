@@ -28,11 +28,32 @@ enum Done {
 }
 
 /// The models offered for Ollama: its name for them, and what to expect.
-const FOR_OLLAMA: [(&str, &str); 3] = [
+const FOR_OLLAMA: [(&str, &str); 2] = [
     ("qwen3-vl:8b-instruct", "Best, 6.1 GB"),
-    ("qwen3-vl:4b-instruct", "Medium, 3.3 GB"),
-    ("qwen3-vl:2b-instruct", "Small, 1.9 GB"),
+    ("qwen3-vl:4b-instruct", "Smaller, 3.3 GB"),
 ];
+
+/// Which of the models for Ollama, and what to expect of them.
+fn choose_size(ui: &mut Ui, choice: &mut AiChoice) {
+    ui.horizontal(|ui| {
+        for (i, (model, about)) in FOR_OLLAMA.into_iter().enumerate() {
+            let tip = "A larger model names species better, but needs more memory and time.";
+            let is = choice.model_used() == model;
+            if ui.selectable_label(is, about).on_hover_text(tip).clicked() {
+                // The first is its usual one.
+                choice.model = if i == 0 { String::new() } else { model.into() };
+            }
+        }
+    });
+    ui.label(
+        RichText::new(
+            "These name common birds but are often wrong, and always sure. So Imai only shows \
+             what they say as a suggestion.",
+        )
+        .small()
+        .color(theme::current(ui.ctx()).text2),
+    );
+}
 
 /// A model Ollama is downloading. It goes on when Settings is closed.
 pub(super) struct Pull {
@@ -241,16 +262,7 @@ impl AiSettings {
             });
             return;
         }
-        ui.horizontal(|ui| {
-            for (i, (model, about)) in FOR_OLLAMA.into_iter().enumerate() {
-                let tip = "A larger model names species better, but needs more memory and time.";
-                let is = choice.model_used() == model;
-                if ui.selectable_label(is, about).on_hover_text(tip).clicked() {
-                    // The first is its usual one.
-                    choice.model = if i == 0 { String::new() } else { model.into() };
-                }
-            }
-        });
+        choose_size(ui, choice);
         let wanted = choice.model_used().to_owned();
         let there = self
             .models

@@ -69,9 +69,14 @@ one of Imai's own guesses (with at least 60% confidence) or is given with at lea
 *check*, with the suggestion shown first. If the key is refused, the quota runs out or the AI cannot be reached, Imai
 says so and the offline answers stand.
 
+An AI on your own computer never settles a photo. On six clear bird photos, Ollama with Qwen3-VL 8B named two right
+and one more as its second choice; 4B named none right (one with the right scientific name but another bird's English
+name); 2B, on two photos, was far off. Nearly all said they were 95% sure or more. So what it says is shown second,
+after Imai's own guess, and the photo stays *check*.
+
 In the app the same AI can be asked about one photo, with the Ask button in the Names window, whether or not it is asked by
 itself. Its answer is then only a suggestion, however sure it is. Settings downloads a model for Ollama; the 8B one
-(6.1 GB) names best, the 4B (3.3 GB) and 2B (1.9 GB) ones are for computers with less memory.
+(6.1 GB) names better, the 4B one (3.3 GB) is for computers with less memory.
 
 ## The Part 6 gate: 100 sorted NEFs
 

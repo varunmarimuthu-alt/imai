@@ -76,8 +76,9 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
 - **Or use any AI app, without a key.** "Copy for an AI app" copies a small cut of the animal, then a
   ready question, to paste into Claude, Gemini or ChatGPT. Paste the answer back and Imai finds the
   species in it.
-- **Ollama, set up from Settings.** Imai looks for Ollama on your computer, offers three sizes of model and
-  has Ollama download the one you choose. Free, no key, and nothing leaves your computer.
+- **Ollama, set up from Settings.** Imai looks for Ollama on your computer, offers two sizes of model and
+  has Ollama download the one you choose. Free, no key, and nothing leaves your computer. These models are often
+  wrong and always sure, so what they say is only ever a suggestion; it never sorts a photo.
 - **When culling is done, Imai does the rest.** Once every photo is decided (or with Ctrl+S if you leave
   some), the keepers are saved, Field Notes open with "Done" and how many were saved, and one
   question follows: start sorting into species folders, or stop here. Can be turned off in Settings.

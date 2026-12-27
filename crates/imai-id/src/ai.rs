@@ -830,6 +830,10 @@ impl SecondOpinion for Ai {
     fn name(&self) -> &str {
         &self.name
     }
+
+    fn settles(&self) -> bool {
+        !self.stays_here()
+    }
 }
 
 #[cfg(test)]

@@ -116,7 +116,12 @@ fn the_ai_is_asked_only_when_on_and_only_about_the_unsure_pick() {
 
     name_picks(&mut h);
     assert_eq!(h.state().viewer.as_ref().unwrap().names.problem, None);
-    assert_eq!(outcome(&h, 1), (Outcome::Sure, DRONGO.into()));
+    // It answers from this computer, so it only suggests, after Imai's own guess.
+    assert_eq!(outcome(&h, 1).0, Outcome::Check);
+    assert_ne!(outcome(&h, 1).1, DRONGO);
+    let v = h.state().viewer.as_ref().unwrap();
+    let e = v.names.get(&photo_id(&v.lib.photos[1])).unwrap();
+    assert_eq!(e.guesses[1].name.common, DRONGO);
     let asked = ai.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1, "the sure one is not sent");
     assert!(asked[0].contains("data:image/jpeg;base64,"));
