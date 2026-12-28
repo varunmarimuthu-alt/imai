@@ -54,6 +54,24 @@ Issue #50; asked for by the owner on 27 December 2026. Built on Part 16 (#49).
 Read again without a finding: every path that writes, renames or removes; the steps after culling; the decoder; naming and
 the online AI; the panels. The writer ending by itself was tested on its state only, not by breaking a real one.
 
+### The rest of the code (28 December, afternoon)
+
+Read: the card import, folder listing, file parsers, sidecars, naming, search, Field Notes' arithmetic, scoring, Autopick,
+bursts, the decode pipeline and the frame loop.
+
+| Found | Now | Test |
+| --- | --- | --- |
+| **An import that could not read one of the card's folders left it out and still said "Verified".** Someone could have emptied the card. Old: from Part 4 | The folder is named among the failures and the import is not called complete; opening a folder lists it under the skipped files | `a_card_that_could_not_be_read_to_the_end_is_never_called_verified`, `a_folder_that_cannot_be_read_is_told_not_left_out` |
+| The same for a listing that broke off in the middle | The same | read only: no way to make a real one fail here |
+| The search library forgot the photos of a folder that could not be read just then | They stay known | read only |
+| Import, opening a folder and opening the output folder were waited for for ever if their thread ended by itself | Said, and can be tried again | `an_import_that_ended_by_itself_is_not_waited_for`, `an_output_folder_that_never_opens_is_said` |
+| One damaged photo could end the search library's worker | The photo is given up | as `one_photo_that_breaks_a_worker_…` |
+
+Measured (optimised build, 2 slow cores, a made-up 8256 × 5504 preview, easier to decode than a real one): the Close-up decodes and
+scales the whole preview (313 ms), converts it (150 ms) and hands 180 MB to the graphics card on the window's thread (at least
+104 ms here) for each photo looked at for 250 ms, to show a small part of it. Each photo's preview is decoded three times over (screen,
+sharpness, score; about 110 ms each). Neither is an error; both are the first things to make faster.
+
 ## Risks
 
 - What is learned rests on what Imai measures. Someone who keeps photos for pose or rarity will see it stay unsure, which it says.

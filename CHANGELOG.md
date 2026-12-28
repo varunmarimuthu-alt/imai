@@ -70,6 +70,9 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   filter hides. With suggested rejects put last, bursts stay whole when you cull group by group. A damaged
   photo can no longer stop the others from being measured. If saving breaks off, Imai says so
   instead of showing "Saving…" for ever.
+- **An import no longer says "Verified" when it could not read the whole card.** A folder on the card that could
+  not be read was left out with a line in the log only. The import now names it and says it is not complete. Such
+  folders are named under the skipped files when you open a folder to cull, too.
 - **A better culling log.** It now says how each photo was decided (key, mouse, or K), how long you looked at
   it, and whether it was the starred one. File names only, on your computer only, as before.
 - **Cull with the mouse (M).** Left click on the photo keeps it, right click rejects it, and the next

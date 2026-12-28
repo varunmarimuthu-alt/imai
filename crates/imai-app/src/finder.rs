@@ -490,7 +490,8 @@ fn work(
         let Some((root, photo)) = todo.pop() else {
             continue;
         };
-        let item = look(model, &photo);
+        let item =
+            crate::logging::unharmed("library", &photo.path, || look(model, &photo)).flatten();
         let last = todo.last().is_none_or(|(r, _)| *r != root);
         let mut shelves = s.shelves();
         let Some(shelf) = shelves.iter_mut().find(|f| f.root == root) else {
@@ -545,13 +546,18 @@ fn shelve(s: &Shared, model: &SearchModel, folders: &[PathBuf], read: &Reader) {
 /// Lists a folder: which photos are still to read, the last first.
 fn list(s: &Shared, root: &Path) -> Vec<(PathBuf, library::Photo)> {
     // Not with the shelves locked: a slow drive must not hold up the window.
-    let listed = library::list(root, true)
-        .map(|entries| library::build(root, entries, StandaloneJpegs::All).photos);
+    let listed = library::list(root, true).map(|l| {
+        let whole = l.unread.is_empty();
+        (
+            library::build(root, l.files, StandaloneJpegs::All).photos,
+            whole,
+        )
+    });
     let mut shelves = s.shelves();
     let Some(shelf) = shelves.iter_mut().find(|f| f.root == root) else {
         return Vec::new();
     };
-    let photos = match listed {
+    let (photos, whole) = match listed {
         Ok(p) => p,
         // A drive that is not plugged in: what is known of it can still be found.
         Err(e) => {
@@ -567,7 +573,9 @@ fn list(s: &Shared, root: &Path) -> Vec<(PathBuf, library::Photo)> {
     let before = shelf.items.len();
     let mut known: HashSet<(String, u64)> = HashSet::new();
     shelf.items.retain(|i| {
-        there.contains(&(i.rel.as_str(), i.bytes)) && known.insert((i.rel.clone(), i.bytes))
+        // Unless a part of it could not be read just now.
+        (!whole || there.contains(&(i.rel.as_str(), i.bytes)))
+            && known.insert((i.rel.clone(), i.bytes))
     });
     shelf.dirty |= shelf.items.len() != before;
     photos

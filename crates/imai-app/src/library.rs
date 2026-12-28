@@ -97,6 +97,16 @@ pub struct Skipped {
     pub reason: String,
 }
 
+/// What a folder holds.
+#[derive(Debug, Clone, Default)]
+pub struct Listed {
+    /// Every file.
+    pub files: Vec<Entry>,
+    /// Folders that could not be read (to the end): there may be photos in them, so the user
+    /// has to know.
+    pub unread: Vec<Skipped>,
+}
+
 /// The photos of a folder, in order, and the skipped files.
 #[derive(Debug, Clone, Default)]
 pub struct Library {
@@ -159,8 +169,21 @@ pub struct Entry {
 ///
 /// # Errors
 /// If `root` itself cannot be listed.
-pub fn list(root: &Path, recursive: bool) -> std::io::Result<Vec<Entry>> {
+pub fn list(root: &Path, recursive: bool) -> std::io::Result<Listed> {
     let mut out = Vec::new();
+    let mut unread = Vec::new();
+    let mut cannot = |rel: &[String], e: &std::io::Error| {
+        tracing::warn!(op = "list_folder", error = %e, "folder could not be read to the end");
+        let rel = if rel.is_empty() {
+            "this folder".to_owned()
+        } else {
+            rel.join("/")
+        };
+        unread.push(Skipped {
+            rel,
+            reason: format!("folder could not be read: {e}"),
+        });
+    };
     let mut stack = vec![(root.to_path_buf(), Vec::<String>::new())];
     let mut first = true;
     while let Some((dir, prefix)) = stack.pop() {
@@ -168,16 +191,29 @@ pub fn list(root: &Path, recursive: bool) -> std::io::Result<Vec<Entry>> {
             Ok(r) => r,
             Err(e) if first => return Err(e),
             Err(e) => {
-                tracing::warn!(op = "list_folder", error = %e, "subfolder could not be listed");
+                cannot(&prefix, &e);
                 continue;
             }
         };
         first = false;
-        for e in read.flatten() {
+        for e in read {
+            let e = match e {
+                Ok(e) => e,
+                Err(e) => {
+                    cannot(&prefix, &e);
+                    break;
+                }
+            };
             let name = e.file_name().to_string_lossy().into_owned();
-            let Ok(ft) = e.file_type() else { continue };
             let mut rel = prefix.clone();
             rel.push(name);
+            let ft = match e.file_type() {
+                Ok(ft) => ft,
+                Err(e) => {
+                    cannot(&rel, &e);
+                    continue;
+                }
+            };
             if ft.is_dir() {
                 if recursive {
                     stack.push((e.path(), rel));
@@ -188,7 +224,7 @@ pub fn list(root: &Path, recursive: bool) -> std::io::Result<Vec<Entry>> {
             }
         }
     }
-    Ok(out)
+    Ok(Listed { files: out, unread })
 }
 
 /// Builds the library from folder entries: pairs RAW + JPEG, keeps standalone JPEGs, skips
@@ -445,6 +481,30 @@ mod tests {
             rel: rel.split('/').map(str::to_owned).collect(),
             bytes: 10,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_read_is_told_not_left_out() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let shut = dir.path().join("101NCZ_8");
+        std::fs::create_dir(&shut).unwrap();
+        std::fs::write(dir.path().join("DSC_1.NEF"), b"x").unwrap();
+        let set = |mode| {
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set(0o000);
+        // The system administrator can read everything: nothing to see then.
+        let can = std::fs::read_dir(&shut).is_ok();
+        let l = list(dir.path(), true).unwrap();
+        set(0o755);
+        assert_eq!(l.files.len(), 1);
+        if !can {
+            assert_eq!(l.unread.len(), 1);
+            assert_eq!(l.unread[0].rel, "101NCZ_8");
+        }
+        assert!(list(dir.path(), true).unwrap().unread.is_empty());
     }
 
     #[test]

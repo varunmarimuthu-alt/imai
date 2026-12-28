@@ -8,13 +8,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use egui::{Button, ProgressBar, RichText, Ui};
 use imai_cull::import::{
     ImportFile, ImportPlan, ImportProgress, ImportReport, check_template, render,
 };
 
+use crate::library::Skipped;
 use crate::settings::Settings;
 use crate::theme::{self, UNIT, tokens};
 
@@ -166,10 +167,21 @@ impl ImportWindow {
             return;
         };
         let mut done = None;
-        for m in rx.try_iter() {
-            match m {
-                Msg::Progress(p) => *progress = p,
-                Msg::Done(r) => done = Some(r),
+        loop {
+            match rx.try_recv() {
+                Ok(Msg::Progress(p)) => *progress = p,
+                Ok(Msg::Done(r)) => {
+                    done = Some(r);
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    done = Some(Err(
+                        "it stopped unexpectedly. What was copied is kept; import again for the rest"
+                            .to_owned(),
+                    ));
+                    break;
+                }
             }
         }
         if let Some(r) = done {
@@ -217,7 +229,7 @@ impl ImportWindow {
         let spawned = std::thread::Builder::new()
             .name("imai-import".into())
             .spawn(move || {
-                let files = match card_files(&plan.card) {
+                let (files, unread) = match card_files(&plan.card) {
                     Ok(f) => f,
                     Err(e) => {
                         let _ = tx.send(Msg::Done(Err(e)));
@@ -236,7 +248,8 @@ impl ImportWindow {
                         pc.request_repaint();
                     },
                     &s,
-                );
+                )
+                .map(|r| with_unread(r, unread));
                 let _ = tx.send(Msg::Done(r));
                 c.request_repaint();
             });
@@ -382,6 +395,14 @@ impl ImportWindow {
     }
 }
 
+/// An import that could not look into every folder is not complete, whatever it copied: nobody
+/// may empty the card on its word.
+fn with_unread(mut r: ImportReport, unread: Vec<Skipped>) -> ImportReport {
+    r.failed
+        .extend(unread.into_iter().map(|s| (s.rel, s.reason)));
+    r
+}
+
 /// The verify result, for the window and tests.
 pub fn verify_line(r: &ImportReport) -> (String, egui::Color32) {
     let backup = if r.backed_up > 0 {
@@ -428,14 +449,16 @@ fn folder_button(ui: &mut Ui, path: Option<&Path>, empty: &str) -> egui::Respons
     ui.add(Button::new(RichText::new(text).small()).truncate())
 }
 
-/// Photos and sidecars on the card (RAW, JPEG, XMP), in every folder.
+/// Photos and sidecars on the card (RAW, JPEG, XMP), in every folder, and the folders that
+/// could not be read.
 ///
 /// # Errors
 /// If the card cannot be read (pulled out, no permission): said, never taken as empty.
-pub fn card_files(card: &Path) -> Result<Vec<ImportFile>, String> {
-    let entries =
+pub fn card_files(card: &Path) -> Result<(Vec<ImportFile>, Vec<Skipped>), String> {
+    let listed =
         crate::library::list(card, true).map_err(|e| format!("the card could not be read: {e}"))?;
-    Ok(entries
+    let files = listed
+        .files
         .into_iter()
         .filter(|e| {
             let ext = e
@@ -452,7 +475,8 @@ pub fn card_files(card: &Path) -> Result<Vec<ImportFile>, String> {
             path: e.rel.iter().fold(card.to_path_buf(), |p, c| p.join(c)),
             bytes: e.bytes,
         })
-        .collect())
+        .collect();
+    Ok((files, listed.unread))
 }
 
 /// A photo's capture date (`YYYY-MM-DD`), read into memory as on a card.
@@ -460,4 +484,43 @@ fn capture_date(p: &Path) -> Option<String> {
     let f = imai_raw::RawFile::open_with(p, imai_raw::ReadMode::Copied).ok()?;
     let t = f.inspection().metadata.captured.as_ref()?;
     Some(format!("{:04}-{:02}-{:02}", t.year, t.month, t.day))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // tests
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_that_could_not_be_read_to_the_end_is_never_called_verified() {
+        let r = ImportReport {
+            imported: 812,
+            ..ImportReport::default()
+        };
+        assert!(verify_line(&r).0.starts_with("Verified"));
+        let missing = Skipped {
+            rel: "DCIM/101NCZ_8".into(),
+            reason: "folder could not be read: damaged".into(),
+        };
+        let r = with_unread(r, vec![missing]);
+        assert!(!r.all_verified());
+        assert!(verify_line(&r).0.starts_with("1 could not be imported"));
+        assert_eq!(r.failed[0].0, "DCIM/101NCZ_8");
+    }
+
+    #[test]
+    fn an_import_that_ended_by_itself_is_not_waited_for() {
+        let mut w = ImportWindow::new(&Settings::default(), None);
+        let (tx, rx) = mpsc::channel();
+        w.state = State::Running {
+            rx,
+            stop: Arc::default(),
+            progress: ImportProgress::default(),
+        };
+        w.poll();
+        assert!(w.running());
+        drop(tx);
+        w.poll();
+        assert!(!w.running() && w.report().unwrap().is_err());
+    }
 }

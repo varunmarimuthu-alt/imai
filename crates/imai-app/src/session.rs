@@ -18,6 +18,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::TryRecvError;
 use std::time::Instant;
 
 use imai_cull::book::{Book, Change, Edit, Entry, PhotoKey};
@@ -580,8 +581,18 @@ impl Cull {
     /// Takes in a finished `attach`.
     fn finish_attach(&mut self, photos: &[Photo]) {
         let Some(a) = &self.attaching else { return };
-        let Ok((output, started)) = a.rx.try_recv() else {
-            return;
+        let (output, started) = match a.rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                // The marks are kept, and choosing the folder again tries again.
+                tracing::error!(op = "cull_output", "opening the output folder stopped");
+                self.attaching = None;
+                let e = "The output folder could not be opened. Choose it again.";
+                self.failure(e);
+                self.output_error = Some(e.to_owned());
+                return;
+            }
         };
         self.attaching = None;
         match started {
@@ -1136,6 +1147,19 @@ mod tests {
         // And it writes the new form.
         let json = serde_json::to_string(&p).unwrap();
         assert!(json.contains("\"marks\"") && !json.contains("\"photos\""));
+    }
+
+    #[test]
+    fn an_output_folder_that_never_opens_is_said() {
+        let marks = Pointer::parse(Path::new("/cards/A"), None);
+        let mut c = Cull::new(marks, SaveMode::Live, false);
+        let (tx, rx) = std::sync::mpsc::channel();
+        c.attaching = Some(Attaching { rx });
+        c.finish_attach(&[]);
+        assert!(c.is_attaching());
+        drop(tx);
+        c.finish_attach(&[]);
+        assert!(!c.is_attaching() && c.output_error.is_some());
     }
 
     #[test]

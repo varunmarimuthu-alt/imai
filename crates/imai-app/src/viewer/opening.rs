@@ -4,7 +4,7 @@
 //! Opening a folder: listing and card detection on a worker, and watching a card while it is open.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use crate::library::{self, Library, StandaloneJpegs};
@@ -56,10 +56,12 @@ impl Opening {
                     return;
                 }
                 let result = library::list(&r, recursive)
-                    .map(|entries| {
+                    .map(|listed| {
                         let saved = saved.recv().ok().flatten();
+                        let mut lib = library::build(&r, listed.files, standalone);
+                        lib.skipped.extend(listed.unread);
                         Opened {
-                            lib: library::build(&r, entries, standalone),
+                            lib,
                             removable,
                             pointer: Pointer::parse(&r, saved.as_deref()),
                             analysis: analysis.recv().ok().flatten(),
@@ -82,7 +84,13 @@ impl Opening {
 
     /// The listing, once done.
     pub fn poll(&self) -> Option<Result<Opened, String>> {
-        self.rx.try_recv().ok()
+        match self.rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                Some(Err("reading it stopped unexpectedly".to_owned()))
+            }
+        }
     }
 }
 
