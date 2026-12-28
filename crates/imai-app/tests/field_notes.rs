@@ -107,8 +107,11 @@ fn field_notes_open_once_when_every_photo_is_decided() {
     // Not again, whatever is decided from now on.
     decide(&mut h, 3..4);
     wait(&mut h, Duration::from_secs(3));
+    // Only said, once they are worked out again; on a slow machine that takes a while.
+    pump(&mut h, |h| {
+        h.query_by_label_contains("Field Notes are ready").is_some()
+    });
     assert!(!h.state().is_notes_open());
-    h.get_by_label_contains("Field Notes are ready");
     h.state_mut().finish();
 }
 

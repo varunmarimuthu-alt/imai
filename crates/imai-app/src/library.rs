@@ -504,7 +504,7 @@ mod tests {
             assert_eq!(l.unread.len(), 1);
             assert_eq!(l.unread[0].rel, "101NCZ_8");
         }
-        assert!(list(dir.path(), true).unwrap().unread.is_empty());
+        assert_eq!(list(dir.path(), true).unwrap().unread.len(), 0);
     }
 
     #[test]
