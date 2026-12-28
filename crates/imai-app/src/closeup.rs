@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use imai_raw::{ReadMode, StoredPreview};
 
-use crate::decoder::{CardBytes, to_decoded};
+use crate::decoder::{CardBytes, FULL_PX, to_decoded};
 
 /// What to cut out.
 #[derive(Debug, Clone, PartialEq)]
@@ -138,6 +138,11 @@ impl CloseUp {
         self.0.wake.notify_all();
     }
 
+    /// Lets go of a request nobody has begun: the user has moved on.
+    pub fn never_mind(&self) {
+        self.0.lock().next = None;
+    }
+
     /// The parts that are ready.
     pub fn take(&self) -> Vec<Part> {
         std::mem::take(&mut self.0.lock().done)
@@ -239,7 +244,15 @@ fn cut(whole: &StoredPreview, ask: Ask) -> Option<Part> {
         high(ask.area[2], w).max(min.0 + 1),
         high(ask.area[3], h).max(min.1 + 1),
     );
-    let most = (ask.most[0].max(1), ask.most[1].max(1));
+    // A few pixels more than there is room for are not worth softening the rest.
+    let near = |have: u32, room: u32| have <= room.saturating_add(room / 50);
+    let (have, room) = ((max.0 - min.0, max.1 - min.1), ask.most);
+    let most = if near(have.0, room[0]) && near(have.1, room[1]) {
+        have
+    } else {
+        (room[0].max(1), room[1].max(1))
+    };
+    let most = (most.0.min(FULL_PX), most.1.min(FULL_PX));
     let img = whole.part(min, max, most).ok()?;
     let area = [
         min.0 as f32 / w as f32,
@@ -309,6 +322,23 @@ mod tests {
         assert_eq!(c.take()[0].image.resolution(), [100, 50]);
         c.forget();
         assert!(c.held().of(&p).is_none());
+    }
+
+    #[test]
+    fn no_part_is_bigger_than_the_graphics_card_takes() {
+        let img = imai_raw::RgbImage {
+            width: 8256,
+            height: 40,
+            pixels: vec![7; 8256 * 40 * 3],
+        };
+        let whole = StoredPreview::new(img, imai_raw::model::Orientation::from_exif(1));
+        let mut all = ask(1, std::path::Path::new("a"), [0.0, 0.0, 1.0, 1.0]);
+        all.most = [8200, 40];
+        assert_eq!(cut(&whole, all.clone()).unwrap().image.width(), 8192);
+        // At 100 % a few pixels more than there is room for are kept as they are.
+        all.area = [0.0, 0.0, 303.0 / 8256.0, 1.0];
+        all.most = [300, 40];
+        assert_eq!(cut(&whole, all).unwrap().image.resolution(), [303, 40]);
     }
 
     #[test]

@@ -704,6 +704,12 @@ impl Viewer {
             .collect()
     }
 
+    /// Whether the current photo's full preview is on the graphics card (tests).
+    pub fn shows_full(&self) -> bool {
+        self.current()
+            .is_some_and(|p| self.textures.map.contains_key(&(p.id, Level::Full)))
+    }
+
     /// Whether the photo itself was on screen in the last frame (tests).
     pub fn shows_the_photo(&self) -> bool {
         self.current().is_some_and(|p| self.painted.contains(&p.id))
@@ -884,12 +890,12 @@ impl Viewer {
                 if !present {
                     // A card put back may hold other files under the same names.
                     self.card_bytes.clear();
-                    forget = true;
                 }
+                // Only when it changes: the watcher says every second how things are.
+                forget |= present == self.card_gone;
                 if present && self.card_gone {
                     tracing::info!("card is back");
                     self.pipeline.retry_failed();
-                    forget = true;
                     self.notes.retry();
                 }
                 if !present && !self.card_gone {
@@ -898,7 +904,8 @@ impl Viewer {
                 self.card_gone = !present;
             }
         }
-        if forget {
+        // A closed panel does not keep a whole preview in memory.
+        if forget || (!closeup_open && self.part_asked.is_some()) {
             self.forget_parts();
         }
 

@@ -293,7 +293,8 @@ impl StoredPreview {
     }
 
     /// The upright part from `min` to `max` (x, y in upright pixels; brought within the photo, at
-    /// least one pixel), scaled down to fit inside `most` when it is clearly bigger.
+    /// least one pixel), scaled down to fit inside `most`: never bigger, since a graphics card
+    /// refuses pictures over its limit.
     ///
     /// # Errors
     /// [`RawError::Decode`] if resizing fails.
@@ -341,10 +342,7 @@ impl StoredPreview {
             height: bottom - top,
             pixels,
         };
-        // A few pixels more than there is room for are not worth softening the rest.
-        let near = |have: u32, room: u32| have <= room.saturating_add(room / 50);
-        let fit = (!near(x1 - x0, most.0) || !near(y1 - y0, most.1)).then_some(most);
-        fit_and_orient(cut, self.orientation, fit)
+        fit_and_orient(cut, self.orientation, Some(most))
     }
 }
 
@@ -439,8 +437,9 @@ mod tests {
         let p = StoredPreview::new(img, Orientation::from_exif(6));
         let all = p.part((0, 0), p.size(), (150, 150)).unwrap();
         assert_eq!((all.width, all.height), (113, 150));
-        let near = p.part((0, 0), (151, 151), (150, 150)).unwrap();
-        assert_eq!((near.width, near.height), (151, 151));
+        // Never bigger, not by one pixel: the graphics card has a limit.
+        let one = p.part((0, 0), (151, 151), (150, 150)).unwrap();
+        assert_eq!((one.width, one.height), (150, 150));
     }
 
     #[test]

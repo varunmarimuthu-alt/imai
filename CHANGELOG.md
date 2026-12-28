@@ -68,6 +68,7 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   Without a face it shows the whole animal. A click still shows 100 %, now at the eye when it was found.
 - **A faster Close-up.** It makes only the part it shows rather than the whole 45-megapixel preview, so it
   appears about four times sooner, and the window no longer stops for a moment to hand 180 MB to the graphics card.
+  (One test build ended when zooming into a Nikon Z 8 photo; fixed.)
 - **All keys at a glance.** Imai shows every key in one window when it starts, sorted by what the keys are
   for. Turn that off in the window or in Settings; open it at any time with ?, F1 or from Settings. No key
   decides about a photo while the window lies over it.

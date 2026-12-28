@@ -55,7 +55,9 @@ struct Known {
     head: Option<[f32; 3]>,
     eye: Option<[f32; 3]>,
     animal: Option<[f32; 4]>,
-    focus: Option<Vec2>,
+    /// Where the camera focused: middle and size (of the width and the height; 0 if only a point
+    /// is known).
+    focus: Option<[f32; 4]>,
     /// The eye is sharp or, when that was not measured, the face is.
     sharp: bool,
 }
@@ -63,8 +65,10 @@ struct Known {
 impl Known {
     fn focus_off_head(&self, full: Vec2) -> bool {
         self.head.zip(self.focus).is_some_and(|([x, y, r], f)| {
-            let away = ((f - Vec2::new(x, y)) * full).abs();
-            away.max_elem() > r * full.x * ON_HEAD
+            let away = ((Vec2::new(f[0], f[1]) - Vec2::new(x, y)) * full).abs();
+            // An area that reaches the head may well have focused on it.
+            let reach = Vec2::splat(r * full.x * ON_HEAD) + Vec2::new(f[2], f[3]) * full / 2.0;
+            away.x > reach.x || away.y > reach.y
         })
     }
 
@@ -86,7 +90,9 @@ impl Known {
                 wide: true,
             }
         };
-        let spot = self.focus.map(|f| (f * full).to_pos2());
+        let spot = self
+            .focus
+            .map(|[x, y, ..]| (Vec2::new(x, y) * full).to_pos2());
         let animal = self.animal.map(|[x0, y0, x1, y1]| {
             Rect::from_min_max(
                 (Vec2::new(x0, y0) * full).to_pos2(),
@@ -130,7 +136,10 @@ impl Known {
 impl Viewer {
     #[allow(clippy::cast_possible_truncation)] // fractions
     fn known(&self) -> Known {
-        let focus = self.focus().map(|f| Vec2::new(f.x as f32, f.y as f32));
+        let focus = self
+            .focus()
+            .map(|f| [f.x, f.y, f.width, f.height].map(|v| v as f32))
+            .filter(|f| f.iter().all(|v| (0.0..=1.0).contains(v)));
         let Some(a) = self.assessed(self.cur) else {
             return Known {
                 focus,
@@ -156,13 +165,21 @@ impl Viewer {
         if !self.closeup_actual {
             return look;
         }
-        // 100 %, at the eye rather than between it and the focus point.
-        let at = k.eye.or(k.head).map(|[x, y, _]| Vec2::new(x, y) * full);
+        // 100 %, at one place rather than between two.
+        let eye = k.eye.map(|[x, y, _]| (Vec2::new(x, y), "The eye"));
+        let head = k.head.map(|[x, y, _]| (Vec2::new(x, y), "The face"));
+        let focus = k
+            .focus
+            .map(|[x, y, ..]| (Vec2::new(x, y), "The focus point"));
+        let (at, what) = eye
+            .or(head)
+            .or(focus)
+            .map_or((look.at, look.what), |(at, what)| (at * full, what));
         Look {
-            at: at.unwrap_or(look.at),
+            at,
             high: shape.y.min(full.min_elem()),
+            what,
             wide: false,
-            ..look
         }
     }
 
@@ -179,6 +196,12 @@ impl Viewer {
             Eye::NotSeen => (" · eye not seen", false),
             _ => ("", false),
         }
+    }
+
+    /// Whether the Close-up shows the current photo in full detail (tests).
+    pub fn closeup_shows_current(&self) -> bool {
+        self.current()
+            .is_some_and(|p| self.parts.iter().any(|s| s.ask.id == p.id))
     }
 
     /// Forgets the parts of photos shown so far.
@@ -215,6 +238,10 @@ impl Viewer {
         }
         let shown = self.cur_since.elapsed();
         if shown < CLOSEUP_DWELL {
+            if self.part_asked.as_ref().is_some_and(|a| a.id != ask.id) {
+                self.closeup.never_mind();
+                self.part_asked = None;
+            }
             // Moving through photos does not decode every full preview.
             ctx.request_repaint_after(CLOSEUP_DWELL.saturating_sub(shown));
             return;
@@ -227,7 +254,7 @@ impl Viewer {
     pub fn closeup_panel(&mut self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
         // All of the panel but a line of words below it.
-        let wide = ui.available_width();
+        let wide = ui.available_width().max(1.0);
         let line = tokens::SIZE_SMALL * 1.5 + ui.spacing().item_spacing.y;
         let shape = Vec2::new(
             wide,
@@ -242,10 +269,14 @@ impl Viewer {
         if response.clicked() {
             self.closeup_actual = !self.closeup_actual;
         }
-        let whole = self.textures.get((photo.id, Level::Screen));
+        let whole = self
+            .textures
+            .get((photo.id, Level::Screen))
+            .or_else(|| self.textures.get((photo.id, Level::Thumb)));
         let Some(full) = self
             .full_size()
             .or_else(|| whole.as_ref().map(TextureHandle::resolution_vec2))
+            .filter(|s| s.min_elem() >= 1.0)
         else {
             painter.text(
                 rect.center(),
@@ -288,7 +319,7 @@ impl Viewer {
         let colour = if warn { tokens::SUGGEST } else { p.text2 };
         ui.label(theme::fitted(ui, &note, wide, 1, colour));
         response.on_hover_text(match (self.closeup_actual, look.wide) {
-            (true, _) => "Click for the whole face",
+            (true, _) => "Click to go back",
             (_, true) => {
                 "Square: where the camera focused. Circle: the eye or face. Click for 100 %"
             }
@@ -300,17 +331,31 @@ impl Viewer {
     fn mark_closeup(&self, painter: &egui::Painter, img: Rect, warn: bool) {
         let k = self.known();
         let dark = Color32::from_black_alpha(130);
-        if let Some([x, y, r]) = k.eye.or(k.head) {
+        // Around what was judged: an eye too small to measure was not.
+        let judged = self.assessed(self.cur).and_then(|a| a.eye.is_sharp());
+        if let Some([x, y, r]) = k.eye.filter(|_| judged.is_some()).or(k.head) {
             let at = img.min + Vec2::new(x, y) * img.size();
             let radius = (r * img.width() * 1.3).max(UNIT / 2.0);
-            let colour = if warn { tokens::SUGGEST } else { tokens::PICK };
+            // Not green: without a warning here, it could not be told.
+            let colour = if warn {
+                tokens::SUGGEST
+            } else {
+                Color32::from_gray(225)
+            };
             painter.circle_stroke(at, radius, Stroke::new(3.0, dark));
             painter.circle_stroke(at, radius, Stroke::new(1.5, colour));
         }
-        if let Some(f) = k.focus {
-            let at = Rect::from_center_size(img.min + f * img.size(), Vec2::splat(1.5 * UNIT));
-            let accent = theme::current(painter.ctx()).accent;
-            for (w, c) in [(3.0, dark), (1.5, accent)] {
+        if let Some([x, y, w, h]) = k.focus {
+            // As large as the camera's focus area, as over the photo itself.
+            let size = (Vec2::new(w, h) * img.size()).max(Vec2::splat(1.5 * UNIT));
+            let at = Rect::from_center_size(img.min + Vec2::new(x, y) * img.size(), size);
+            let missed = self.focus().is_some_and(|f| f.in_focus == Some(false));
+            let colour = if missed {
+                tokens::SUGGEST
+            } else {
+                theme::current(painter.ctx()).accent
+            };
+            for (w, c) in [(3.0, dark), (1.5, colour)] {
                 let corner = CornerRadius::same(2);
                 painter.rect_stroke(at, corner, Stroke::new(w, c), StrokeKind::Middle);
             }
@@ -380,7 +425,7 @@ mod tests {
             head: Some([0.30, 0.40, 0.02]),
             eye: None,
             animal: Some([0.27, 0.35, 0.60, 0.65]),
-            focus: Some(Vec2::new(focus.0, focus.1)),
+            focus: Some([focus.0, focus.1, 0.0, 0.0]),
             sharp,
         }
     }
@@ -417,6 +462,44 @@ mod tests {
                 let l = bird((0.99, 0.02), false).look(full, shape);
                 assert_eq!(l.what, "Focus beside the animal");
                 assert!(seen(l, full, shape, 0.281, 0.40) && seen(l, full, shape, 0.99, 0.02));
+            }
+        }
+    }
+
+    #[test]
+    fn a_focus_area_that_reaches_the_head_is_on_it() {
+        let mut k = bird((0.40, 0.40), false);
+        assert!(k.look(Z8, PANEL).wide);
+        k.focus = Some([0.40, 0.40, 0.2, 0.1]);
+        assert!(!k.look(Z8, PANEL).wide);
+        // As wide, but above it.
+        k.focus = Some([0.40, 0.20, 0.2, 0.1]);
+        assert!(k.look(Z8, PANEL).wide);
+    }
+
+    #[test]
+    fn whatever_was_measured_there_is_something_to_show() {
+        // Places at and over the edges, no size at all, all shapes of panel: always numbers.
+        let vals = [0.0, 0.003, 0.5, 1.0];
+        for full in [Z8, Vec2::new(5504.0, 8256.0), Vec2::new(1.0, 1.0)] {
+            for shape in [PANEL, Vec2::new(1.0, 16.0), Vec2::new(3000.0, 16.0)] {
+                for (n, x) in vals.iter().enumerate() {
+                    for y in vals {
+                        for sharp in [true, false] {
+                            let k = Known {
+                                head: (n != 1).then_some([*x, y, *x]),
+                                eye: None,
+                                animal: (n != 2).then_some([*x, y, *x, y]),
+                                focus: Some([y, *x, y, 0.0]),
+                                sharp,
+                            };
+                            let l = k.look(full, shape);
+                            let (at, size) = cut_out(full, shape, l);
+                            assert!(at.is_finite() && size.is_finite(), "{k:?} {l:?}");
+                            assert!(size.min_elem() > 0.0, "{k:?} {full:?} {shape:?}");
+                        }
+                    }
+                }
             }
         }
     }

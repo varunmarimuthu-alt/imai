@@ -92,6 +92,21 @@ made-up focus point.
   the photo is seen a little softer until it arrives.
 - Not tested: a real NEF with its focus point off the head, and the time on the owner's computer.
 
+#### Audit of it, the same evening
+
+| Found | Now | Test |
+| --- | --- | --- |
+| **Zooming into a photo wider than 8192 pixels (Nikon Z 8: 8256) that the Close-up had shown ended Imai.** The preview kept for the Close-up was let through 2 % too big for the graphics card. In one installer (run 52299274964) for about two hours; the owner was told at once | The limit is strict; only the Close-up's own small parts have the 2 % | `zooming_a_photo_the_close_up_holds_fits_the_graphics_card` (failed before, at 8256 pixels), `no_part_is_bigger_than_the_graphics_card_takes` |
+| With the card out, the Close-up emptied itself and tried again every second | Once, when the card goes and when it comes back | read only: no card here |
+| Only the middle of the focus area counted, so a wide area over the head was "off the head"; the square was always small | The area counts, and is drawn as large as it is, amber if the camera missed | `a_focus_area_that_reaches_the_head_is_on_it` |
+| The circle was green, as if sharp, when sharpness could not be told; and was drawn around an eye too small to judge | White then; around the face, which was judged | read |
+| At 100 % without a face it looked between the animal and the focus point, and the words still named the wide view | At the eye, face or focus point, and says which | read |
+| The last full preview (up to 136 MB) stayed in memory with the panel closed; a photo already left was still decoded | Both let go | read |
+| Before the screen preview was there, an empty panel | The thumbnail | read |
+
+Also tried: 300 random jumps, zooms, closings and pauses (`hurrying_through_photos_always_ends_with_the_close_up_of_the_one_on_screen`)
+and places at and over the photo's edges in panels of any shape (`whatever_was_measured_there_is_something_to_show`): no finding.
+
 ## Risks
 
 - What is learned rests on what Imai measures. Someone who keeps photos for pose or rarity will see it stay unsure, which it says.

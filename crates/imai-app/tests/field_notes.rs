@@ -202,6 +202,72 @@ fn the_close_up_shows_the_whole_face() {
     h.state_mut().finish();
 }
 
+#[test]
+fn zooming_a_photo_the_close_up_holds_fits_the_graphics_card() {
+    // Regression: 8256 pixels (Nikon Z 8) went to a graphics card that takes 8192, which ends
+    // Imai, once the full preview came from the Close-up. egui checks the same limit here.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Card");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("DSC_0001.JPG"),
+        imai_raw::fixtures::jpeg(8256, 600),
+    )
+    .unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = harness_with(
+        egui::Theme::Dark,
+        Some(&root),
+        Some(settings.path()),
+        imai_app::naming::ModelsFrom::default(),
+    );
+    h.input_mut().max_texture_side = Some(8192);
+    wait_ready(&mut h);
+    // Its part is there: the full preview is kept.
+    pump(&mut h, |h| {
+        h.query_by_label_contains("loading…").is_none()
+            && h.query_by_label_contains("The centre").is_some()
+    });
+    h.key_press(Key::Z);
+    pump(&mut h, |h| h.state().viewer.as_ref().unwrap().shows_full());
+    h.state_mut().finish();
+}
+
+#[test]
+fn hurrying_through_photos_always_ends_with_the_close_up_of_the_one_on_screen() {
+    let (_tmp, root) = folder();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = open(&root, settings.path());
+    let mut seed = 7_u32;
+    for _ in 0..12 {
+        for _ in 0..25 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let r = (seed >> 16) as usize;
+            match r % 9 {
+                0..=4 => {
+                    let v = h.state_mut().viewer.as_mut().unwrap();
+                    v.go(r / 9 % PHOTOS);
+                }
+                5 => h.key_press(Key::Slash),
+                6 => h.key_press(Key::Z),
+                _ => std::thread::sleep(Duration::from_millis((r % 130) as u64)),
+            }
+            h.step();
+        }
+        // The panel open, the photo not zoomed, and a moment to look.
+        if h.query_by_label_contains(" at ").is_none()
+            && h.query_by_label_contains("loading…").is_none()
+        {
+            h.key_press(Key::Slash);
+        }
+        pump(&mut h, |h| {
+            h.query_by_label_contains("loading…").is_none()
+                && h.state().viewer.as_ref().unwrap().closeup_shows_current()
+        });
+    }
+    h.state_mut().finish();
+}
+
 /// With the camera's focus up and to the right, away from the pretend head.
 fn raw(spoil: &str, seed: u32) -> Vec<u8> {
     let small = imai_raw::fixtures::jpeg(160, 120);
