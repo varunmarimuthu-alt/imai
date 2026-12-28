@@ -168,7 +168,16 @@ fn the_first_folder_asks_how_to_cull_once() {
             .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()));
         wait_ready(&mut h);
         h.step();
-        // Nothing is decided behind it.
+        // The keys come first; nothing is decided behind them.
+        assert!(h.query_by_label_contains("How do you want").is_none());
+        press(&mut h, Key::P);
+        assert_eq!(decisions(&h), "--------");
+        h.get_by_label("Got it").click();
+        h.step();
+        h.step();
+        assert!(h.query_by_label("Got it").is_none());
+        assert!(h.query_all_by_label_contains("How do you want").count() > 0);
+        // Nor behind the question.
         press(&mut h, Key::P);
         assert_eq!(decisions(&h), "--------");
         if choice.is_empty() {

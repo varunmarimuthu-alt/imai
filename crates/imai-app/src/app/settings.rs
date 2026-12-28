@@ -21,6 +21,7 @@ impl ImaiApp {
         let mut motion = self.motion_pref;
         let mut reset_panels = false;
         let mut choose_home = false;
+        let mut show_keys = false;
         let used = self.viewer.as_ref().map(|_| ());
         self.show_settings = floating(ctx, SETTINGS_TITLE, &icon, anchor, |ui| {
             // Taller than a small window: the sections scroll.
@@ -48,6 +49,11 @@ impl ImaiApp {
                             });
                             ui.end_row();
                         });
+                    section(ui, &p, "Keyboard");
+                    ui.horizontal(|ui| {
+                        show_keys = ui.button("Keyboard shortcuts…").clicked();
+                        ui.checkbox(&mut s.keys_at_start, super::shortcuts::AT_START);
+                    });
                     section(ui, &p, "Photos");
                     egui::Grid::new("settings-photos")
                         .num_columns(2)
@@ -317,6 +323,9 @@ impl ImaiApp {
         }
         if choose_home {
             self.choose(crate::picker::Purpose::Home);
+        }
+        if show_keys {
+            self.show_cheatsheet = true;
         }
         if reset_panels {
             s.panels.clear();

@@ -62,6 +62,9 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **All keys at a glance.** Imai shows every key in one window when it starts, sorted by what the keys are
+  for. Turn that off in the window or in Settings; open it at any time with ?, F1 or from Settings. No key
+  decides about a photo while the window lies over it.
 - **Fixes from an audit of the culling.** Holding P, X, U or K down no longer races through photos you
   have not seen: one press, one decision. A double click decides one photo. K never rejects frames that a
   filter hides. With suggested rejects put last, bursts stay whole when you cull group by group. A damaged

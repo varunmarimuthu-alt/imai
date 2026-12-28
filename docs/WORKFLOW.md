@@ -86,6 +86,8 @@ Z 8 files: 1.4 ms per file to open, inspect and make a thumbnail.
   One press decides one photo: a deciding key held down does not go on to the next. The arrow keys do.
 - **Rate and label:** 1–5 stars, 0 clears; 6–9 red, yellow, green, blue (the same key again
   clears). Both show in the toolbar (clickable) and on the filmstrip.
+- **All keys** in one window: when Imai starts (a switch there and in Settings), with ? or F1, and from Settings.
+  It comes before the question how to cull; nothing is decided while it is open.
 - **With the mouse** (M; off at first; also in the toolbar, Options and Settings): on the photo a left click
   picks and a right click rejects, then the next photo as with the keys. In Compare, Survey and Burst the
   frame clicked on is decided and nothing moves. The wheel button zooms, dragging pans. A click counts only for

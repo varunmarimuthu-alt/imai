@@ -32,6 +32,7 @@ impl ImaiApp {
             && self.settings.cull_by.is_none()
             && self.viewer.is_some()
             && self.picker.is_none()
+            && !self.show_cheatsheet // one window at a time
     }
 
     /// Changes how to cull. The photo shown stays.

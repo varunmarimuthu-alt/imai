@@ -83,6 +83,8 @@ pub struct Settings {
     pub auto_advance: bool,
     /// All photos, or group by group; `None` until the user has been asked.
     pub cull_by: Option<CullBy>,
+    /// Every key in one window when Imai starts.
+    pub keys_at_start: bool,
     /// Panels by name ("info", "histogram", "close-up"), positions included.
     pub panels: BTreeMap<String, PanelState>,
     /// The last folder saved to, offered first next time.
@@ -232,6 +234,7 @@ impl Default for Settings {
             recursive: false,
             auto_advance: true,
             cull_by: None,
+            keys_at_start: true,
             panels: BTreeMap::new(),
             last_output: None,
             keepers_home: None,

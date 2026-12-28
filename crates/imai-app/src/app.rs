@@ -28,6 +28,7 @@ mod score;
 mod scorecard;
 mod search;
 mod settings;
+mod shortcuts;
 mod status;
 mod widgets;
 
@@ -70,7 +71,8 @@ pub struct AppOptions {
     pub models: crate::naming::ModelsFrom,
     /// Where the user's AI keys are kept (tests use a pretend store).
     pub keys: crate::ai::KeysFrom,
-    /// Ask how to cull with the first folder, if the settings do not say (not in most tests).
+    /// Show the keys at the start, and ask how to cull with the first folder, unless the settings
+    /// say otherwise (not in most tests).
     pub ask_first: bool,
 }
 
@@ -318,7 +320,6 @@ impl ImaiApp {
             icons: Icons::load(),
             motion_pref: MotionPref::System,
             os_reduced_motion: options.reduced_motion,
-            show_cheatsheet: false,
             show_toolbar: true,
             show_status_bar: true,
             show_settings: false,
@@ -329,6 +330,7 @@ impl ImaiApp {
             fullscreen: false,
             status: "No folder open".to_owned(),
             settings_saved: settings.clone(),
+            show_cheatsheet: options.ask_first && settings.keys_at_start,
             settings,
             store,
             available_memory: options.available_memory,

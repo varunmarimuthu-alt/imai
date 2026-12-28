@@ -708,6 +708,15 @@ fn showcase_groups() {
     h.input_mut().max_texture_side = Some(8192);
     h.state_mut().settings.keepers_home = Some(settings.path().to_string_lossy().into());
     wait(&mut h);
+    for (n, w, tall) in [(1, 960.0, 600.0), (2, 1360.0, 860.0)] {
+        h.set_size(egui::vec2(w, tall));
+        h.step();
+        h.step();
+        save(&mut h, &format!("showcase-10-keys-{n}.png"));
+    }
+    h.key_press(egui::Key::Escape);
+    h.step();
+    h.step();
     save(&mut h, "showcase-7-how-to-cull.png");
     h.get_by_label("Group by group").click();
     h.step();

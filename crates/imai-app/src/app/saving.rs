@@ -31,6 +31,7 @@ impl ImaiApp {
                 .map(|p| p.to_string_lossy().into_owned()),
         }
         .map(PathBuf::from);
+        self.show_cheatsheet = false; // it would lie over the folders
         self.picker = Some(Picker::new(purpose, start, self.settings.recursive));
     }
 

@@ -1,127 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The shortcuts sheet, About, the licences and the skipped files.
+//! About, the licences and the skipped files.
 
 use egui::epaint::{CornerRadius, Margin, Stroke};
 use egui::{Align2, Frame, Image, RichText, Ui, Vec2};
 
-use super::{
-    ABOUT_TITLE, AUTOPICK, CHANGE_OUTPUT, CLEAR_FILTERS, FILTERS, FIRST_PASS, IMPORT, ImaiApp,
-    LAST_PASS, NAMES, NOTES, OPEN, PREFERENCES, REDO, SAVE, SEARCH, SHOW_OUTPUT, UNDO, ZOOM_50,
-    ZOOM_100, ZOOM_200, floating, grid, keycap, section, shortcut_text, state_dot,
-};
+use super::{ABOUT_TITLE, ImaiApp, floating, grid, section};
 use crate::licences;
 use crate::session::{self};
 use crate::theme::{self, UNIT, tokens};
 
 impl ImaiApp {
-    /// The shortcuts sheet: every key in one overlay (? or F1).
-    #[allow(clippy::too_many_lines)] // the list of keys
-    pub(super) fn cheatsheet(&mut self, ctx: &egui::Context) {
-        let p = theme::current(ctx);
-        let rows: Vec<(String, &str)> = vec![
-            ("← →".into(), "Previous / next photo"),
-            ("Home  End".into(), "First / last photo"),
-            ("N".into(), "Next undecided photo"),
-            ("G".into(), "All photos, or group by group"),
-            (
-                "M".into(),
-                "Mouse culling: left click picks, right click rejects",
-            ),
-            ("Page Down  Page Up".into(), "Next / previous group"),
-            ("P  X  U".into(), "Pick, reject, clear"),
-            ("1 – 5  0".into(), "Stars; 0 clears"),
-            ("6  7  8  9".into(), "Red, yellow, green, blue label"),
-            (shortcut_text(ctx, &UNDO), "Undo"),
-            (shortcut_text(ctx, &REDO), "Redo"),
-            ("J".into(), "Jump to the moment's best frame in focus"),
-            ("K".into(), "Keep this frame, reject the rest of the moment"),
-            ("C".into(), "Compare, the best frame in focus pinned"),
-            ("Shift+C".into(), "Compare with this frame pinned"),
-            ("Shift+P  Shift+X".into(), "Pick or reject the pinned frame"),
-            ("V".into(), "Survey the whole moment"),
-            ("B".into(), "The whole burst, moment by moment"),
-            ("Z".into(), "Fit ↔ 100 % at the focus point"),
-            ("Space  Backspace".into(), "Next / previous photo"),
-            (
-                "Space (hold)".into(),
-                "Peek at 100 % (when chosen in Settings)",
-            ),
-            ("Delete".into(), "Reject, like X"),
-            ("F".into(), "Fit"),
-            (
-                format!(
-                    "{}  {}  {}",
-                    shortcut_text(ctx, &ZOOM_100),
-                    shortcut_text(ctx, &ZOOM_200),
-                    shortcut_text(ctx, &ZOOM_50)
-                ),
-                "100 %, 200 %, 50 %",
-            ),
-            ("L".into(), "Keep the zoom between photos"),
-            ("Double-click".into(), "Fit ↔ 100 % at the cursor"),
-            ("A".into(), "Show or hide the focus point"),
-            ("E".into(), "Focus peaking"),
-            ("H".into(), "Clipping view"),
-            ("I  Shift+H  /".into(), "Info, Histogram, Close-up panels"),
-            ("S".into(), "Show or hide the filmstrip"),
-            ("R".into(), "Render this frame from the raw data"),
-            (shortcut_text(ctx, &FILTERS), "Filters"),
-            (shortcut_text(ctx, &CLEAR_FILTERS), "Clear filters"),
-            (shortcut_text(ctx, &FIRST_PASS), "Confirm suggested rejects"),
-            (
-                shortcut_text(ctx, &AUTOPICK),
-                "Autopick, if turned on in Settings",
-            ),
-            (shortcut_text(ctx, &LAST_PASS), "Last pass"),
-            (shortcut_text(ctx, &NAMES), "Name the picks"),
-            (shortcut_text(ctx, &NOTES), "Field Notes"),
-            (shortcut_text(ctx, &SEARCH), "Search my photos"),
-            (shortcut_text(ctx, &OPEN), "Open folder"),
-            (
-                shortcut_text(ctx, &CHANGE_OUTPUT),
-                "Change the output folder",
-            ),
-            (shortcut_text(ctx, &SHOW_OUTPUT), "Show the output folder"),
-            (shortcut_text(ctx, &IMPORT), "Import from a card"),
-            (shortcut_text(ctx, &SAVE), "Save keepers"),
-            (shortcut_text(ctx, &PREFERENCES), "Settings"),
-            ("F11".into(), "Full screen"),
-            ("?  F1".into(), "Show or hide this sheet"),
-            ("Esc".into(), "Close the front window, or fit"),
-        ];
-        let icon = self.icons.info.clone();
-        let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
-        self.show_cheatsheet = floating(ctx, "Keyboard shortcuts", &icon, anchor, |ui| {
-            let half = rows.len().div_ceil(2);
-            ui.horizontal_top(|ui| {
-                for (c, chunk) in rows.chunks(half).enumerate() {
-                    egui::Grid::new(("cheatsheet", c))
-                        .num_columns(2)
-                        .spacing(Vec2::new(2.0 * UNIT, UNIT / 2.0))
-                        .show(ui, |ui| {
-                            for (key, action) in chunk {
-                                keycap(ui, key, &p);
-                                ui.label(*action);
-                                ui.end_row();
-                            }
-                        });
-                    ui.add_space(2.0 * UNIT);
-                }
-            });
-            ui.add_space(UNIT);
-            ui.horizontal(|ui| {
-                state_dot(ui, Some(tokens::PICK));
-                ui.label(RichText::new("Pick").small().color(p.text2));
-                state_dot(ui, Some(tokens::REJECT));
-                ui.label(RichText::new("Reject").small().color(p.text2));
-                state_dot(ui, Some(tokens::SUGGEST));
-                ui.label(RichText::new("Pre-capture frame").small().color(p.text2));
-            });
-        });
-    }
-
     /// The skipped-files pop-up.
     pub(super) fn skipped_window(&mut self, ctx: &egui::Context) {
         let p = theme::current(ctx);

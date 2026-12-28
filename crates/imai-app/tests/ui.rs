@@ -51,25 +51,25 @@ fn f1_and_question_mark_toggle_the_shortcuts_sheet() {
     let mut h = harness(egui::Theme::Dark);
     h.run();
     assert!(
-        h.query_by_label("Peek at 100 % (when chosen in Settings)")
+        h.query_by_label("Peek at 100 %, if set in Settings")
             .is_none()
     );
     h.key_press(egui::Key::F1);
     h.run();
     assert!(
-        h.query_by_label("Peek at 100 % (when chosen in Settings)")
+        h.query_by_label("Peek at 100 %, if set in Settings")
             .is_some()
     );
     h.key_press(egui::Key::F1);
     h.run();
     assert!(
-        h.query_by_label("Peek at 100 % (when chosen in Settings)")
+        h.query_by_label("Peek at 100 %, if set in Settings")
             .is_none()
     );
     h.key_press(egui::Key::Questionmark);
     h.run();
     assert!(
-        h.query_by_label("Peek at 100 % (when chosen in Settings)")
+        h.query_by_label("Peek at 100 %, if set in Settings")
             .is_some()
     );
 }
@@ -96,7 +96,7 @@ fn close_button_hides_the_shortcuts_sheet() {
     h.get_by_role_and_label(Role::Button, "Close").click();
     h.run();
     assert!(
-        h.query_by_label("Peek at 100 % (when chosen in Settings)")
+        h.query_by_label("Peek at 100 %, if set in Settings")
             .is_none()
     );
 }
@@ -360,4 +360,45 @@ fn licences_window_lists_the_rust_libraries() {
     h.run();
     assert!(h.query_by_label("Open-source libraries").is_none());
     assert!(h.query_by_label("Licence").is_some(), "About stays open");
+}
+
+#[test]
+fn the_keys_are_shown_at_the_start_until_turned_off_and_are_in_settings() {
+    const SWITCH: &str = "Show the keys when Imai starts";
+    let tmp = tempfile::tempdir().unwrap();
+    let start = || {
+        let options = AppOptions {
+            ask_first: true,
+            settings_dir: Some(tmp.path().to_path_buf()),
+            ..AppOptions::default()
+        };
+        // The smallest window: nothing may be cut off.
+        Harness::builder()
+            .with_size([960.0, 600.0])
+            .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()))
+    };
+    let mut h = start();
+    h.run();
+    for what in [
+        "Pick, reject, clear",
+        "Close the front window, or fit",
+        "Got it",
+    ] {
+        let r = h.get_by_label(what).rect();
+        assert!(r.min.x > 0.0 && r.min.y > 0.0, "{what} {r:?}");
+        assert!(r.max.x < 960.0 && r.max.y < 600.0, "{what} {r:?}");
+    }
+    h.get_by_label(SWITCH).click();
+    h.run();
+    assert!(!h.state().settings.keys_at_start);
+    h.get_by_label("Got it").click();
+    h.run();
+    assert!(h.query_by_label("Got it").is_none());
+    // Still there from Settings.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    h.run();
+    h.get_by_label("Keyboard shortcuts…").click();
+    h.run();
+    h.get_by_label("Got it");
+    drop(h);
 }

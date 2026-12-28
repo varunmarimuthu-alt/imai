@@ -14,6 +14,7 @@ Issue #50; asked for by the owner on 27 December 2026. Built on Part 16 (#49).
 | Learning from every pick and reject | `every_decision_of_the_users_is_learned_from_and_only_theirs`, `decisions_add_up_over_folders_and_runs_and_can_be_forgotten`, `it_learns_what_this_photographer_likes` |
 | It does not act on what it cannot tell | `decisions_without_a_pattern_teach_it_to_leave_photos_alone`, `it_waits_for_enough_and_never_throws_a_moment_away` |
 | Panels keep their share of the window and show everything | `everything_in_the_right_panel_is_shown_at_every_window_size` (960 × 600 to 1920 × 1080), `the_filmstrip_and_the_right_panel_resize_by_their_edges_and_remember_it`; looked at in the pictures of `showcase_window_sizes` |
+| Every key shown at the start and from Settings (asked for on 28 December) | `the_keys_are_shown_at_the_start_until_turned_off_and_are_in_settings` (also: nothing cut off at 960 × 600), `the_first_folder_asks_how_to_cull_once` |
 | Ollama removed | `a_service_no_longer_offered_turns_the_asking_off` |
 | The online AI is robust | `the_next_ai_takes_over_when_one_gives_no_answer`, `the_second_ai_is_asked_when_the_first_gives_no_answer`, `a_reply_that_makes_no_sense_is_asked_for_once_more` |
 

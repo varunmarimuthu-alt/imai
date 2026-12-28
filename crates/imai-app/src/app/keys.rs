@@ -189,7 +189,8 @@ impl ImaiApp {
             self.open_last_pass();
         }
         // These pages cover the photo: nobody decides about one they cannot see.
-        if self.notes_open
+        if self.show_cheatsheet
+            || self.notes_open
             || self.progress_open
             || self.search.open
             || self.autopick_open
