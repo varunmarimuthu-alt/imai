@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: Installers
 
-# The complete Imai, with every model, as a Windows installer and a Linux package. Each is then
-# installed, tried and removed on a clean machine. By hand, on pull requests that touch the
+# The complete Imai, with every model, as a Windows installer, which is then installed, tried and
+# removed on a clean machine. Imai is for Windows only for now (the owner, 2026-12-28); for the
+# Linux package, add ubuntu-22.04 to the matrix again: its steps are still here. By hand, on pull requests that touch the
 # packaging, and on a v2 tag, where they are attached to the release.
 on:
   workflow_dispatch:
@@ -29,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-22.04]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
@@ -189,10 +190,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { pattern: "Imai-installer-*", path: out, merge-multiple: true }
       - name: Checksums
-        run: cd out && find . -type f \( -name '*.exe' -o -name '*.tar.gz' \) -exec mv -n {} . \; ; sha256sum *.exe *.tar.gz | tee SHA256SUMS.txt
+        run: cd out && find . -type f -name '*.exe' -exec mv -n {} . \; ; sha256sum *.exe | tee SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           files: |
             out/*.exe
-            out/*.tar.gz
             out/SHA256SUMS.txt

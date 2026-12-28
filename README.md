@@ -9,7 +9,7 @@ touched.
 
 ## Imai 2 beta
 
-Imai 2 is a rewrite in Rust for Windows and Linux (macOS later), now in beta: it culls as Imai
+Imai 2 is a rewrite in Rust, for Windows only for now, in beta: it culls as Imai
 1.x does, starts and decodes faster, and the folder or card you cull is still only ever read.
 [Release notes for 2.0.0-beta.1](docs/releases/2.0.0-beta.1.md) ·
 [What maps to what from 1.x](docs/PARITY.md).
@@ -46,7 +46,7 @@ Its source lives in [`legacy/`](legacy/) and its features are described in
 ## Building Imai 2
 
 You need Rust (the version in `rust-toolchain.toml` is installed automatically by rustup).
-On Linux, also install the usual windowing libraries (`libxkbcommon-dev`, `libwayland-dev`,
+Imai is released for Windows only for now, but builds on Linux too. There, also install the usual windowing libraries (`libxkbcommon-dev`, `libwayland-dev`,
 `libx11-dev`, `libxcursor-dev`, `libxrandr-dev`, `libxi-dev`, `libgl1-mesa-dev`).
 
 ```

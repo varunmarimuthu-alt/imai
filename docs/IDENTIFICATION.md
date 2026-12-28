@@ -11,12 +11,10 @@ birds,mammals,reptiles,butterflies,amphibians` uses them, and a later version of
 
 ## The offline package: nothing to install or download
 
-The models workflow ends with one folder for Windows and one for Linux (`Imai-offline-Windows`,
-`Imai-offline-Linux`, on the run's page). Each holds the program, ONNX Runtime, every model and every species
+The models workflow ends with one folder for Windows (`Imai-offline-Windows`, on the run's page). It holds the program, ONNX Runtime, every model and every species
 list. Unpack it anywhere:
 
-- **Windows:** drag your folder of sorted photos onto `Check my photos.bat`.
-- **Linux:** `./check-my-photos.sh <folder>`.
+Then drag your folder of sorted photos onto `Check my photos.bat`.
 
 It asks where the photos were taken (for those without GPS), shows the report and saves it beside the program as
 `report.txt`. The program finds its models in the `models` folder beside it; a pack downloaded later into Imai's

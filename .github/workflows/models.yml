@@ -261,7 +261,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest]
+        os: [windows-latest]   # Windows only for now; the Linux steps are kept
     runs-on: ${{ matrix.os }}
     defaults:
       run: { shell: bash }

@@ -73,7 +73,8 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   text and pictures are made to fit, and nothing is cut off or scrolls. The toolbar and the status bar fit too.
 - **Fixed:** measuring could wait for ever when only the last photo still needed its closer look, so the
   Field Notes never became ready.
-- **Security (Linux):** the library that talks to the system's password store is updated (RUSTSEC-2026-0724).
+- **Windows only for now.** There is no Linux package any more. Your photos, settings and marks are not
+  affected.
 - **A second AI in reserve.** If the AI you chose is down, refuses the key or is out of quota, another one of
   your choice can be asked instead. Off until you choose one. A garbled answer is asked for once more, and an AI
   that fails six times in a row is left alone.
@@ -107,7 +108,7 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   those photos. It is a guess, meant for finding photos, and never changes a score.
 - **Progress over the months** (File → Progress): sharp, out of focus and smeared photos month by
   month, and where focus is missed: by lens, shutter speed, size of the animal and autofocus mode.
-- **An installer.** For Windows, and a package for Linux, with every model inside: nothing to
+- **An installer** for Windows, with every model inside: nothing to
   download, no administrator needed. "Cull with Imai 2" can be added to the right-click menu of
   folders and cards. Imai 1.x stays beside it. See `docs/INSTALL.md`.
 - **Fixed: Imai 2 could close at once on Windows.** Where Windows drew the window with Direct3D 12,
