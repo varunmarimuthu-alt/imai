@@ -231,3 +231,69 @@ fn a_big_folder_stays_smooth() {
         );
     }
 }
+
+#[test]
+fn suggested_rejects_stay_in_their_group_and_hidden_frames_are_not_rejected() {
+    let (_tmp, mut h) = open(CullBy::Groups);
+    // Soft frames go to the end of the strip when all photos are shown, not out of a group.
+    h.state_mut().settings.first_pass_rejects = true;
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    let id = v.lib.photos[1].id;
+    let mut m = v.analysis.measured(id).flatten().unwrap();
+    m.focus = m.focus.map(|f| f * 0.05);
+    m.frame *= 0.05;
+    v.analysis.set_measured(id, Some(m));
+    h.step();
+    h.step();
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    assert!(v.analysis.place(1).unwrap().marks.soft);
+    assert_eq!(v.groups(), [0..4, 4..5, 5..8]);
+
+    // Only the first two frames of the group pass the filter: K leaves the others alone.
+    let second = |v: &imai_app::viewer::Viewer, i: usize| {
+        imai_app::analysis::captured_seconds(&v.lib.photos[i]).unwrap()
+    };
+    let time = Some((second(v, 0), second(v, 1)));
+    v.set_facets(imai_app::viewer::passes::Facets {
+        time,
+        ..Default::default()
+    });
+    v.go(0);
+    h.step();
+    press(&mut h, Key::K);
+    assert_eq!(decisions(&h), "PX------");
+}
+
+#[test]
+fn the_culling_log_says_how_each_photo_was_decided() {
+    let (_tmp, mut h) = open(CullBy::Groups);
+    press(&mut h, Key::J);
+    press(&mut h, Key::P);
+    press(&mut h, Key::X);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+    h.step();
+    press(&mut h, Key::PageDown);
+    press(&mut h, Key::PageDown);
+    press(&mut h, Key::K);
+    let log = h.state().viewer.as_ref().unwrap().cull_log();
+    let session = &log[0];
+    assert_eq!(session["by_group"], true);
+    assert_eq!(
+        (&session["undone"], &session["bursts"]),
+        (&1.into(), &2.into())
+    );
+    assert!(session["window"]["frames"].as_u64().unwrap() > 0);
+    let of = |n: usize| {
+        let l = &log[n];
+        format!(
+            "{} {} {} {}",
+            l["file"],
+            l["by"],
+            l["star"],
+            l["looked_ms"].is_u64()
+        )
+    };
+    assert_eq!(of(1), "\"DSC_0003.JPG\" \"key\" true true");
+    assert_eq!(of(2), "\"DSC_0006.JPG\" \"group\" false false");
+    assert_eq!(of(3), "\"DSC_0007.JPG\" \"group\" true true");
+}

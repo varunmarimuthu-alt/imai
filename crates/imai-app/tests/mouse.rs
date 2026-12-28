@@ -36,6 +36,8 @@ fn shown(h: &mut Harness<'_, ImaiApp>) {
         let v = h.state().viewer.as_ref().unwrap();
         v.shows_the_photo()
     });
+    // As long as anyone needs to see it.
+    std::thread::sleep(std::time::Duration::from_millis(170));
     h.step();
 }
 
@@ -195,4 +197,48 @@ fn a_click_meant_for_something_else_decides_nothing() {
     // And now it counts.
     click(&mut h, at, PointerButton::Primary);
     assert_eq!(decisions(&h), "-P--");
+}
+
+#[test]
+fn a_double_click_decides_one_photo() {
+    let (_tmp, mut h) = open(4);
+    h.state_mut().set_mouse_cull(true);
+    h.step();
+    let at = middle(&h);
+    click(&mut h, at, PointerButton::Primary);
+    // The next one is on screen already, but nobody can have looked at it.
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(100);
+    while !h.state().viewer.as_ref().unwrap().shows_the_photo() && std::time::Instant::now() < until
+    {
+        h.step();
+    }
+    click(&mut h, at, PointerButton::Primary);
+    assert_eq!((decisions(&h).as_str(), cur(&h)), ("P---", 1));
+}
+
+#[test]
+fn a_key_held_down_decides_one_photo() {
+    let (_tmp, mut h) = open(5);
+    let press = |h: &mut Harness<'_, ImaiApp>, key, pressed| {
+        h.input_mut().events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false, // egui works it out
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    };
+    for _ in 0..30 {
+        press(&mut h, Key::X, true);
+    }
+    assert_eq!((decisions(&h).as_str(), cur(&h)), ("X----", 1));
+    press(&mut h, Key::X, false);
+    press(&mut h, Key::P, true);
+    press(&mut h, Key::P, false);
+    assert_eq!(decisions(&h), "XP---");
+    // Stepping through photos still repeats.
+    press(&mut h, Key::ArrowRight, true);
+    press(&mut h, Key::ArrowRight, true);
+    assert_eq!(cur(&h), 4);
 }

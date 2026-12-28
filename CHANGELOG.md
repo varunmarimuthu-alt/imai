@@ -62,6 +62,13 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **Fixes from an audit of the culling.** Holding P, X, U or K down no longer races through photos you
+  have not seen: one press, one decision. A double click decides one photo. K never rejects frames that a
+  filter hides. With suggested rejects put last, bursts stay whole when you cull group by group. A damaged
+  photo can no longer stop the others from being measured. If saving breaks off, Imai says so
+  instead of showing "Saving…" for ever.
+- **A better culling log.** It now says how each photo was decided (key, mouse, or K), how long you looked at
+  it, and whether it was the starred one. File names only, on your computer only, as before.
 - **Cull with the mouse (M).** Left click on the photo keeps it, right click rejects it, and the next
   photo comes as always. Only on the photo: everywhere else the mouse works as usual. The wheel button
   zooms. Off until you turn it on, with M, the mouse button in the toolbar, under Options or in Settings.

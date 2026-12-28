@@ -160,6 +160,13 @@ impl CullWorker {
         self.tx.as_ref().is_some_and(|tx| tx.send(c).is_ok())
     }
 
+    /// The thread has ended though nobody asked it to: nothing sent to it is done any more.
+    pub fn is_dead(&self) -> bool {
+        self.join
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
+    }
+
     /// Reports received so far.
     pub fn poll(&self) -> Vec<Report> {
         self.rx.try_iter().collect()

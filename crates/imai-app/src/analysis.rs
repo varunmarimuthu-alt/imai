@@ -119,6 +119,11 @@ impl Analysis {
         }
     }
 
+    /// How many bursts there are.
+    pub fn bursts(&self) -> usize {
+        self.bursts.len()
+    }
+
     /// The cache file's name for a folder.
     pub fn cache_name(root: &std::path::Path) -> String {
         crate::session::record_name(root).replace("session-", "analysis-")

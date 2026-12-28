@@ -151,6 +151,12 @@ impl ImaiApp {
                 self.finish.stuck = false;
                 self.begin_finish();
             }
+            Step::Saving if v.cull.output().is_none() => {
+                // The writer ended: the banner says so.
+                self.finish.step = None;
+                self.finish.ran = false;
+                self.finish.stuck = true;
+            }
             Step::Saving => {
                 // One that went wrong is shown; closing it goes on.
                 let clean = |s: &Summary| {

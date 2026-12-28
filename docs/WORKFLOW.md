@@ -83,18 +83,19 @@ Z 8 files: 1.4 ms per file to open, inspect and make a thumbnail.
 ## 3. Cull (Parts 3–4; bursts, sharpness and aids later)
 
 - **Decide:** P pick, X reject, U clear, moving on after each (auto-advance, in Settings).
+  One press decides one photo: a deciding key held down does not go on to the next. The arrow keys do.
 - **Rate and label:** 1–5 stars, 0 clears; 6–9 red, yellow, green, blue (the same key again
   clears). Both show in the toolbar (clickable) and on the filmstrip.
 - **With the mouse** (M; off at first; also in the toolbar, Options and Settings): on the photo a left click
   picks and a right click rejects, then the next photo as with the keys. In Compare, Survey and Burst the
   frame clicked on is decided and nothing moves. The wheel button zooms, dragging pans. A click counts only for
   the photo that was on screen when the button went down, not when it closes a menu, brings Imai to the
-  front, or while a window is open over the photo.
+  front, or while a window is open over the photo; nor in a photo's first 0.15 seconds, so a double click decides one.
 - **All photos, or group by group** (G; asked once, with the first folder; also in Options and Settings).
   A group is a burst, by the burst gap in Settings, or a single shot. The open group's frames are in the
   filmstrip, every other group is one stack. A decision goes to the next undecided frame of the group,
   then to its earlier ones, then to the next group with something undecided, at its starred frame. J
-  goes to the star, K keeps it and rejects the rest of the group (one undo), Page Down and Page Up change group.
+  goes to the star, K keeps it and rejects the rest of the group (one undo; never frames a filter hides), Page Down and Page Up change group.
 - **Undo and redo** (Ctrl+Z; Ctrl+Shift+Z or Ctrl+Y) for single marks and for batches ("mark all
   shown"), up to 1,000 steps. Undo shows the photo it changed.
 - **Filters** in the toolbar with counts: All, Unmarked, Picks, Rejects, "n stars or more", a

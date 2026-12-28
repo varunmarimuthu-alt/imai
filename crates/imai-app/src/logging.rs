@@ -186,6 +186,21 @@ pub fn init_in(dir: Option<PathBuf>) -> Vec<WorkerGuard> {
     }
 }
 
+/// Does `work` on one photo for a background worker. If it panics (a damaged file, a library's
+/// mistake) the photo is given up, not the worker, which would leave every photo after it waiting.
+pub fn unharmed<T>(
+    op: &'static str,
+    path: &std::path::Path,
+    work: impl FnOnce() -> T,
+) -> Option<T> {
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    if r.is_err() {
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        tracing::error!(op, file = %file, "stopped unexpectedly on this photo; going on");
+    }
+    r.ok()
+}
+
 /// Puts a crash in the error log too: the window program has no console to say it on.
 fn log_panics() {
     let usual = std::panic::take_hook();
@@ -326,5 +341,12 @@ mod tests {
         assert_eq!(lines[1]["op"], "decode_preview");
         assert_eq!(lines[1]["camera"], "NIKON Z 8");
         assert!(lines[1]["timestamp"].is_string());
+    }
+
+    #[test]
+    fn one_photo_that_breaks_a_worker_is_given_up_not_the_worker() {
+        let p = std::path::Path::new("/somewhere/DSC_1.NEF");
+        assert!(super::unharmed("test", p, || -> u32 { panic!("damaged") }).is_none());
+        assert_eq!(super::unharmed("test", p, || 7), Some(7));
     }
 }

@@ -901,6 +901,7 @@ impl ImaiApp {
 
 impl eframe::App for ImaiApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let begun = Instant::now();
         let ctx = ui.ctx().clone();
         self.sync_fullscreen(&ctx);
         self.poll_work(&ctx);
@@ -968,6 +969,9 @@ impl eframe::App for ImaiApp {
         }
         self.save_session(false);
         self.save_settings(&ctx);
+        if let Some(v) = &mut self.viewer {
+            v.drew(begun.elapsed());
+        }
     }
 
     fn on_exit(&mut self) {

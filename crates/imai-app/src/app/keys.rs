@@ -14,6 +14,9 @@ use super::{
 use crate::picker::Purpose;
 use crate::session::{self, Decision, Filter};
 
+/// The keys that decide about a photo.
+const DECIDING: [Key; 5] = [Key::P, Key::X, Key::Delete, Key::K, Key::U];
+
 impl ImaiApp {
     #[allow(clippy::too_many_lines)] // one flat list of shortcuts reads best
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -205,6 +208,13 @@ impl ImaiApp {
         }
         let advance = self.settings.auto_advance;
         let Some(v) = &mut self.viewer else { return };
+        // A key held down repeats: it may step through photos, never decide those it passes.
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                !matches!(e, egui::Event::Key { key, pressed: true, repeat: true, .. }
+                    if DECIDING.contains(key))
+            });
+        });
         let k = |key: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
         // Space: the next photo, as in Imai 1; held, a peek at 100 % when that is chosen in
         // Settings. Backspace: the photo before.

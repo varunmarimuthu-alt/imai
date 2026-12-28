@@ -39,6 +39,20 @@ Issue #50; asked for by the owner on 27 December 2026. Built on Part 16 (#49).
 5. **Interface.** The mouse has a key (M), a toolbar button, a menu entry and a setting. The toolbar's buttons
    overlapped in a 960-pixel window; they stand closer now. The smallest window is 960 × 600 (was 720 × 480).
 
+## Whole-app audit before the first big cull (28 December)
+
+| Found | Now | Test |
+| --- | --- | --- |
+| **P, X, U, Delete or K held down decided some 30 photos a second, unseen.** Undo could take it back, but only if noticed. Old: from the first parts | A held key decides once; the arrows still repeat | `a_key_held_down_decides_one_photo` |
+| The second click of a double click decided the next photo | Clicks in a photo's first 150 ms are ignored | `a_double_click_decides_one_photo` |
+| K rejected frames of the group that a filter hid | Only the frames shown | `suggested_rejects_stay_in_their_group_and_hidden_frames_are_not_rejected` |
+| With "first pass puts rejects last" on (off by default), bursts broke apart in group mode once everything was measured | They stay whole | the same; fails without the fix |
+| A panic on one photo ended the worker for times, sharpness or Field Notes: the rest was never measured | The photo is given up with an error line, the worker goes on | `one_photo_that_breaks_a_worker_is_given_up_not_the_worker` |
+| If the thread that writes ended by itself, "Saving…" never did | Decisions kept, the user is told to choose the folder again | `a_writer_that_ended_by_itself_is_not_waited_for` |
+
+Read again without a finding: every path that writes, renames or removes; the steps after culling; the decoder; naming and
+the online AI; the panels. The writer ending by itself was tested on its state only, not by breaking a real one.
+
 ## Risks
 
 - What is learned rests on what Imai measures. Someone who keeps photos for pose or rarity will see it stay unsure, which it says.

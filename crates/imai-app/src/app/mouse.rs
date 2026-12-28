@@ -23,6 +23,9 @@ pub(super) const ABOUT: &str = "Only on the photo. Everywhere else the mouse wor
 /// A click this soon after Imai came to the front was meant for that.
 const TO_FRONT: Duration = Duration::from_millis(400);
 
+/// A click this soon after a photo came up was the second half of a double click.
+const SEEN: Duration = Duration::from_millis(150);
+
 /// What a click may decide.
 #[derive(Default)]
 pub(super) struct Mouse {
@@ -82,7 +85,8 @@ impl ImaiApp {
         m.away = !focused;
         if pressed {
             let just_back = m.back_since.is_some_and(|t| t.elapsed() < TO_FRONT);
-            m.pressed_on = if on && !m.menu && !just_back {
+            let too_soon = v.looked_at_for() < SEEN;
+            m.pressed_on = if on && !m.menu && !just_back && !too_soon {
                 m.seen.clone()
             } else {
                 Vec::new()
@@ -98,12 +102,14 @@ impl ImaiApp {
             } else {
                 Decision::Reject
             };
+            v.by_mouse = true;
             if v.view == crate::viewer::views::View::Single {
                 v.decide(Some(d), advance);
             } else {
                 // Beside each other: the photo clicked on, and all stay where they are.
                 v.decide_at(i, d);
             }
+            v.by_mouse = false;
             m.pressed_on.clear();
         }
         m.seen.clone_from(&v.painted);

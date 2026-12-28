@@ -32,13 +32,14 @@ lines of a file name are the ones that count. Each line is one JSON object:
 
 | `op` | What |
 | --- | --- |
-| `session` | Version, system, processors, photos, decided and kept, the weights, and how long photos took to be on screen (`half`, `nine_of_ten`, `slowest`, in ms) |
-| `photo` | For each decided photo: file name, `you` (pick or reject), score, sharpness, verdict, the eye, what the animal does, whether it was judged on the face, where face and animal are (fractions of the frame), rank in its moment, best in focus, camera and settings, whether a focus point was recorded and the RAW data could be read, the suggested and the confirmed name |
+| `session` | Version, system, processors, photos, decided and kept, the weights, and how long photos took to be on screen (`half`, `nine_of_ten`, `slowest`, in ms); whether culled `by_group` and with the `mouse`, how often a decision was `undone`, the `bursts` and the `burst_gap_s` they rest on, and `window`: frames drawn, how many took over 33 ms, the slowest |
+| `photo` | For each decided photo: file name, `you` (pick or reject), score, sharpness, verdict, the eye, what the animal does, whether it was judged on the face, where face and animal are (fractions of the frame), rank in its moment, best in focus, camera and settings, whether a focus point was recorded and the RAW data could be read, the suggested and the confirmed name; `nth` in the order of deciding, `by` (`key`, `mouse`, or `group` for K), `looked_ms` on screen before the decision, whether it had the `star` then, and which `burst` it belongs to |
 | `model` | Which model runs where (graphics card or processor) |
 | `scoring` | How many photos were measured, and ms for each |
+| `learning` | Each time Imai learned from the decisions: how many, what share it is sure of (`covers`), how often it was right on those held back (`right`), and whether Autopick may use it (`ready`) |
 
 What to look for: rejects with a high score and picks with a low one; moments in which the user
-picked another frame than the best in focus; names that were corrected.
+picked another frame than the best in focus (`star` false on a pick); bursts cut in two or run together; names that were corrected.
 
 ## What an error line must say
 

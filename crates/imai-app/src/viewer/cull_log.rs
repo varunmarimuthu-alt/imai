@@ -21,6 +21,19 @@ pub(super) struct Waits {
     all: Vec<Duration>,
 }
 
+/// How a photo came to its decision.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct How {
+    /// Its number in the order of deciding, from 1.
+    nth: usize,
+    /// "key", "mouse" or "group" (K: this one kept, the rest rejected).
+    by: &'static str,
+    /// Milliseconds on screen before; none for the other frames of a group.
+    looked_ms: Option<u64>,
+    /// Whether it had the star then; none when the group had none yet.
+    star: Option<bool>,
+}
+
 /// Waits kept: a few sessions' worth.
 const MOST: usize = 20_000;
 
@@ -52,6 +65,28 @@ fn short(v: impl Into<f64>) -> f64 {
 }
 
 impl Viewer {
+    /// Notes how photo `i` is being decided.
+    pub(super) fn remember(&mut self, i: usize, how: &'static str) {
+        let Some(id) = self.lib.photos.get(i).map(|p| p.id) else {
+            return;
+        };
+        let looked = (i == self.cur).then(|| self.looked_at_for().as_millis());
+        let h = How {
+            nth: self.trail.values().map(|h| h.nth).max().unwrap_or(0) + 1,
+            by: how,
+            looked_ms: looked.map(|ms| u64::try_from(ms).unwrap_or(u64::MAX)),
+            star: self.star(i).map(|s| s == i),
+        };
+        self.trail.insert(id, h);
+    }
+
+    /// Notes how long a frame of the window took.
+    pub(crate) fn drew(&mut self, took: Duration) {
+        self.frames.0 += 1;
+        self.frames.1 += u64::from(took > Duration::from_millis(33));
+        self.frames.2 = self.frames.2.max(took);
+    }
+
     /// The lines for this folder: one for the session, one for each decided photo.
     pub fn cull_log(&self) -> Vec<Value> {
         let (kept, decided) = self.decided();
@@ -70,6 +105,13 @@ impl Viewer {
             "skipped": self.lib.skipped.len(),
             "weights": self.weights,
             "ms_until_shown": self.waits.summary(),
+            "by_group": self.by_group,
+            "mouse": self.mouse_culls,
+            "undone": self.undone,
+            "bursts": self.analysis.bursts(),
+            "burst_gap_s": self.burst_gap,
+            "window": {"frames": self.frames.0, "over_33_ms": self.frames.1,
+                "slowest_ms": u64::try_from(self.frames.2.as_millis()).unwrap_or(u64::MAX)},
         })];
         let shots = self.shots();
         for (i, (p, s)) in self.lib.photos.iter().zip(&shots).enumerate() {
@@ -83,8 +125,14 @@ impl Viewer {
                 .as_ref()
                 .and_then(|m| m.inspection.as_ref())
                 .and_then(|m| m.metadata.focus.as_ref());
+            let how = self.trail.get(&p.id);
             out.push(json!({
                 "op": "photo",
+                "nth": how.map(|h| h.nth),
+                "by": how.map(|h| h.by),
+                "looked_ms": how.and_then(|h| h.looked_ms),
+                "star": how.and_then(|h| h.star),
+                "burst": place.and_then(|p| p.burst),
                 "file": p.name,
                 "you": if d == Decision::Pick { "pick" } else { "reject" },
                 "autopick": self.is_auto(i),

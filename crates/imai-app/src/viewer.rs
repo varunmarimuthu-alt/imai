@@ -91,6 +91,14 @@ pub struct Viewer {
     pub(crate) clicked: Option<(usize, bool)>,
     /// The photos (ids) whose picture was on screen in this frame.
     pub(crate) painted: Vec<usize>,
+    /// The decision being made comes from a click.
+    pub(crate) by_mouse: bool,
+    /// How each photo came to its decision, by photo id, for the culling log.
+    pub(crate) trail: HashMap<usize, cull_log::How>,
+    /// Decisions taken back.
+    pub(crate) undone: usize,
+    /// Frames drawn, how many took over 33 ms, and the slowest, for the culling log.
+    pub(crate) frames: (u64, u64, Duration),
     /// The pointer is on the photo area.
     pub(crate) is_hovered: bool,
     /// Toolbar counts and what they were computed from.
@@ -272,7 +280,13 @@ impl Viewer {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some((id, path)) = work.get(i) else { break };
-                        let meta = library::metadata_of(bytes.open(path, mode));
+                        let meta = crate::logging::unharmed("read_metadata", path, || {
+                            library::metadata_of(bytes.open(path, mode))
+                        })
+                        .unwrap_or_else(|| library::PhotoMeta {
+                            error: Some("it could not be read".to_owned()),
+                            ..library::PhotoMeta::default()
+                        });
                         if tx.send(MetaMsg::One(*id, meta)).is_err() {
                             return;
                         }
@@ -313,6 +327,10 @@ impl Viewer {
             mouse_culls: false,
             clicked: None,
             painted: Vec::new(),
+            by_mouse: false,
+            trail: HashMap::new(),
+            undone: 0,
+            frames: (0, 0, Duration::ZERO),
             is_hovered: false,
             zoom: Zoom::default(),
             peeking: false,
@@ -440,7 +458,8 @@ impl Viewer {
             self.filter,
             self.lib.photos.len(),
             self.analysis.generation,
-            self.soft_last,
+            // Group by group, a burst's frames stay together.
+            self.soft_last && !self.by_group,
             self.flagged_last.len(),
             if self.facets.by_notes() {
                 self.notes.generation
@@ -477,7 +496,7 @@ impl Viewer {
             // the end, in that order, for review.
             // Only once every photo is measured: before that, frames would hop to the end of
             // the strip while you cull.
-            let soft_ready = self.soft_last && self.analysis.complete();
+            let soft_ready = self.soft_last && !self.by_group && self.analysis.complete();
             let soft = |i: usize| {
                 soft_ready
                     && self.analysis.place(i).is_some_and(|p| p.marks.soft)
@@ -634,6 +653,10 @@ impl Viewer {
         } else {
             next
         };
+        if matches!(edit, Edit::Decide(Some(_))) {
+            let how = if self.by_mouse { "mouse" } else { "key" };
+            self.remember(cur, how);
+        }
         let all = self.all_photos();
         self.apply_edits(vec![(k, edit)], &all);
         if advance && let Some(i) = next {
@@ -672,6 +695,7 @@ impl Viewer {
     pub fn undo(&mut self) {
         let all = self.all_photos();
         if let Some(rel) = self.cull.undo(&all) {
+            self.undone += 1;
             self.show_rel(&rel);
         }
     }

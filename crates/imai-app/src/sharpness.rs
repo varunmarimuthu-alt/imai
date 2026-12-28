@@ -101,7 +101,10 @@ impl Scorer {
                             };
                         }
                     };
-                    let score = measure(&bytes, mode, &job);
+                    let score = crate::logging::unharmed("sharpness", &job.path, || {
+                        measure(&bytes, mode, &job)
+                    })
+                    .flatten();
                     if tx.send((job.id, score)).is_err() {
                         return;
                     }

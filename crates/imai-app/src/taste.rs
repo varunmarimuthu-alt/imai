@@ -107,6 +107,11 @@ impl Tastes {
         if let Some(rx) = &self.learning {
             match rx.try_recv() {
                 Ok(t) => {
+                    if let Some(t) = &t {
+                        let line = serde_json::json!({"op": "learning", "decisions": t.from,
+                            "covers": t.covers, "right": t.right, "ready": t.is_ready()});
+                        tracing::info!(target: crate::logging::CULL_TARGET, "{line}");
+                    }
                     self.taste = t;
                     self.generation += 1;
                 }

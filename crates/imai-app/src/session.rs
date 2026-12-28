@@ -909,6 +909,8 @@ impl Cull {
             self.failure(&text);
             any = true;
         }
+        // Asked first: what it reported before it ended is still taken in.
+        let dead = self.worker.as_ref().is_some_and(CullWorker::is_dead);
         let reports = self
             .worker
             .as_ref()
@@ -918,7 +920,24 @@ impl Cull {
         for r in reports {
             self.report(r);
         }
+        if dead {
+            self.writer_died();
+            any = true;
+        }
         any
+    }
+
+    /// The writer ended by itself: no save is waited for any longer, and the output counts as not
+    /// open. The marks are kept, and all sent again when it is opened again.
+    fn writer_died(&mut self) {
+        self.worker = None;
+        self.saving = None;
+        self.pending = 0;
+        self.unsaved = true;
+        let why =
+            "saving stopped unexpectedly. Your marks are kept: choose the output folder again";
+        self.output_error = Some(why.to_owned());
+        self.failure(why);
     }
 
     fn report(&mut self, r: Report) {
@@ -1117,6 +1136,20 @@ mod tests {
         // And it writes the new form.
         let json = serde_json::to_string(&p).unwrap();
         assert!(json.contains("\"marks\"") && !json.contains("\"photos\""));
+    }
+
+    #[test]
+    fn a_writer_that_ended_by_itself_is_not_waited_for() {
+        let marks = Pointer::parse(Path::new("/cards/A"), None);
+        let mut c = Cull::new(marks, SaveMode::Live, false);
+        c.saving = Some(Summary::default());
+        c.pending = 3;
+        c.writer_died();
+        assert!(c.save_progress().is_none() && c.saving.is_none());
+        assert_eq!(c.pending(), 0);
+        assert!(c.unsaved && c.output().is_none());
+        assert_eq!(c.failures.len(), 1, "the user is told");
+        assert!(c.output_error.is_some());
     }
 
     #[test]

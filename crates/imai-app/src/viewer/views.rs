@@ -126,11 +126,14 @@ impl Viewer {
     /// second keeper is never thrown away. Culling group by group, all of that for the group.
     pub fn keep_current(&mut self) {
         let burst = self.analysis.burst_frames(self.cur);
-        let frames = if self.by_group && !burst.is_empty() {
+        let mut frames = if self.by_group && !burst.is_empty() {
             burst
         } else {
             self.analysis.moment_frames(self.cur)
         };
+        // Never those a filter hides: the user has not seen them.
+        let shown: std::collections::HashSet<usize> = self.order().iter().copied().collect();
+        frames.retain(|j| *j == self.cur || shown.contains(j));
         if frames.len() < 2 {
             self.note = Some("Keep: this photo is a single shot".to_owned());
             return;
@@ -160,6 +163,9 @@ impl Viewer {
         };
         let all = self.all_photos();
         self.apply_edits(edits, &all);
+        for &j in &frames {
+            self.remember(j, "group");
+        }
         let rejected = frames.len() - 1 - kept;
         let name = self
             .lib
@@ -265,8 +271,10 @@ impl Viewer {
         let Some(p) = self.lib.photos.get(i) else {
             return;
         };
+        let k = session::key(p);
+        self.remember(i, if self.by_mouse { "mouse" } else { "key" });
         let all = self.all_photos();
-        self.apply_edits(vec![(session::key(p), Edit::Decide(Some(d)))], &all);
+        self.apply_edits(vec![(k, Edit::Decide(Some(d)))], &all);
     }
 
     /// The frames shown by the current view, in order (empty for a single photo). Only frames

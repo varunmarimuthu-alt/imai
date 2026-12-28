@@ -282,7 +282,10 @@ impl Notes {
                     }
                     let begun = Instant::now();
                     let whole = job.more.is_none();
-                    let seen = assess::assess(&bytes, mode, &job, finds.as_mut(), tells.as_mut());
+                    let seen = crate::logging::unharmed("notes", &job.path, || {
+                        assess::assess(&bytes, mode, &job, finds.as_mut(), tells.as_mut())
+                    })
+                    .flatten();
                     if whole {
                         photos += 1;
                         took += begun.elapsed();
