@@ -8,6 +8,7 @@
 pub mod ai;
 pub mod analysis;
 pub mod app;
+pub mod closeup;
 pub mod decoder;
 pub mod finder;
 pub mod gpu;

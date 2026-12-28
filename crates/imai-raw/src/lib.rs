@@ -47,7 +47,7 @@ pub mod x3f;
 
 use std::path::{Path, PathBuf};
 
-pub use decode::RgbImage;
+pub use decode::{RgbImage, StoredPreview};
 pub use histogram::{Histogram, HistogramSource};
 pub use inspect::{Inspection, inspect};
 pub use mmap::MappedFile;
@@ -266,6 +266,26 @@ impl RawFile {
             }
         }
         Err(first_err.unwrap_or(RawError::NoPreview))
+    }
+
+    /// Decodes the preview at its own size, as stored, to cut upright parts out of it. The next
+    /// largest embedded image takes the place of a damaged one, as in [`Self::decode_preview`].
+    ///
+    /// # Errors
+    /// As [`Self::decode_preview`].
+    pub fn stored_preview(&self) -> Result<StoredPreview, RawError> {
+        let orientation = self.inspection.metadata.orientation;
+        for j in &self.inspection.images {
+            if let Some(bytes) = self.map.bytes().get(j.range.clone())
+                && let Ok(img) = decode::decode_image(bytes, j, Orientation::from_exif(1), None)
+            {
+                return Ok(StoredPreview::new(img, orientation));
+            }
+        }
+        // Developed from the raw data if there is no picture inside (upright already), or the
+        // reason why nothing can be shown.
+        self.decode_preview(None)
+            .map(|img| StoredPreview::new(img, Orientation::from_exif(1)))
     }
 
     /// Decodes a thumbnail fitted inside `fit`, from the smallest embedded JPEG that is at

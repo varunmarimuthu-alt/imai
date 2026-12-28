@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use imai_raw::{RawFile, ReadMode, RgbImage};
 
+use crate::closeup::Held;
 use crate::pipeline::{Cancel, Decode, Decoded, Level, histograms};
 
 /// Longest side of a filmstrip thumbnail, in pixels.
@@ -139,6 +140,7 @@ pub struct RawDecoder {
     paths: Arc<RwLock<Vec<PathBuf>>>,
     root: PathBuf,
     mode: ReadMode,
+    held: Arc<Held>,
 }
 
 impl RawDecoder {
@@ -155,7 +157,15 @@ impl RawDecoder {
             paths,
             root,
             mode,
+            held: Arc::default(),
         }
+    }
+
+    /// Takes the full preview from `held` when it is there already.
+    #[must_use]
+    pub fn sharing(mut self, held: Arc<Held>) -> Self {
+        self.held = held;
+        self
     }
 }
 
@@ -183,7 +193,10 @@ impl Decode for RawDecoder {
             let img = match level {
                 Level::Thumb => file.decode_thumbnail((THUMB_PX, THUMB_PX)),
                 Level::Screen => file.decode_preview(Some((SCREEN_PX, SCREEN_PX))),
-                Level::Full => file.decode_preview(Some((FULL_PX, FULL_PX))),
+                Level::Full => match self.held.of(&path) {
+                    Some(p) => p.part((0, 0), p.size(), (FULL_PX, FULL_PX)),
+                    None => file.decode_preview(Some((FULL_PX, FULL_PX))),
+                },
             }
             .map_err(|e| describe(&e))?;
             if cancel.is_cancelled() {

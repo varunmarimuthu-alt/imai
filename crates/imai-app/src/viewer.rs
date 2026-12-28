@@ -21,6 +21,7 @@ use crate::library::{self, Library, PhotoMeta, StandaloneJpegs};
 use crate::pipeline::{self, Decode, Key, Level, Pipeline};
 use crate::session::{self, Cull, Decision, Filter};
 
+mod closeup;
 mod cull_log;
 mod develop;
 mod filmstrip;
@@ -50,7 +51,10 @@ enum MetaMsg {
     Done,
 }
 
-/// How long a photo is shown before the Close-up decodes its full preview.
+/// How long a photo is shown with the Close-up open before its whole full preview is made too, so
+/// that zooming in does not wait. It goes to the graphics card only when it is shown.
+const SETTLED: Duration = Duration::from_secs(1);
+/// How long a photo is shown before the Close-up asks for its part of the full preview.
 pub const CLOSEUP_DWELL: Duration = Duration::from_millis(250);
 
 /// RAW histograms kept in memory before the oldest are forgotten.
@@ -171,6 +175,12 @@ pub struct Viewer {
     pub weights: [u32; 4],
     /// The Close-up shows 100 %, not the whole face.
     closeup_actual: bool,
+    /// Makes the Close-up's pictures.
+    closeup: crate::closeup::CloseUp,
+    /// Those shown lately, the last one last.
+    parts: Vec<closeup::Shown>,
+    /// What was asked for last.
+    part_asked: Option<crate::closeup::Ask>,
     /// The longest gap between frames of a burst, in seconds (a setting).
     pub burst_gap: f64,
     /// Group by group ([`groups`]), instead of all photos (a setting).
@@ -238,14 +248,19 @@ impl Viewer {
                 Arc::new(move || c.request_repaint()),
             )
         };
-        let decoder: Arc<dyn Decode> = Arc::new(RawDecoder::new(
-            Arc::clone(&paths),
-            lib.root.clone(),
-            mode,
-            Arc::clone(&card_bytes),
-        ));
         let repaint_ctx = ctx.clone();
         let on_ready: Arc<dyn Fn() + Send + Sync> = Arc::new(move || repaint_ctx.request_repaint());
+        let closeup =
+            crate::closeup::CloseUp::start(Arc::clone(&card_bytes), mode, Arc::clone(&on_ready));
+        let decoder: Arc<dyn Decode> = Arc::new(
+            RawDecoder::new(
+                Arc::clone(&paths),
+                lib.root.clone(),
+                mode,
+                Arc::clone(&card_bytes),
+            )
+            .sharing(closeup.held()),
+        );
         let threads = std::thread::available_parallelism()
             .map_or(2, std::num::NonZero::get)
             .saturating_sub(1)
@@ -368,6 +383,9 @@ impl Viewer {
             focus_from: None,
             weights: imai_vision::quality::WEIGHTS,
             closeup_actual: false,
+            closeup,
+            parts: Vec::new(),
+            part_asked: None,
             burst_gap: imai_vision::BURST_GAP_DEFAULT,
             by_group: false,
             group_place: None,
@@ -860,15 +878,18 @@ impl Viewer {
         }
 
         // The card.
+        let mut forget = false;
         if let Some(rx) = &self.watch_rx {
             while let Ok(present) = rx.try_recv() {
                 if !present {
                     // A card put back may hold other files under the same names.
                     self.card_bytes.clear();
+                    forget = true;
                 }
                 if present && self.card_gone {
                     tracing::info!("card is back");
                     self.pipeline.retry_failed();
+                    forget = true;
                     self.notes.retry();
                 }
                 if !present && !self.card_gone {
@@ -876,6 +897,9 @@ impl Viewer {
                 }
                 self.card_gone = !present;
             }
+        }
+        if forget {
+            self.forget_parts();
         }
 
         // RAW histogram for the current photo, once it has been shown for a moment.
@@ -926,13 +950,7 @@ impl Viewer {
         self.analysis_tick(ctx);
         // What to decode, most urgent first (pipeline keys are photo ids).
         let order = self.order().to_vec();
-        // The close-up wants the full preview only once the photo has been looked at for a
-        // moment, so moving through photos with it open does not decode every full preview.
-        let dwelt = self.cur_since.elapsed() >= CLOSEUP_DWELL;
-        if closeup_open && !dwelt {
-            ctx.request_repaint_after(CLOSEUP_DWELL);
-        }
-        let full = self.zoom.scale.is_some() || self.peeking || (closeup_open && dwelt);
+        let full = self.zoom.scale.is_some() || self.peeking;
         let mut first =
             pipeline::wanted_for(self.cur, &order, self.read_ahead, full, &self.visible);
         self.group_place = None;
@@ -942,6 +960,21 @@ impl Viewer {
             let soon = self.next_group_opens_at().map(|i| (i, Level::Screen));
             if let Some(s) = soon.filter(|s| !first.contains(s)) {
                 first.insert(first.len().min(3), s);
+            }
+        }
+        // Looked at for a while: the full preview is made ready, after everything more urgent,
+        // in case the user zooms in. Moving through photos never makes every one of them.
+        let mut spare = None;
+        if closeup_open && !full {
+            let shown = self.cur_since.elapsed();
+            if shown >= SETTLED {
+                let after = first
+                    .iter()
+                    .take_while(|k| k.1 == Level::Screen || k.0 == self.cur);
+                first.insert(after.count(), (self.cur, Level::Full));
+                spare = self.current().map(|p| (p.id, Level::Full));
+            } else {
+                ctx.request_repaint_after(SETTLED.saturating_sub(shown));
             }
         }
         let wanted: Vec<Key> = first
@@ -960,7 +993,7 @@ impl Viewer {
         let mut budget_thumb = 48;
         let mut pending = false;
         for (k, key) in wanted.iter().enumerate() {
-            if self.textures.map.contains_key(key) {
+            if self.textures.map.contains_key(key) || Some(*key) == spare {
                 continue;
             }
             let urgent = k < 3;
@@ -1005,6 +1038,7 @@ impl Viewer {
     pub fn drop_textures(&mut self) {
         self.textures.clear();
         self.pipeline.reset();
+        self.forget_parts();
         *self
             .paths
             .write()

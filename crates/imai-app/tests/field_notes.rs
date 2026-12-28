@@ -185,17 +185,55 @@ fn the_close_up_shows_the_whole_face() {
     let [x, y, half] = v.head(0).expect("the head was found");
     assert!(x < 0.5 && y < 0.5 && half > 0.0, "{x} {y} {half}");
     assert!(v.is_on_head(0));
-    let (at, wide, what) = v.closeup_at(egui::Vec2::new(640.0, 480.0), 100.0);
-    assert_eq!(what, "The face");
+    let full = egui::Vec2::new(640.0, 480.0);
+    let look = v.closeup_at(full, egui::Vec2::new(130.0, 100.0));
+    let (at, wide) = (look.at, look.high);
+    assert_eq!((look.what, look.wide), ("The face", false));
     assert!((at.x / 640.0 - x).abs() < 0.01 && (at.y / 480.0 - y).abs() < 0.01);
     // The whole of it is seen.
     assert!(
         wide >= 2.0 * half * 640.0 || wide >= 480.0,
         "{wide} for {half}"
     );
-    h.step();
-    h.step();
-    h.get_by_label_contains("The face at");
+    // The part in full detail arrives.
+    pump(&mut h, |h| {
+        h.query_by_label_contains("The face at").is_some()
+    });
+    h.state_mut().finish();
+}
+
+/// With the camera's focus up and to the right, away from the pretend head.
+fn raw(spoil: &str, seed: u32) -> Vec<u8> {
+    let small = imai_raw::fixtures::jpeg(160, 120);
+    imai_raw::fixtures::nef_with(1, 13, photo(spoil, seed), small.clone(), small)
+}
+
+#[test]
+fn a_soft_face_is_shown_together_with_the_focus_point() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Card");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("DSC_0001.NEF"), raw("sharp", 1)).unwrap();
+    std::fs::write(root.join("DSC_0002.NEF"), raw("soft", 2)).unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = open(&root, settings.path());
+    all_scored(&mut h);
+    let look = |h: &mut Harness<'_, ImaiApp>, name: &str| {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        let i = v.lib.photos.iter().position(|p| p.name == name).unwrap();
+        v.go(i);
+        v.closeup_at(egui::Vec2::new(640.0, 480.0), egui::Vec2::new(130.0, 100.0))
+    };
+    // The camera focused elsewhere, but the face is sharp: that is what counts.
+    let l = look(&mut h, "DSC_0001.NEF");
+    assert_eq!((l.what, l.wide), ("The face", false));
+    let l = look(&mut h, "DSC_0002.NEF");
+    assert!(l.wide && l.what.starts_with("Focus "), "{l:?}");
+    pump(&mut h, |h| {
+        h.query_by_label_contains(&format!("{} at", l.what))
+            .is_some()
+    });
+    h.get_by_label_contains("face soft");
     h.state_mut().finish();
 }
 

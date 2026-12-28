@@ -111,7 +111,9 @@ Bursts, compare and survey views, focus peaking and the like come in later parts
 Focus boxes are shown only where Imai is sure of them: not in automatic AF-area modes (Nikon
 Auto, Canon Auto / Face + Tracking / Whole Area, Sony Wide), not for Canon compacts.
 
-The right panel shows the animal's face for each photo, and the score. A folder with RAW files
+The right panel shows the animal's face for each photo, and the score. When the face or eye is soft and the
+camera focused elsewhere, it shows both: the circle is the eye or face, the square where the camera focused.
+Imai only warns and scores lower; it never suggests a reject for it. A folder with RAW files
 shows those only; JPEGs without one are counted in the status bar and shown if Settings says so.
 
 ## 3b. Name the picks (Part 7)

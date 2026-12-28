@@ -62,6 +62,12 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **The Close-up shows why a face is soft.** A sharp face is shown close, as before, wherever the camera focused.
+  When the face or eye is soft and the camera focused elsewhere, the view widens to both: a circle around the
+  eye or face, a square where the camera focused, and a line in amber such as "Focus off the head · eye soft".
+  Without a face it shows the whole animal. A click still shows 100 %, now at the eye when it was found.
+- **A faster Close-up.** It makes only the part it shows rather than the whole 45-megapixel preview, so it
+  appears about four times sooner, and the window no longer stops for a moment to hand 180 MB to the graphics card.
 - **All keys at a glance.** Imai shows every key in one window when it starts, sorted by what the keys are
   for. Turn that off in the window or in Settings; open it at any time with ?, F1 or from Settings. No key
   decides about a photo while the window lies over it.

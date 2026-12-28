@@ -269,6 +269,85 @@ fn resize_to_fit(img: RgbImage, tw: u32, th: u32) -> Result<RgbImage, RawError> 
     })
 }
 
+/// A whole preview as the camera stored it. Turning 45 megapixels upright takes longer than
+/// decoding them, so only the parts that are shown are turned.
+#[derive(Debug)]
+pub struct StoredPreview {
+    img: RgbImage,
+    orientation: Orientation,
+}
+
+impl StoredPreview {
+    /// `img` is upright once `orientation` is applied.
+    pub fn new(img: RgbImage, orientation: Orientation) -> Self {
+        Self { img, orientation }
+    }
+
+    /// Its upright width and height.
+    pub fn size(&self) -> (u32, u32) {
+        if self.orientation.swaps_axes() {
+            (self.img.height, self.img.width)
+        } else {
+            (self.img.width, self.img.height)
+        }
+    }
+
+    /// The upright part from `min` to `max` (x, y in upright pixels; brought within the photo, at
+    /// least one pixel), scaled down to fit inside `most` when it is clearly bigger.
+    ///
+    /// # Errors
+    /// [`RawError::Decode`] if resizing fails.
+    pub fn part(
+        &self,
+        min: (u32, u32),
+        max: (u32, u32),
+        most: (u32, u32),
+    ) -> Result<RgbImage, RawError> {
+        let (w, h) = self.size();
+        let bad = || RawError::Decode("empty preview".into());
+        if w == 0 || h == 0 {
+            return Err(bad());
+        }
+        let (x0, y0) = (min.0.min(w - 1), min.1.min(h - 1));
+        let (x1, y1) = (max.0.clamp(x0 + 1, w), max.1.clamp(y0 + 1, h));
+        // The same corners as stored: the inverse of what `orient` does.
+        let (sw, sh) = (self.img.width, self.img.height);
+        let (left, top, right, bottom) = match self.orientation.value() {
+            2 => (sw - x1, y0, sw - x0, y1),
+            3 => (sw - x1, sh - y1, sw - x0, sh - y0),
+            4 => (x0, sh - y1, x1, sh - y0),
+            5 => (y0, x0, y1, x1),
+            6 => (y0, sh - x1, y1, sh - x0),
+            7 => (sw - y1, sh - x1, sw - y0, sh - x0),
+            8 => (sw - y1, x0, sw - y0, x1),
+            _ => (x0, y0, x1, y1),
+        };
+        let line = sw as usize * 3;
+        let mut pixels = Vec::with_capacity((right - left) as usize * (bottom - top) as usize * 3);
+        for row in self
+            .img
+            .pixels
+            .chunks_exact(line)
+            .take(bottom as usize)
+            .skip(top as usize)
+        {
+            pixels.extend_from_slice(
+                row.get(left as usize * 3..right as usize * 3)
+                    .ok_or_else(bad)?,
+            );
+        }
+        let cut = RgbImage {
+            width: right - left,
+            height: bottom - top,
+            pixels,
+        };
+        // A few pixels more than there is room for are not worth softening the rest.
+        let near = |have: u32, room: u32| have <= room.saturating_add(room / 50);
+        let fit = (!near(x1 - x0, most.0) || !near(y1 - y0, most.1)).then_some(most);
+        fit_and_orient(cut, self.orientation, fit)
+    }
+}
+
 /// Applies an EXIF orientation by moving pixels.
 pub fn orient(img: RgbImage, o: Orientation) -> RgbImage {
     let v = o.value();
@@ -320,6 +399,48 @@ mod tests {
             height: h,
             pixels,
         }
+    }
+
+    #[test]
+    fn a_part_is_the_same_as_cut_from_the_upright_photo() {
+        let (w, h) = (7u32, 5u32);
+        let pixels = (0..w * h * 3).map(|v| u8::try_from(v).unwrap()).collect();
+        let img = RgbImage {
+            width: w,
+            height: h,
+            pixels,
+        };
+        for value in 1..=8 {
+            let o = Orientation::from_exif(value);
+            let upright = orient(img.clone(), o);
+            let p = StoredPreview::new(img.clone(), o);
+            assert_eq!(p.size(), (upright.width, upright.height));
+            let part = p.part((1, 2), (4, 5), (99, 99)).unwrap();
+            assert_eq!((part.width, part.height), (3, 3), "orientation {value}");
+            for y in 0..3usize {
+                for x in 0..3usize {
+                    let a = (y * 3 + x) * 3;
+                    let b = ((y + 2) * upright.width as usize + x + 1) * 3;
+                    assert_eq!(part.pixels[a..a + 3], upright.pixels[b..b + 3], "{value}");
+                }
+            }
+            // Outside the photo, or upside down: something, not the end of Imai.
+            assert!(p.part((90, 90), (0, 0), (99, 99)).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_big_part_is_scaled_to_the_room_there_is() {
+        let img = RgbImage {
+            width: 400,
+            height: 300,
+            pixels: vec![9; 400 * 300 * 3],
+        };
+        let p = StoredPreview::new(img, Orientation::from_exif(6));
+        let all = p.part((0, 0), p.size(), (150, 150)).unwrap();
+        assert_eq!((all.width, all.height), (113, 150));
+        let near = p.part((0, 0), (151, 151), (150, 150)).unwrap();
+        assert_eq!((near.width, near.height), (151, 151));
     }
 
     #[test]

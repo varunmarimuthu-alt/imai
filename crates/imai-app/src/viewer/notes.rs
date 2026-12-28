@@ -274,6 +274,11 @@ impl Viewer {
         self.notes.get(&id(self.lib.photos.get(i)?))?.head
     }
 
+    /// All that was measured in photo `i`.
+    pub(super) fn assessed(&self, i: usize) -> Option<Assessed> {
+        self.notes.get(&id(self.lib.photos.get(i)?)).copied()
+    }
+
     /// What is known about the eye in photo `i`.
     pub fn eye(&self, i: usize) -> Eye {
         let seen = self.lib.photos.get(i).and_then(|p| self.notes.get(&id(p)));

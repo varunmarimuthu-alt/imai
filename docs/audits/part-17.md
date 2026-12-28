@@ -72,6 +72,26 @@ scales the whole preview (313 ms), converts it (150 ms) and hands 180 MB to the 
 104 ms here) for each photo looked at for 250 ms, to show a small part of it. Each photo's preview is decoded three times over (screen,
 sharpness, score; about 110 ms each). Neither is an error; both are the first things to make faster.
 
+### The Close-up, wider and faster (28 December, evening; asked for by the owner)
+
+| Asked for | Test |
+| --- | --- |
+| Face sharp: close, wherever the camera focused | `a_sharp_face_is_shown_tight_wherever_the_camera_focused` |
+| Face or eye soft and the focus elsewhere: both in view, marked, with a warning | `a_soft_face_with_the_focus_elsewhere_is_shown_with_the_focus_point` (upright and level photos, flat and tall panels), `a_soft_face_is_shown_together_with_the_focus_point` (the whole app, pretend NEFs) |
+| No face: the whole animal | `without_a_face_the_whole_animal_is_shown` |
+| Only the part shown is made | `only_the_part_asked_for_is_made_and_the_preview_is_kept`, `a_part_is_the_same_as_cut_from_the_upright_photo` (all 8 orientations) |
+| A photo that cannot be read | `a_photo_that_cannot_be_read_is_not_tried_for_ever` |
+
+Same machine and preview as above: 412 ms before, 114 ms now, 0.4 ms for another part of the same photo; 179 MB to the graphics card
+before, 0.2 MB now. The panel was also looked at with the released models on two real photos, one of them blurred on purpose, with a
+made-up focus point.
+
+- An eye is measured only in the best frames and the picks; for the others the face decides.
+- Imai knows the focus is not on the head, not what it is on, so it says "off the head", never "on the wing".
+- Zooming in within the first second on a photo now makes the full preview then (before, it was often there after a quarter of a second);
+  the photo is seen a little softer until it arrives.
+- Not tested: a real NEF with its focus point off the head, and the time on the owner's computer.
+
 ## Risks
 
 - What is learned rests on what Imai measures. Someone who keeps photos for pose or rarity will see it stay unsure, which it says.

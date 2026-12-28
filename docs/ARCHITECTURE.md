@@ -85,13 +85,15 @@ and `remove_own` (Imai's recorded files only, refused if changed since), `append
   one read of each file (`decoder::CardBytes`, a quarter of the image cache).
 - **Decoding** (`imai-decode-N`, cores − 1, 2–6): the image pipeline (`imai_app::pipeline`).
   Each frame the UI states what it wants, most urgent first: the current photo's screen
-  preview, its thumbnail, read-ahead (next 3, previous 1), the full preview when zoomed or for
-  the Close-up, then the visible thumbnails. Workers take the most urgent job; anything no
+  preview, its thumbnail, read-ahead (next 3, previous 1), the full preview when zoomed (or made
+  ready, but not uploaded, once a photo was looked at for a second with the Close-up open), then the visible thumbnails. Workers take the most urgent job; anything no
   longer wanted is dropped or cancelled. Results wait in least-recently-used caches per level
   (thumb 15 %, screen 55 %, full 30 % of the cache size) until the UI uploads them, a few per
   frame, current photo first.
-- **RAW histogram** (`imai-raw-histogram`): one at a time, for the photo shown for 300 ms. The
-  Close-up's full preview likewise waits until a photo has been shown for 250 ms.
+- **RAW histogram** (`imai-raw-histogram`): one at a time, for the photo shown for 300 ms.
+- **Close-up** (`imai-closeup-N`, 2, `imai_app::closeup`): cuts the part in view out of the full
+  preview, at the panel's size, for the photo shown for 250 ms. Only the last request counts; the last
+  preview is kept for other parts of the same photo and for zooming.
 - **Card watcher** (`imai-watch-card`): for a card, checks once a second that its folder is
   still there.
 - **Cull writer** (`imai-cull-writer`): `imai_cull::worker`, one per output folder; handles the
