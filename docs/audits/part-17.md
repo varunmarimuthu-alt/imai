@@ -118,6 +118,7 @@ His log: 8,180 files imported and checked in about 18 minutes, none failed; then
 | For Nikon's HE and HE* files the whole file was read only to learn that its RAW data cannot be decoded | Not read | read |
 | Culling waited for the import | It can start at once from the card | `culling_starts_while_the_card_is_imported`, `background_work_waits_but_never_for_ever` |
 | No folder could be made or renamed; the selected folder was not the one taken | Both | `folders_are_made_renamed_and_taken_in_the_chooser`, `the_folder_chooser_changes_nothing_on_the_card`, `folders_are_made_and_renamed_never_over_another`, `bad_names_are_refused`, `a_folder_imai_writes_to_keeps_its_name`, `the_card_is_only_ever_looked_at` |
+| After a refused name the field had lost the keyboard if the disk was slow (found by the Windows build) | It takes it back | the chooser's test, on Windows and with a disk slowed on purpose |
 | Settings small; no way to save or go back | A page over the window | `settings_fill_the_window_and_saving_asks_to_go_back` |
 | Show all panels did only part of it, unseen behind Settings | All of it, and in the Options menu | `show_all_panels_brings_everything_back_at_its_usual_size` |
 | Boxes of many sizes, two at once, no OK | One size and place, one at a time | `the_boxes_have_one_size_and_place`, `skipped_files_are_told_once_with_an_ok` |

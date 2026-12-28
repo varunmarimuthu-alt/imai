@@ -248,7 +248,7 @@ fn tools(ui: &mut Ui, picker: &mut Picker, did: &mut Did) {
                         .char_limit(200),
                 )
                 .labelled_by(label.id);
-            if n.fresh {
+            if n.fresh && !busy {
                 field.request_focus();
                 n.fresh = false;
             }

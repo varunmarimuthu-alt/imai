@@ -292,6 +292,10 @@ impl Picker {
                 Some(done)
             }
             Err(why) => {
+                // The field takes the keyboard back, for another name.
+                if let Some(n) = &mut self.naming {
+                    n.fresh = true;
+                }
                 self.refused = Some(why);
                 None
             }
