@@ -60,7 +60,11 @@ impl ImaiApp {
             self.open_import();
         }
         if save {
-            self.start_save_dialog();
+            if self.show_settings {
+                self.save_settings_now();
+            } else {
+                self.start_save_dialog();
+            }
         }
         if search {
             if self.search.open {
@@ -84,14 +88,20 @@ impl ImaiApp {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.asking_to_quit {
                 self.asking_to_quit = false;
-            } else if self.picker.is_some() {
-                self.picker = None;
+            } else if let Some(p) = &mut self.picker {
+                if p.naming.is_some() {
+                    p.naming = None;
+                } else {
+                    self.picker = None;
+                }
             } else if self.show_cheatsheet {
                 self.show_cheatsheet = false;
             } else if self.show_licences {
                 self.show_licences = false;
             } else if self.show_about {
                 self.show_about = false;
+            } else if self.settings_ask {
+                self.settings_ask = false;
             } else if self.show_settings {
                 self.show_settings = false;
             } else if self.show_skipped {
@@ -135,6 +145,10 @@ impl ImaiApp {
                 || i.consume_key(Modifiers::SHIFT, Key::Slash)
         }) {
             self.show_cheatsheet = !self.show_cheatsheet;
+        }
+        // Settings cover the photo and everything about it.
+        if self.show_settings {
+            return;
         }
         // Panels: I Info, Shift+H Histogram, / Close-up (Imai 1's keys).
         for (mods, key, name) in [

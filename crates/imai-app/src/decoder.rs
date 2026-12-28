@@ -27,24 +27,52 @@ pub const FULL_PX: u32 = 8192;
 /// The message shown when the card has gone.
 pub const CARD_REMOVED: &str = "Card removed. Put it back to continue.";
 
-/// Card files read into memory, shared by everything that reads them: metadata, every preview
-/// size and the RAW histogram all use one read of each file while it stays here. Two threads
-/// asking for the same file wait for one read. Only used for removable media; files on fixed
-/// disks are mapped, which costs no read.
+/// Photos on a card, open and shared by everything that reads them: metadata, every preview
+/// size and the RAW histogram. Each is read in parts ([`RawFile`]): its headers once, a picture
+/// inside it when it is first wanted. Two threads asking for the same photo wait for one read.
+/// Only used for removable media; files on fixed disks are mapped, which costs no read.
 pub struct CardBytes {
     state: Mutex<CardState>,
     ready: Condvar,
     budget: usize,
-    /// Files read from the card so far (for tests and the log).
+    /// Files opened on the card so far (for tests and the log).
     pub reads: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Default)]
 struct CardState {
-    map: HashMap<PathBuf, (Arc<[u8]>, u64)>,
+    map: HashMap<PathBuf, (Arc<RawFile>, u64)>,
     reading: HashSet<PathBuf>,
-    bytes: usize,
     tick: u64,
+}
+
+impl CardState {
+    /// Drops the photos not used for longest until what the rest hold fits. One that holds
+    /// nothing but its headers costs next to nothing, and spares the card when asked for again.
+    fn fit(&mut self, budget: usize) {
+        let mut held: Vec<(u64, usize, &PathBuf)> = self
+            .map
+            .iter()
+            .map(|(p, (f, t))| (*t, f.held(), p))
+            .filter(|h| h.1 > 0)
+            .collect();
+        let mut sum: usize = held.iter().map(|h| h.1).sum();
+        if sum <= budget {
+            return;
+        }
+        held.sort_unstable();
+        let mut gone = Vec::new();
+        for (_, bytes, path) in held {
+            if sum <= budget {
+                break;
+            }
+            sum -= bytes;
+            gone.push(path.clone());
+        }
+        for path in gone {
+            self.map.remove(&path);
+        }
+    }
 }
 
 impl CardBytes {
@@ -58,29 +86,28 @@ impl CardBytes {
         }
     }
 
-    /// Opens a photo: from the shared bytes when copying from a card, mapped otherwise.
+    /// Opens a photo: the shared one when reading from a card, mapped otherwise.
     ///
     /// # Errors
     /// As [`RawFile::open_with`].
-    pub fn open(&self, path: &Path, mode: ReadMode) -> Result<RawFile, imai_raw::RawError> {
+    pub fn open(&self, path: &Path, mode: ReadMode) -> Result<Arc<RawFile>, imai_raw::RawError> {
+        let read = || RawFile::open_with(path, mode).map(Arc::new);
         if mode != ReadMode::Copied {
-            return RawFile::open_with(path, mode);
+            return read();
         }
-        let bytes = self.bytes(path)?;
-        RawFile::from_shared(path, bytes)
-    }
-
-    fn bytes(&self, path: &Path) -> Result<Arc<[u8]>, imai_raw::RawError> {
         {
             let Ok(mut st) = self.state.lock() else {
-                return imai_raw::MappedFile::read_shared(path);
+                return read();
             };
             loop {
                 st.tick += 1;
                 let tick = st.tick;
-                if let Some((b, used)) = st.map.get_mut(path) {
+                if let Some((f, used)) = st.map.get_mut(path) {
                     *used = tick;
-                    return Ok(Arc::clone(b));
+                    let f = Arc::clone(f);
+                    // Pictures were read since it was opened.
+                    st.fit(self.budget);
+                    return Ok(f);
                 }
                 if !st.reading.contains(path) {
                     st.reading.insert(path.to_path_buf());
@@ -88,49 +115,44 @@ impl CardBytes {
                 }
                 st = match self.ready.wait(st) {
                     Ok(g) => g,
-                    Err(_) => return imai_raw::MappedFile::read_shared(path),
+                    Err(_) => return read(),
                 };
             }
         }
-        let read = imai_raw::MappedFile::read_shared(path);
+        // Taken back even if the read panics, or others would wait for it for ever.
+        let _reading = Reading { of: self, path };
+        let file = read()?;
         self.reads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut st) = self.state.lock() {
-            st.reading.remove(path);
-            if let Ok(b) = &read
-                && b.len() <= self.budget
-            {
-                st.tick += 1;
-                let tick = st.tick;
-                st.bytes += b.len();
-                if let Some((old, _)) = st.map.insert(path.to_path_buf(), (Arc::clone(b), tick)) {
-                    st.bytes -= old.len();
-                }
-                while st.bytes > self.budget {
-                    let Some(oldest) = st
-                        .map
-                        .iter()
-                        .min_by_key(|(_, (_, t))| *t)
-                        .map(|(k, _)| k.clone())
-                    else {
-                        break;
-                    };
-                    if let Some((b, _)) = st.map.remove(&oldest) {
-                        st.bytes -= b.len();
-                    }
-                }
-            }
+            st.tick += 1;
+            let tick = st.tick;
+            st.map.insert(path.to_path_buf(), (Arc::clone(&file), tick));
+            st.fit(self.budget);
         }
-        self.ready.notify_all();
-        read
+        Ok(file)
     }
 
     /// Forgets every file (the card was pulled out, or the folder closed).
     pub fn clear(&self) {
         if let Ok(mut st) = self.state.lock() {
             st.map.clear();
-            st.bytes = 0;
         }
+    }
+}
+
+/// A photo being opened, until this is dropped.
+struct Reading<'a> {
+    of: &'a CardBytes,
+    path: &'a Path,
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut st) = self.of.state.lock() {
+            st.reading.remove(self.path);
+        }
+        self.of.ready.notify_all();
     }
 }
 

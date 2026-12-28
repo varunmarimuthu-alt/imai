@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 pub mod book;
+mod folders;
 pub mod import;
 pub mod ledger;
 pub mod save;

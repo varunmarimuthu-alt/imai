@@ -40,16 +40,21 @@ want the photos on the computer first (`imai_cull::import`, reusable by Ferry):
   sequence numbers are never reused in that working folder (`imai-imports.json`);
 - every copy is verified as for keepers and listed in `imai-checksums.csv`; the window shows
   progress, speed and *Verified: N files copied and checked*, or what failed. A card pulled out
-  part-way keeps everything already copied; importing again copies only the rest.
+  part-way keeps everything already copied; importing again copies only the rest;
+- **Import and start culling** opens the card itself at once and imports behind. Before each megabyte the import
+  waits (at most 0.4 s) while a photo to look at is on its way; the status bar shows how far it is.
 
 ## 1. Open a folder or a card (Part 3)
 
 - File → Open folder or Open card (or cull the folder an import just filled). The input is
   read-only, always.
 - **Where the files are from decides how they are read.** On a removable card
-  (`imai_raw::media::is_removable`, once per folder): files are copied into memory before
-  reading (`ReadMode::Copied`), and a banner says *Don't remove the card until the import
+  (`imai_raw::media::is_removable`, once per folder): what is needed of a file is read into
+  memory (`ReadMode::Copied`: its headers, about 0.5 MB, for time and focus point; a picture inside it when it is
+  shown or measured; all of it only for the RAW histogram and a render), and a banner says *Don't remove the card until the import
   finishes.* On a fixed disk: memory-mapped (`ReadMode::Mapped`).
+- **A folder without photos but with folders inside** (an import filed by day, a card's top folder) opens with the
+  photos in them, whatever the subfolder setting says.
 - **Skipped files.** Videos, sidecars, broken and unsupported files (`RawError::NotRecognised`
   or an I/O error) are skipped, never decoded. When reading finishes, a pop-up says
   *N files were skipped* with the list and the reason for each.

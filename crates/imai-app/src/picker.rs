@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
+use imai_cull::{CullError, GuardedWriter};
+
 /// What the chooser is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
@@ -46,7 +48,30 @@ impl Purpose {
             Self::Library => "Add",
         }
     }
+
+    /// Folders can be made and renamed here: where photos go, never where they come from.
+    pub fn arranges(self) -> bool {
+        use crate::import::Target;
+        match self {
+            Self::Save | Self::Home | Self::Import(Target::Working | Target::Backup) => true,
+            Self::Open | Self::Card | Self::Library | Self::Import(Target::Card) => false,
+        }
+    }
 }
+
+/// A folder being given a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Naming {
+    /// The folder that gets another name; `None`: a new one.
+    pub folder: Option<String>,
+    /// The name typed so far.
+    pub text: String,
+    /// The field has yet to take the keyboard.
+    pub fresh: bool,
+}
+
+/// What a worker did to a folder: what it was, if it was renamed, and what it is now.
+pub type Arranged = (Option<PathBuf>, PathBuf);
 
 /// A place offered in the side list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +113,17 @@ pub struct Picker {
     pub recursive: bool,
     /// Selected row in the subfolder list.
     pub selected: usize,
+    /// The row was chosen by the user: the confirm button means that folder, not the one shown.
+    pub picked: bool,
+    /// A folder being made or renamed.
+    pub naming: Option<Naming>,
+    /// Why that did not work.
+    pub refused: Option<String>,
+    /// Folders gone through, to go back to.
+    pub back: Vec<PathBuf>,
+    /// To be selected once it is listed.
+    find: Option<String>,
+    arranging: Option<mpsc::Receiver<Result<Arranged, String>>>,
     tx: mpsc::Sender<Listing>,
     rx: mpsc::Receiver<Listing>,
     places_rx: Option<mpsc::Receiver<Vec<Place>>>,
@@ -117,20 +153,152 @@ impl Picker {
             places: Vec::new(),
             recursive,
             selected: 0,
+            picked: false,
+            naming: None,
+            refused: None,
+            back: Vec::new(),
+            find: None,
+            arranging: None,
             tx,
             rx,
             places_rx: Some(prx),
         };
-        p.go(dir);
+        p.show(dir);
         p
     }
 
-    /// Shows `dir`, listing it on a worker.
+    /// Shows `dir`; Back returns to the one shown now.
     pub fn go(&mut self, dir: PathBuf) {
+        if dir != self.dir {
+            self.back.push(self.dir.clone());
+        }
+        self.show(dir);
+    }
+
+    /// The folder shown before.
+    pub fn go_back(&mut self) {
+        if let Some(dir) = self.back.pop() {
+            self.show(dir);
+        }
+    }
+
+    fn show(&mut self, dir: PathBuf) {
         self.typed = dir.to_string_lossy().into_owned();
         self.dir.clone_from(&dir);
         self.listing = None;
         self.selected = 0;
+        self.picked = false;
+        self.naming = None;
+        self.refused = None;
+        self.find = None;
+        self.list_on_worker(dir);
+    }
+
+    /// Lists the folder shown again (something may have changed it), keeping the selection.
+    pub fn refresh(&mut self) {
+        if self.find.is_none() && self.picked {
+            self.find = self.selected_name();
+        }
+        self.list_on_worker(self.dir.clone());
+    }
+
+    /// The selected subfolder's name.
+    pub fn selected_name(&self) -> Option<String> {
+        self.listing.as_ref()?.subdirs.get(self.selected).cloned()
+    }
+
+    /// The folder the confirm button means: the subfolder the user selected, or the one shown.
+    pub fn chosen(&self) -> PathBuf {
+        match self.selected_name() {
+            Some(name) if self.picked => self.dir.join(name),
+            _ => self.dir.clone(),
+        }
+    }
+
+    /// Asks for the name of a new folder, or another for the selected one.
+    pub fn ask_name(&mut self, new: bool) {
+        self.refused = None;
+        let folder = if new { None } else { self.selected_name() };
+        if new || folder.is_some() {
+            self.naming = Some(Naming {
+                text: folder.clone().unwrap_or_default(),
+                folder,
+                fresh: true,
+            });
+        }
+    }
+
+    /// A folder is being made or renamed on a worker.
+    pub fn is_arranging(&self) -> bool {
+        self.arranging.is_some()
+    }
+
+    /// Makes or renames the folder as typed, on a worker. `reading` are the folders photos are
+    /// read from, `in_use` those Imai writes to: those stay as they are.
+    pub fn arrange(&mut self, reading: Vec<PathBuf>, in_use: Vec<PathBuf>) {
+        let Some(n) = &self.naming else { return };
+        let name = n.text.trim().to_owned();
+        if self.is_arranging() || !self.purpose.arranges() {
+            return;
+        }
+        if n.folder.as_ref() == Some(&name) {
+            self.naming = None; // the same name
+            return;
+        }
+        let (dir, old) = (self.dir.clone(), n.folder.clone());
+        let cards: Vec<PathBuf> = self
+            .places
+            .iter()
+            .filter(|p| p.removable)
+            .map(|p| p.path.clone())
+            .collect();
+        let (tx, rx) = mpsc::channel();
+        let started = std::thread::Builder::new()
+            .name("imai-folder".into())
+            .spawn(move || {
+                let mut reading = reading;
+                // A camera's card, whether or not it is open; not every external drive.
+                reading.extend(cards.into_iter().filter(|c| c.join("DCIM").is_dir()));
+                let r = match old {
+                    None => GuardedWriter::new_folder(&dir, &name, &reading).map(|new| (None, new)),
+                    Some(old) => {
+                        let old = dir.join(old);
+                        GuardedWriter::rename_folder(&old, &name, &reading, &in_use)
+                            .map(|new| (Some(old), new))
+                    }
+                };
+                let _ = tx.send(r.map_err(|e| in_words(&e, &name)));
+            });
+        match started {
+            Ok(_) => self.arranging = Some(rx),
+            Err(e) => self.refused = Some(format!("That could not be done: {e}")),
+        }
+    }
+
+    /// Takes in what the worker did to a folder, if it is done.
+    pub fn arranged(&mut self) -> Option<Arranged> {
+        let r = match self.arranging.as_ref()?.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => Err("That could not be done.".to_owned()),
+        };
+        self.arranging = None;
+        match r {
+            Ok(done) => {
+                self.naming = None;
+                self.refused = None;
+                self.find = done.1.file_name().map(|n| n.to_string_lossy().into_owned());
+                self.refresh();
+                Some(done)
+            }
+            Err(why) => {
+                self.refused = Some(why);
+                None
+            }
+        }
+    }
+
+    fn list_on_worker(&mut self, dir: PathBuf) {
         let tx = self.tx.clone();
         std::thread::Builder::new()
             .name("imai-list".into())
@@ -147,6 +315,7 @@ impl Picker {
         while let Ok(l) = self.rx.try_recv() {
             if l.dir == self.dir {
                 self.listing = Some(l);
+                self.select_again();
                 changed = true;
             }
         }
@@ -169,6 +338,26 @@ impl Picker {
         changed
     }
 
+    /// After a new listing: the folder to be found, or the row that is still there.
+    fn select_again(&mut self) {
+        let subdirs = self.listing.as_ref().map_or(&[][..], |l| &l.subdirs);
+        if let Some(name) = self.find.take() {
+            let at = subdirs.iter().position(|s| *s == name);
+            self.picked = at.is_some();
+            self.selected = at.unwrap_or(0);
+        }
+        if self.selected >= subdirs.len() {
+            self.selected = 0;
+            self.picked = false;
+        }
+    }
+
+    /// Selects a row.
+    pub fn select(&mut self, i: usize) {
+        self.selected = i;
+        self.picked = true;
+    }
+
     /// Up one folder.
     pub fn up(&mut self) {
         if let Some(parent) = self.dir.parent().map(Path::to_path_buf) {
@@ -186,6 +375,27 @@ impl Picker {
         if let Some(n) = next {
             self.go(n);
         }
+    }
+}
+
+/// Why a folder was not made or renamed, as the chooser says it.
+fn in_words(e: &CullError, name: &str) -> String {
+    match e {
+        CullError::BadDestination(_) if name.is_empty() => "Type a name.".to_owned(),
+        CullError::BadDestination(_) => "Windows does not allow that name. Leave out \\ / : * ? \" < > | and a dot or space at the \
+             end."
+            .to_owned(),
+        CullError::Exists(_) => format!("There is a “{name}” here already."),
+        CullError::ReadOnly(_) => {
+            "Your photos are read from here. Imai changes nothing on a card or in the folder \
+             you cull."
+                .to_owned()
+        }
+        CullError::InUse(_) => {
+            "This folder is in use for this cull. Rename it when the cull is done.".to_owned()
+        }
+        CullError::Io { source, .. } => format!("That could not be done: {source}"),
+        other => other.log_text(),
     }
 }
 
@@ -247,14 +457,25 @@ fn places() -> Vec<Place> {
             path: h.clone(),
             removable: false,
         });
-        for (label, sub) in [("Pictures", "Pictures"), ("Desktop", "Desktop")] {
-            let p = h.join(sub);
-            if p.is_dir() {
-                v.push(Place {
-                    label: label.into(),
-                    path: p,
-                    removable: false,
-                });
+        // Windows keeps these in OneDrive on many computers, instead of or beside the user's own.
+        let cloud = std::env::var_os("OneDrive")
+            .map(PathBuf::from)
+            .filter(|p| cfg!(windows) && p.is_dir());
+        for label in ["Pictures", "Desktop", "Documents", "Downloads"] {
+            let clouds = cloud
+                .as_ref()
+                .map(|c| (c.join(label), format!("{label} (OneDrive)")));
+            for (path, label) in [Some((h.join(label), label.to_owned())), clouds]
+                .into_iter()
+                .flatten()
+            {
+                if path.is_dir() {
+                    v.push(Place {
+                        label,
+                        path,
+                        removable: false,
+                    });
+                }
             }
         }
     }

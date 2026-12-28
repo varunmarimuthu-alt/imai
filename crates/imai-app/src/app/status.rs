@@ -90,7 +90,9 @@ impl ImaiApp {
             .and_then(|v| v.cull.last_status().cloned());
         let notes = self.notes_text();
         let key = super::shortcut_text(ui.ctx(), &super::NOTES);
-        let (mut open_log, mut open_notes) = (false, false);
+        let import = self.import.as_ref().filter(|w| w.hidden);
+        let import = import.and_then(crate::import::ImportWindow::in_short);
+        let (mut open_log, mut open_notes, mut open_import) = (false, false, false);
         egui::Panel::bottom("status-bar")
             .frame(frame)
             .exact_size(4.0 * UNIT)
@@ -116,6 +118,16 @@ impl ImaiApp {
                                 .on_hover_text(format!("Open Field Notes ({key})"))
                                 .clicked();
                         }
+                        if let Some((text, bad)) = import {
+                            ui.separator();
+                            let ink = if bad { tokens::REJECT } else { p.accent };
+                            let r = ui.add(
+                                egui::Label::new(RichText::new(text).small().color(ink))
+                                    .sense(egui::Sense::click())
+                                    .selectable(false),
+                            );
+                            open_import = r.on_hover_text("Show the import (click)").clicked();
+                        }
                         if let Some(l) = last {
                             ui.separator();
                             let colour = if l.failure { tokens::REJECT } else { p.text2 };
@@ -140,6 +152,9 @@ impl ImaiApp {
                     });
                 });
             });
+        if open_import {
+            self.open_import();
+        }
         if open_log {
             self.show_status_log = true;
         }

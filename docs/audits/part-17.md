@@ -107,6 +107,28 @@ made-up focus point.
 Also tried: 300 random jumps, zooms, closings and pauses (`hurrying_through_photos_always_ends_with_the_close_up_of_the_one_on_screen`)
 and places at and over the photo's edges in panels of any shape (`whatever_was_measured_there_is_something_to_show`): no finding.
 
+### The first real import (29 December; reported by the owner, with his log)
+
+His log: 8,180 files imported and checked in about 18 minutes, none failed; then `folder opened photos=0 skipped=2`.
+
+| Reported or found | Now | Test |
+| --- | --- | --- |
+| **The imported photos could not be seen.** They are filed in a folder per day; the folder above was opened without its subfolders, and Imai's own two lists were called skipped | Photos in the folders inside are taken when there are none above them; Imai's lists, `desktop.ini`, `Thumbs.db` and Nikon's `NC_FLLST.DAT` are not mentioned; a folder without any says so and offers another | `a_folder_that_files_photos_by_day_opens_with_all_of_them`, `a_folder_with_no_photos_at_all_says_so` |
+| Whole files were read from a card for a time and a focus point | Read in parts: about 0.5 MB instead of 30 for the headers, about 4 MB to show it. Same result as a whole read for 27 real Canon RAWs (CR2, CR3) and every made-up kind of file | `parts_say_what_the_whole_file_says`, `far_places_are_fetched_and_nothing_else`, `a_failed_read_is_tried_again`; `card_speed` example |
+| For Nikon's HE and HE* files the whole file was read only to learn that its RAW data cannot be decoded | Not read | read |
+| Culling waited for the import | It can start at once from the card | `culling_starts_while_the_card_is_imported`, `background_work_waits_but_never_for_ever` |
+| No folder could be made or renamed; the selected folder was not the one taken | Both | `folders_are_made_renamed_and_taken_in_the_chooser`, `the_folder_chooser_changes_nothing_on_the_card`, `folders_are_made_and_renamed_never_over_another`, `bad_names_are_refused`, `a_folder_imai_writes_to_keeps_its_name`, `the_card_is_only_ever_looked_at` |
+| Settings small; no way to save or go back | A page over the window | `settings_fill_the_window_and_saving_asks_to_go_back` |
+| Show all panels did only part of it, unseen behind Settings | All of it, and in the Options menu | `show_all_panels_brings_everything_back_at_its_usual_size` |
+| Boxes of many sizes, two at once, no OK | One size and place, one at a time | `the_boxes_have_one_size_and_place`, `skipped_files_are_told_once_with_an_ok` |
+
+- CLAUDE.md rule 2 stands: making and renaming folders is in `GuardedWriter`. Renaming a folder of the user's own is new,
+  and happens only at his word, never in the input.
+- Not tested: a real card in a real reader (the time gained is counted in bytes, not seconds); a real NEF read in parts, only
+  made-up ones; `Open in File Explorer` on Windows.
+- If another program makes an empty folder of the same name in the instant between Imai's look and its rename, the system
+  may put the renamed folder in its place. A folder with anything in it is never replaced.
+
 ## Risks
 
 - What is learned rests on what Imai measures. Someone who keeps photos for pose or rarity will see it stay unsure, which it says.

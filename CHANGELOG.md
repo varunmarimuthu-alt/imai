@@ -62,6 +62,19 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
+- **A folder with a folder for each day opens with all its photos.** Opening the folder an import had filled showed
+  nothing, and called Imai's own two lists "skipped files". Photos in the folders inside are now found by themselves.
+- **Culling starts at once from a card.** Imai reads the start of each photo (about half a megabyte) for its time and
+  focus point instead of the whole file, and to show it only the picture inside. The photo on screen always comes first.
+- **Import and start culling.** The import goes on behind while you cull from the card, waits whenever a photo is being
+  opened, and shows how far it is in the status bar.
+- **Folders can be made and renamed** where you choose where keepers and imports go (Ctrl+Shift+N, F2, right click), with
+  Back, Documents, Downloads and OneDrive, and a button to open the place in File Explorer. The folder you select is the
+  one that is taken. Nothing can be changed on a card or in the folder you cull.
+- **Settings fill the window**, with *Save settings*, which asks whether to go back to the photos, and *Undo changes*.
+- **Show all panels** also unfolds them, brings back the filmstrip and toolbar, and gives everything its usual size. It is in
+  the Options menu too.
+- **The boxes that ask something** are one size, in one place, one after the other; skipped files are told with an OK.
 - **The Close-up shows why a face is soft.** A sharp face is shown close, as before, wherever the camera focused.
   When the face or eye is soft and the camera focused elsewhere, the view widens to both: a circle around the
   eye or face, a square where the camera focused, and a line in amber such as "Focus off the head · eye soft".

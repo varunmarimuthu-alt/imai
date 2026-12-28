@@ -152,7 +152,18 @@ fn is_jpeg(ext: &str) -> bool {
 
 /// Files that belong to photos but are not photos: skipped silently, not reported.
 fn is_quiet(name: &str, ext: &str) -> bool {
-    name.starts_with('.') || matches!(ext, "xmp" | "pp3" | "dop" | "thm")
+    // Imai's own records beside the copies it made, and what Windows and cameras leave behind.
+    let known = [
+        imai_cull::import::IMPORTS_FILE,
+        imai_cull::ledger::SESSION_FILE,
+        imai_cull::writer::CHECKSUM_FILE,
+        "desktop.ini",
+        "thumbs.db",
+        "nc_fllst.dat",
+    ];
+    name.starts_with('.')
+        || matches!(ext, "xmp" | "pp3" | "dop" | "thm")
+        || known.iter().any(|k| k.eq_ignore_ascii_case(name))
 }
 
 /// A directory entry as [`scan`] sees it (separated out so tests need no disk).
@@ -332,11 +343,11 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
 
 /// Fills in metadata for one photo (on a worker thread).
 pub fn read_metadata(path: &Path, mode: imai_raw::ReadMode) -> PhotoMeta {
-    metadata_of(imai_raw::RawFile::open_with(path, mode))
+    metadata_of(imai_raw::RawFile::open_with(path, mode).as_ref())
 }
 
 /// Metadata from an opened file (or why it could not be opened).
-pub fn metadata_of(opened: Result<imai_raw::RawFile, imai_raw::RawError>) -> PhotoMeta {
+pub fn metadata_of(opened: Result<&imai_raw::RawFile, &imai_raw::RawError>) -> PhotoMeta {
     match opened {
         Ok(f) => {
             let i = f.inspection().clone();
@@ -348,7 +359,7 @@ pub fn metadata_of(opened: Result<imai_raw::RawFile, imai_raw::RawError>) -> Pho
             }
         }
         Err(e) => PhotoMeta {
-            error: Some(crate::decoder::describe(&e)),
+            error: Some(crate::decoder::describe(e)),
             ..PhotoMeta::default()
         },
     }

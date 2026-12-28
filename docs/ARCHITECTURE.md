@@ -81,8 +81,10 @@ and `remove_own` (Imai's recorded files only, refused if changed since), `append
   and the OS queries in `main.rs` (reduced motion, free memory).
 - **Folder listing** (`imai-open`): lists the opened folder and asks whether it is on a card.
 - **Metadata** (`imai-meta-N`, up to 4): read every photo's metadata once; the filmstrip is then
-  sorted by capture time. On a card, metadata, every preview size and the RAW histogram share
-  one read of each file (`decoder::CardBytes`, a quarter of the image cache).
+  sorted by capture time. On a card, every reader shares one open photo
+  (`decoder::CardBytes`, a quarter of the image cache), which is read in parts (`imai-raw`'s `parts`: the parsers run
+  on the parts read so far and note what they miss, until nothing is missing). Reading metadata and importing wait
+  on `pace::Pace` while a photo to look at is being decoded.
 - **Decoding** (`imai-decode-N`, cores − 1, 2–6): the image pipeline (`imai_app::pipeline`).
   Each frame the UI states what it wants, most urgent first: the current photo's screen
   preview, its thumbnail, read-ahead (next 3, previous 1), the full preview when zoomed (or made

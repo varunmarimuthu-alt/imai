@@ -8,9 +8,10 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use egui::{Align2, Button, RichText, Stroke, Vec2};
+use egui::RichText;
 
-use super::{ImaiApp, UNIT, floating};
+use super::widgets::{dialog, go_button};
+use super::{ImaiApp, UNIT};
 use crate::picker::Purpose;
 use crate::session::{Summary, captured, thousands};
 use crate::theme;
@@ -287,9 +288,7 @@ impl ImaiApp {
         let icon = self.icons.names.clone();
         let saved = self.finish.saved.clone();
         let (mut sort, mut stop) = (false, false);
-        let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
-        let open = floating(ctx, "Sort the keepers?", &icon, anchor, |ui| {
-            ui.set_max_width(52.0 * UNIT);
+        let open = dialog(ctx, "Sort the keepers?", &icon, |ui| {
             if let Some(s) = saved {
                 ui.label(s);
                 ui.add_space(UNIT);
@@ -304,10 +303,7 @@ impl ImaiApp {
             );
             ui.add_space(UNIT);
             ui.horizontal(|ui| {
-                let go = Button::new(RichText::new("Start sorting").color(theme::on_accent(&p)))
-                    .fill(p.accent)
-                    .stroke(Stroke::NONE);
-                sort = ui.add(go).clicked();
+                sort = ui.add(go_button(&p, "Start sorting")).clicked();
                 stop = ui.button("Stop here").clicked();
             });
         });

@@ -5,10 +5,10 @@
 
 use std::path::{Path, PathBuf};
 
-use egui::epaint::Stroke;
-use egui::{Align, Align2, Button, Key, Layout, Modifiers, RichText, Vec2};
+use egui::RichText;
 
-use super::{ImaiApp, close_button, floating, repaint_fn, section};
+use super::widgets::{dialog, go_button};
+use super::{ImaiApp, repaint_fn, section};
 use crate::picker::{Picker, Purpose};
 use crate::theme::{self, UNIT, tokens};
 
@@ -89,192 +89,6 @@ impl ImaiApp {
         }
     }
 
-    /// Imai's folder chooser.
-    #[allow(clippy::too_many_lines)] // one window's layout, top to bottom
-    pub(super) fn picker_window(&mut self, ctx: &egui::Context) {
-        let p = theme::current(ctx);
-        let Some(picker) = &mut self.picker else {
-            return;
-        };
-        let mut open = true;
-        let mut chosen: Option<(PathBuf, bool)> = None;
-        egui::Window::new(picker.purpose.title())
-            .id(egui::Id::unique("picker"))
-            .title_bar(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .resizable(false)
-            .collapsible(false)
-            .fixed_size(Vec2::new(72.0 * UNIT, 54.0 * UNIT))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(picker.purpose.title())
-                            .font(theme::semibold(tokens::SIZE_BODY)),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if close_button(ui, &p).on_hover_text("Close (Esc)").clicked() {
-                            open = false;
-                        }
-                    });
-                });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui
-                        .button("Up")
-                        .on_hover_text("Parent folder (Backspace)")
-                        .clicked()
-                    {
-                        picker.up();
-                    }
-                    let field = ui.add(
-                        egui::TextEdit::singleline(&mut picker.typed)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Type a folder path and press Enter"),
-                    );
-                    if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        let path = PathBuf::from(picker.typed.trim());
-                        picker.go(path);
-                    }
-                });
-                ui.add_space(UNIT / 2.0);
-                ui.horizontal_top(|ui| {
-                    // Places.
-                    ui.vertical(|ui| {
-                        ui.set_width(20.0 * UNIT);
-                        ui.label(RichText::new("Places").small().color(p.text2));
-                        let places = picker.places.clone();
-                        for place in places {
-                            let label = if place.removable {
-                                format!("Card: {}", place.label)
-                            } else {
-                                place.label.clone()
-                            };
-                            let item = egui::Button::selectable(picker.dir == place.path, label)
-                                .truncate();
-                            if ui
-                                .add(item)
-                                .on_hover_text(place.path.display().to_string())
-                                .clicked()
-                            {
-                                picker.go(place.path);
-                            }
-                        }
-                    });
-                    ui.separator();
-                    // Subfolders.
-                    ui.vertical(|ui| {
-                        let (subdirs, photos, error) = picker.listing.as_ref().map_or_else(
-                            || (Vec::new(), 0, None),
-                            |l| (l.subdirs.clone(), l.photos, l.error.clone()),
-                        );
-                        if let Some(e) = error {
-                            ui.label(RichText::new(e).color(tokens::REJECT));
-                        } else if picker.listing.is_none() {
-                            ui.label(RichText::new("Listing…").color(p.text2));
-                        }
-                        egui::ScrollArea::vertical()
-                            .max_height(34.0 * UNIT)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                for (i, d) in subdirs.iter().enumerate() {
-                                    let r = ui.selectable_label(picker.selected == i, d);
-                                    if r.clicked() {
-                                        picker.selected = i;
-                                    }
-                                    if r.double_clicked() {
-                                        picker.selected = i;
-                                        picker.enter_selected();
-                                    }
-                                }
-                            });
-                        ui.label(
-                            RichText::new(format!(
-                                "{photos} {} directly in this folder",
-                                if photos == 1 { "photo" } else { "photos" }
-                            ))
-                            .small()
-                            .color(p.text2),
-                        );
-                    });
-                });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if picker.purpose == Purpose::Home {
-                        ui.label(
-                            RichText::new(
-                                "Asked once. Every shoot gets a folder of its own in here.",
-                            )
-                            .small()
-                            .color(p.text2),
-                        );
-                    } else if picker.purpose == Purpose::Library {
-                        ui.label(
-                            RichText::new("Its subfolders are searched too.")
-                                .small()
-                                .color(p.text2),
-                        );
-                    } else if picker.purpose != Purpose::Save {
-                        ui.checkbox(&mut picker.recursive, "Include subfolders");
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let go = Button::new(
-                            RichText::new(picker.purpose.action()).color(theme::on_accent(&p)),
-                        )
-                        .fill(p.accent)
-                        .stroke(Stroke::NONE);
-                        if ui.add(go).clicked() {
-                            chosen = Some((picker.dir.clone(), picker.recursive));
-                        }
-                        if ui.button("Cancel").clicked() {
-                            open = false;
-                        }
-                    });
-                });
-                // Keyboard: arrows move, Enter opens the selected folder, Backspace goes up.
-                if !ui.ctx().egui_wants_keyboard_input() {
-                    let n = picker.listing.as_ref().map_or(0, |l| l.subdirs.len());
-                    ui.input_mut(|i| {
-                        if i.consume_key(Modifiers::NONE, Key::ArrowDown) && n > 0 {
-                            picker.selected = (picker.selected + 1).min(n - 1);
-                        }
-                        if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                            picker.selected = picker.selected.saturating_sub(1);
-                        }
-                        if i.consume_key(Modifiers::NONE, Key::Backspace) {
-                            picker.up();
-                        }
-                        if i.consume_key(Modifiers::NONE, Key::Enter) && n > 0 {
-                            picker.enter_selected();
-                        }
-                        if i.consume_key(Modifiers::COMMAND, Key::Enter) {
-                            chosen = Some((picker.dir.clone(), picker.recursive));
-                        }
-                    });
-                }
-            });
-        let purpose = picker.purpose;
-        if !open {
-            self.picker = None;
-        }
-        if let Some((dir, recursive)) = chosen {
-            self.picker = None;
-            match purpose {
-                Purpose::Open | Purpose::Card => {
-                    self.settings.recursive = recursive;
-                    self.open_path(dir);
-                }
-                Purpose::Save => self.start_save(ctx, &dir),
-                Purpose::Home => self.set_keepers_home(&dir),
-                Purpose::Library => self.add_to_library(ctx, &dir),
-                Purpose::Import(target) => {
-                    if let Some(w) = &mut self.import {
-                        w.set_folder(target, dir);
-                    }
-                }
-            }
-        }
-    }
-
     /// The save summary (addendum B.8): what is safe and what is only on the card.
     pub(super) fn summary_window(&mut self, ctx: &egui::Context) {
         let p = theme::current(ctx);
@@ -282,9 +96,8 @@ impl ImaiApp {
             return;
         };
         let icon = self.icons.pick.clone();
-        let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
-        let open = floating(ctx, "Saved", &icon, anchor, |ui| {
-            ui.set_max_width(56.0 * UNIT);
+        let mut okay = false;
+        let open = dialog(ctx, "Saved", &icon, |ui| {
             ui.label(summary.headline());
             if summary.removed > 0 || summary.xmp > 0 {
                 ui.label(
@@ -338,8 +151,10 @@ impl ImaiApp {
                 .small()
                 .color(p.text2),
             );
+            ui.add_space(UNIT);
+            okay = ui.add(go_button(&p, "OK")).clicked();
         });
-        if !open {
+        if !open || okay {
             self.close_summary();
         }
     }
@@ -399,7 +214,7 @@ impl ImaiApp {
 
 /// Opens a folder in the system's file manager, on a worker: starting a program can take a
 /// moment.
-fn show_folder(dir: std::path::PathBuf) {
+pub(super) fn show_folder(dir: std::path::PathBuf) {
     let _ = std::thread::Builder::new()
         .name("imai-show-output".into())
         .spawn(move || {

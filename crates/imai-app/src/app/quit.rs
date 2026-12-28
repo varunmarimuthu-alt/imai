@@ -6,10 +6,11 @@
 //! are kept in Imai's settings folder as they are made); what matters is a copy that is still
 //! running, or keepers that exist only on the card.
 
-use egui::{Align2, Button, RichText, Vec2, ViewportCommand};
+use egui::{Button, RichText, ViewportCommand};
 use imai_cull::book::Decision;
 
-use super::{ImaiApp, UNIT, floating};
+use super::widgets::dialog;
+use super::{ImaiApp, UNIT};
 use crate::session::{SaveMode, thousands};
 use crate::theme;
 
@@ -127,9 +128,7 @@ impl ImaiApp {
         let p = theme::current(ctx);
         let icon = self.icons.info.clone();
         let (mut quit, mut stay) = (false, false);
-        let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
-        let open = floating(ctx, "Quit Imai?", &icon, anchor, |ui| {
-            ui.set_max_width(48.0 * UNIT);
+        let open = dialog(ctx, "Quit Imai?", &icon, |ui| {
             ui.label(RichText::new(why.text()).color(p.text));
             ui.add_space(UNIT);
             ui.horizontal(|ui| {

@@ -7,6 +7,8 @@
 //! would leave the slice (including on integer overflow of `offset + len`), so malformed files
 //! become errors, never panics.
 
+use crate::parts::touched;
+
 /// Byte order of a TIFF-like structure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Endian {
@@ -61,7 +63,9 @@ impl<'a> Bytes<'a> {
     /// `len` bytes at `offset`, or `None` if they do not fit.
     pub fn slice(&self, offset: usize, len: usize) -> Option<&'a [u8]> {
         let end = offset.checked_add(len)?;
-        self.data.get(offset..end)
+        let s = self.data.get(offset..end)?;
+        touched(s);
+        Some(s)
     }
 
     /// A sub-view from `offset` to the end.
@@ -74,7 +78,9 @@ impl<'a> Bytes<'a> {
 
     /// A sub-view of `len` bytes at `offset`.
     pub fn sub(&self, offset: usize, len: usize) -> Option<Bytes<'a>> {
-        self.slice(offset, len).map(|d| Bytes {
+        // Not looked at yet: what is read through the view is.
+        let end = offset.checked_add(len)?;
+        self.data.get(offset..end).map(|d| Bytes {
             data: d,
             endian: self.endian,
         })
@@ -82,7 +88,7 @@ impl<'a> Bytes<'a> {
 
     /// One byte.
     pub fn u8(&self, offset: usize) -> Option<u8> {
-        self.data.get(offset).copied()
+        self.slice(offset, 1).map(|s| s[0])
     }
 
     /// A 16-bit unsigned value.

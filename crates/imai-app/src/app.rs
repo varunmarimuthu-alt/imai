@@ -11,6 +11,7 @@
 
 mod about;
 mod ai;
+mod chooser;
 pub mod finish;
 mod groups;
 mod keys;
@@ -40,8 +41,7 @@ use std::time::{Duration, Instant};
 use egui::epaint::{CornerRadius, Stroke};
 use egui::load::Bytes;
 use egui::{
-    Align2, Button, Frame, Image, ImageSource, Key, KeyboardShortcut, Modifiers, RichText, Sense,
-    Ui, Vec2,
+    Button, Frame, Image, ImageSource, Key, KeyboardShortcut, Modifiers, RichText, Sense, Ui, Vec2,
 };
 
 use crate::picker::{Picker, Purpose};
@@ -51,9 +51,7 @@ use crate::storage::Store;
 use crate::theme::{self, UNIT, tokens};
 use crate::viewer::{Opening, PANELS, Viewer};
 use settings::{MOTIONS, THEMES};
-use widgets::{
-    apply, banner, close_button, floating, grid, keycap, panel_header, section, state_dot,
-};
+use widgets::{apply, banner, dialog, floating, grid, keycap, panel_header, section, state_dot};
 pub use widgets::{shortcut_text, window_id};
 
 /// Options decided before the window opens.
@@ -192,7 +190,6 @@ impl Icons {
 }
 
 /// Window titles used in more than one place.
-const SETTINGS_TITLE: &str = "Settings";
 const ABOUT_TITLE: &str = "About Imai";
 
 /// The app state.
@@ -235,6 +232,14 @@ pub struct ImaiApp {
     output_offered: bool,
     /// The Import window.
     import: Option<crate::import::ImportWindow>,
+    /// Lets the photo on screen be read before what is imported.
+    pace: Arc<crate::pace::Pace>,
+    /// The settings as they were when Settings was opened, to go back to.
+    settings_before: Option<(Settings, MotionPref)>,
+    /// "Save settings" was pressed: asks whether to go back to the photos.
+    settings_ask: bool,
+    /// "Show all panels" was pressed in Settings.
+    panels_shown: bool,
     /// Show the full status history.
     show_status_log: bool,
     banner_dismissed: bool,
@@ -344,6 +349,10 @@ impl ImaiApp {
             side_rect: None,
             output_offered: false,
             import: None,
+            pace: Arc::default(),
+            settings_before: None,
+            settings_ask: false,
+            panels_shown: false,
             show_status_log: false,
             banner_dismissed: false,
             last_session_save: Instant::now(),
@@ -398,6 +407,11 @@ impl ImaiApp {
 
     /// Opens `dir` (listing on a worker; the viewer appears when it is done).
     pub fn open_path(&mut self, dir: PathBuf) {
+        self.open_path_with(dir, self.settings.recursive);
+    }
+
+    /// Opens a folder, with its subfolders or without.
+    fn open_path_with(&mut self, dir: PathBuf, recursive: bool) {
         // A batch save in progress belongs to the open folder: wait for it.
         if self.is_saving() {
             tracing::warn!(op = "open_folder", "refused: keepers are being saved");
@@ -435,6 +449,7 @@ impl ImaiApp {
         self.summary = None;
         self.scorecard = None;
         self.output_offered = false;
+        self.show_settings = false;
         self.banner_dismissed = false;
         self.status = format!("Opening {}…", dir.display());
         self.settings.last_input = Some(dir.to_string_lossy().into_owned());
@@ -453,7 +468,7 @@ impl ImaiApp {
         let dir_name = dir.clone();
         self.opening = Some(Opening::start(
             dir,
-            self.settings.recursive,
+            recursive,
             self.settings.standalone_jpegs,
             saved,
             analysis,
@@ -475,6 +490,7 @@ impl ImaiApp {
             self.opening = None;
             match result {
                 Ok(opened) => {
+                    let went_deeper = opened.went_deeper;
                     let mut viewer = Viewer::new(
                         ctx,
                         opened,
@@ -484,6 +500,9 @@ impl ImaiApp {
                         (self.settings.save_mode, self.settings.copy_rejects),
                     );
                     viewer.cull.sidecars = self.settings.sidecars();
+                    if went_deeper {
+                        viewer.note = Some("Photos taken from the folders inside".to_owned());
+                    }
                     self.status = if viewer.is_empty() && viewer.ready {
                         "No photos in this folder.".to_owned()
                     } else {
@@ -501,6 +520,7 @@ impl ImaiApp {
             self.panel_visible("close-up"),
             self.panel_visible("histogram"),
         );
+        let asks = self.asks_how_to_cull();
         if let Some(v) = &mut self.viewer {
             v.mouse_culls = self.settings.mouse_cull;
             v.by_group = self.settings.cull_by == Some(crate::settings::CullBy::Groups);
@@ -520,7 +540,9 @@ impl ImaiApp {
             if let Some((name, bytes)) = v.analysis_to_save(false) {
                 self.store.save(Some("analysis"), &name, bytes);
             }
+            // One box after the other: not before the question how to cull is answered.
             if v.ready
+                && !asks
                 && !v.lib.skipped.is_empty()
                 && self.skipped_shown_for.as_ref() != Some(&v.lib.root)
             {
@@ -551,6 +573,8 @@ impl ImaiApp {
         {
             ctx.request_repaint();
         }
+        self.pace
+            .set(self.viewer.as_ref().is_some_and(Viewer::is_decoding));
         if let Some(w) = &mut self.import {
             w.poll();
         }
@@ -690,6 +714,13 @@ impl ImaiApp {
         self.settings.panels.insert(name.to_owned(), s);
     }
 
+    /// Everything beside and around the photo, open, unfolded and at its usual size.
+    fn show_all_panels(&mut self) {
+        self.settings.show_all_panels();
+        self.show_toolbar = true;
+        self.show_status_bar = true;
+    }
+
     fn quit(ctx: &egui::Context) {
         tracing::info!("quit requested");
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -741,6 +772,7 @@ impl ImaiApp {
             || self.scorecard.is_some()
             || self.names_window.is_some()
             || self.picker.is_some()
+            || self.show_settings
     }
 
     /// The question at the end of the cull is on screen.
@@ -769,21 +801,35 @@ impl ImaiApp {
             .frame(Frame::new().fill(p.bg))
             .show(ui, |ui| {
                 self.banners(ui, ctx);
+                let mut another = false;
                 if let Some(v) = &mut self.viewer {
                     if v.is_empty() {
-                        ui.centered_and_justified(|ui| {
-                            let msg = if v.ready {
-                                "No photos in this folder."
-                            } else {
-                                "Reading…"
-                            };
-                            ui.label(RichText::new(msg).color(p.text2));
+                        let ready = v.ready;
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(ui.available_height() * 0.4);
+                            if !ready {
+                                ui.label(RichText::new("Reading…").color(p.text2));
+                                return;
+                            }
+                            ui.label(theme::title("No photos in this folder"));
+                            ui.label(
+                                RichText::new(
+                                    "Imai looked in the folders inside it too, and found no RAW \
+                                     files.",
+                                )
+                                .color(p.text2),
+                            );
+                            ui.add_space(UNIT);
+                            another = ui.button("Choose another folder…").clicked();
                         });
                     } else {
                         v.loupe(ui);
                     }
                 }
                 self.mouse_cull(ctx);
+                if another {
+                    self.choose(Purpose::Open);
+                }
             });
     }
 
@@ -873,32 +919,6 @@ impl ImaiApp {
     pub fn side_panel_rect(&self) -> Option<egui::Rect> {
         self.side_rect
     }
-
-    /// Where Settings and About open: in the middle, or side by side when both are open, so
-    /// neither covers the other. Too narrow a window for that: one a step below the other.
-    fn beside(&self, ctx: &egui::Context, title: &str) -> (Align2, Vec2) {
-        let middle = Align2::CENTER_CENTER;
-        if !(self.show_settings && self.show_about) {
-            return (middle, Vec2::ZERO);
-        }
-        // Last frame's widths; before its first frame a window has the default one.
-        let width = |t: &str| {
-            ctx.memory(|m| m.area_rect(window_id(t)))
-                .map_or(38.0 * UNIT, |r| r.width())
-        };
-        let (settings, about) = (width(SETTINGS_TITLE), width(ABOUT_TITLE));
-        let is_about = title == ABOUT_TITLE;
-        if settings + about + 6.0 * UNIT > ctx.content_rect().width() {
-            let step = if is_about { 3.0 * UNIT } else { 0.0 };
-            return (middle, Vec2::splat(step));
-        }
-        let x = if is_about {
-            settings / 2.0 + UNIT
-        } else {
-            -(about / 2.0 + UNIT)
-        };
-        (middle, Vec2::new(x, 0.0))
-    }
 }
 
 impl eframe::App for ImaiApp {
@@ -911,24 +931,29 @@ impl eframe::App for ImaiApp {
         self.guard_close(&ctx);
         self.handle_shortcuts(&ctx);
         self.menu_bar(ui);
-        if self.show_toolbar {
+        if self.show_toolbar && !self.show_settings {
             self.toolbar(ui);
         }
         if self.show_status_bar {
             self.status_bar(ui);
         }
-        // The right-hand panel first, so the filmstrip spans only the photo's column and its
-        // centre (the shown photo's thumbnail) sits under the photo's centre.
-        self.panels(ui, &ctx);
-        if self.viewer.is_some() && self.settings.show_filmstrip {
-            self.filmstrip(ui);
+        if self.show_settings {
+            // A page of its own, over the whole window.
+            self.settings_page(ui, &ctx);
+        } else {
+            if self.settings_before.is_some() {
+                self.leave_settings();
+            }
+            // The right-hand panel first, so the filmstrip spans only the photo's column and its
+            // centre (the shown photo's thumbnail) sits under the photo's centre.
+            self.panels(ui, &ctx);
+            if self.viewer.is_some() && self.settings.show_filmstrip {
+                self.filmstrip(ui);
+            }
+            self.central(ui, &ctx);
         }
-        self.central(ui, &ctx);
         if self.show_cheatsheet {
             self.cheatsheet(&ctx);
-        }
-        if self.show_settings {
-            self.settings_window(&ctx);
         }
         if self.show_about {
             self.about_window(&ctx);
@@ -1035,26 +1060,35 @@ impl ImaiApp {
 
     /// Opens the Import window.
     pub fn open_import(&mut self) {
-        if self.import.is_none() {
+        if let Some(w) = &mut self.import {
+            w.hidden = false;
+        } else {
             let card = self
                 .viewer
                 .as_ref()
                 .filter(|v| v.removable)
                 .map(|v| v.lib.root.clone());
-            self.import = Some(crate::import::ImportWindow::new(&self.settings, card));
+            self.import = Some(crate::import::ImportWindow::new(
+                &self.settings,
+                card,
+                Arc::clone(&self.pace),
+            ));
         }
     }
 
     fn draw_import_window(&mut self, ctx: &egui::Context) {
-        let Some(w) = &mut self.import else { return };
+        let Some(w) = self.import.as_mut().filter(|w| !w.hidden) else {
+            return;
+        };
         let icon = self.icons.import.clone();
-        let anchor = (Align2::CENTER_TOP, Vec2::new(0.0, 10.0 * UNIT));
         let mut pick = None;
         let mut open_after = None;
-        let open = floating(ctx, "Import from a card", &icon, anchor, |ui| {
+        let mut cull = None;
+        let open = dialog(ctx, "Import from a card", &icon, |ui| {
             let out = w.ui(ui, ctx);
             pick = out.pick;
             open_after = out.open;
+            cull = out.cull;
         });
         if let Some(w) = &self.import {
             w.remember(&mut self.settings);
@@ -1071,13 +1105,18 @@ impl ImaiApp {
             self.open_path(dir);
             return;
         }
-        if !open
-            && !self
-                .import
-                .as_ref()
-                .is_some_and(crate::import::ImportWindow::running)
-        {
-            self.import = None;
+        if let Some(card) = cull {
+            // A camera files its photos in folders below DCIM.
+            self.open_path_with(card, true);
+            return;
+        }
+        if !open && let Some(w) = &mut self.import {
+            if w.running() {
+                // It goes on; the status bar brings the window back.
+                w.hidden = true;
+            } else {
+                self.import = None;
+            }
         }
     }
 }

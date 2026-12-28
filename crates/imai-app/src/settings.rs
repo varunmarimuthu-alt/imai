@@ -323,6 +323,14 @@ impl Settings {
         serde_json::to_vec_pretty(self).unwrap_or_default()
     }
 
+    /// Every panel and the filmstrip, open, unfolded and at their usual sizes.
+    pub fn show_all_panels(&mut self) {
+        self.panels.clear();
+        self.show_filmstrip = true;
+        self.side_share = SIDE_SHARE.1;
+        self.strip_share = STRIP_SHARE.1;
+    }
+
     /// A panel's state (default if never saved).
     pub fn panel(&self, name: &str) -> PanelState {
         self.panels.get(name).copied().unwrap_or_default()

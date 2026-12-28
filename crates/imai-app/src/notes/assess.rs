@@ -4,6 +4,7 @@
 //! Measuring photos for Field Notes, on a worker thread. Photos are only read.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use imai_id::detector::{Finder, Found};
 use imai_id::head::{EYE_ROOM, Head};
@@ -106,7 +107,7 @@ fn rgb(img: RgbImage) -> Rgb {
     }
 }
 
-fn open(bytes: &CardBytes, mode: ReadMode, job: &Job) -> Option<RawFile> {
+fn open(bytes: &CardBytes, mode: ReadMode, job: &Job) -> Option<Arc<RawFile>> {
     bytes.open(&job.path, mode).ok()
 }
 
@@ -235,7 +236,7 @@ pub fn assess(
         Some((before, More::Closer)) => return closer(bytes, mode, job, before, seer),
         Some((before, More::Room)) => {
             return Some(Assessed {
-                room: room(&open(bytes, mode, job)?),
+                room: room(open(bytes, mode, job)?.as_ref()),
                 room_tried: true,
                 ..before
             });

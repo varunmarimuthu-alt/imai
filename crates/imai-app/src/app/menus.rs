@@ -195,6 +195,14 @@ impl ImaiApp {
                 self.toggle_panel(name);
             }
         }
+        ui.checkbox(&mut self.settings.show_filmstrip, "Filmstrip  (S)");
+        if ui
+            .button("Show all panels")
+            .on_hover_text("Open, unfolded and at their usual sizes")
+            .clicked()
+        {
+            self.show_all_panels();
+        }
         if let Some(v) = &mut self.viewer {
             ui.checkbox(&mut v.show_focus, "Focus point  (A)");
         }

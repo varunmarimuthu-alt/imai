@@ -18,6 +18,7 @@ use imai_raw::ReadMode;
 
 use crate::decoder::{CardBytes, RawDecoder};
 use crate::library::{self, Library, PhotoMeta, StandaloneJpegs};
+use crate::pace::Pace;
 use crate::pipeline::{self, Decode, Key, Level, Pipeline};
 use crate::session::{self, Cull, Decision, Filter};
 
@@ -59,6 +60,8 @@ pub const CLOSEUP_DWELL: Duration = Duration::from_millis(250);
 
 /// RAW histograms kept in memory before the oldest are forgotten.
 const RAW_HISTOGRAMS_KEPT: usize = 256;
+/// How long reading a card's times waits for the photo to look at, before each photo.
+const META_WAITS: Duration = Duration::from_millis(250);
 
 /// The panels, by settings name.
 pub const PANELS: [(&str, &str); 3] = [
@@ -160,6 +163,8 @@ pub struct Viewer {
     pub read_ahead: usize,
     /// Card files read once and shared by metadata, previews and the histogram.
     pub card_bytes: Arc<CardBytes>,
+    /// Holds back the reading of the card while a photo to look at is on its way.
+    pace: Arc<Pace>,
     /// Sharpness, bursts, moments, ranks and suggestions.
     pub analysis: crate::analysis::Analysis,
     /// The names of the picks, and the run that finds them.
@@ -226,6 +231,7 @@ impl Viewer {
     ) -> Self {
         let Opened {
             lib,
+            went_deeper: _,
             removable,
             pointer,
             analysis: saved_analysis,
@@ -268,6 +274,7 @@ impl Viewer {
         let pipeline = Pipeline::new(&decoder, threads, cache_bytes, &on_ready);
 
         // Metadata for every photo, shown and hidden, on a few workers.
+        let pace = Arc::new(Pace::default());
         let (tx, meta_rx) = mpsc::channel();
         let work: Arc<Vec<(usize, PathBuf)>> = Arc::new(
             lib.photos
@@ -281,13 +288,14 @@ impl Viewer {
         let workers = threads.min(4);
         let left = Arc::new(AtomicUsize::new(workers));
         for n in 0..workers {
-            let (work, next, tx, left, ctx, bytes) = (
+            let (work, next, tx, left, ctx, bytes, pace) = (
                 Arc::clone(&work),
                 Arc::clone(&next),
                 tx.clone(),
                 Arc::clone(&left),
                 ctx.clone(),
                 Arc::clone(&card_bytes),
+                Arc::clone(&pace),
             );
             std::thread::Builder::new()
                 .name(format!("imai-meta-{n}"))
@@ -295,8 +303,12 @@ impl Viewer {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some((id, path)) = work.get(i) else { break };
+                        // The photo to look at first, on a card: it can do little at once.
+                        if removable {
+                            pace.wait(META_WAITS);
+                        }
                         let meta = crate::logging::unharmed("read_metadata", path, || {
-                            library::metadata_of(bytes.open(path, mode))
+                            library::metadata_of(bytes.open(path, mode).as_deref())
                         })
                         .unwrap_or_else(|| library::PhotoMeta {
                             error: Some("it could not be read".to_owned()),
@@ -355,6 +367,7 @@ impl Viewer {
             card_gone: false,
             read_ahead,
             card_bytes,
+            pace,
             note: None,
             peaking: false,
             clipping: false,
@@ -909,7 +922,9 @@ impl Viewer {
             self.forget_parts();
         }
 
-        // RAW histogram for the current photo, once it has been shown for a moment.
+        // RAW histogram for the current photo, once it has been shown for a moment. It takes the
+        // whole file: from a card only for a photo stayed with, and after the next ones are here.
+        let histogram_after = Duration::from_millis(if self.removable { 900 } else { 300 });
         if let Some(rx) = &self.raw_rx {
             match rx.try_recv() {
                 Ok((id, r)) => {
@@ -928,7 +943,8 @@ impl Viewer {
         } else if histogram_open
             && let Some(p) = self.current()
             && !self.raw_hist.contains_key(&p.id)
-            && self.cur_since.elapsed() > Duration::from_millis(300)
+            && self.cur_since.elapsed() > histogram_after
+            && !(self.removable && self.is_decoding())
             && !self.card_gone
         {
             let (id, path, mode) = (p.id, p.path.clone(), self.mode);
@@ -949,8 +965,8 @@ impl Viewer {
             {
                 self.raw_rx = Some(rx);
             }
-        } else if histogram_open && self.cur_since.elapsed() <= Duration::from_millis(300) {
-            ctx.request_repaint_after(Duration::from_millis(320));
+        } else if histogram_open && self.cur_since.elapsed() <= histogram_after {
+            ctx.request_repaint_after(histogram_after + Duration::from_millis(20));
         }
 
         self.render_tick(ctx);
@@ -991,8 +1007,9 @@ impl Viewer {
         let wanted = self.view_wants(wanted);
         self.pipeline.want(&wanted);
         // The photo on screen and the next ones come before any measuring.
-        self.analysis
-            .hold(self.pipeline.is_busy_with(Level::Screen));
+        let busy = self.is_decoding();
+        self.analysis.hold(busy);
+        self.pace.set(busy);
 
         // Upload what is ready, current photo first; a few others per frame so a frame never
         // stalls on uploads.

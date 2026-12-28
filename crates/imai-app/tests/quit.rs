@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use common::{harness, make_folder, wait_ready};
 use egui::accesskit::Role;
-use egui::{Key, Modifiers, ViewportCommand, ViewportEvent, ViewportId};
+use egui::{Key, ViewportCommand, ViewportEvent, ViewportId};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use imai_app::ImaiApp;
@@ -126,27 +126,6 @@ fn copied_picks_are_not_asked_about_but_batch_ones_are_until_saved() {
     h.state_mut().save_now();
     h.state_mut().wait_writes(Duration::from_secs(20));
     assert_eq!(h.state().quit_reason(), None, "saved now");
-}
-
-#[test]
-fn settings_and_about_do_not_cover_each_other() {
-    let mut h = harness(egui::Theme::Dark, None, None);
-    h.run();
-    h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
-    h.run();
-    h.get_by_role_and_label(Role::Button, "About").click();
-    h.run();
-    h.get_by_label("About Imai").click();
-    h.run();
-    let rect = |t: &str| {
-        h.ctx
-            .memory(|m| m.area_rect(imai_app::app::window_id(t)))
-            .unwrap()
-    };
-    let (settings, about) = (rect("Settings"), rect("About Imai"));
-    assert!(!settings.intersects(about), "{settings:?} {about:?}");
-    let screen = h.ctx.content_rect();
-    assert!(screen.contains_rect(settings) && screen.contains_rect(about));
 }
 
 /// Audit: marks already copied live are not "not copied" after a change to saving on request.

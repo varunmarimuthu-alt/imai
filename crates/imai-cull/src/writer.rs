@@ -66,6 +66,12 @@ pub enum CullError {
     /// recorded: it was changed or replaced since, so Imai leaves it alone.
     #[error("{0} was changed since Imai wrote it; it was left as it is")]
     NotOwn(PathBuf),
+    /// A folder photos are read from, or one on a camera's card: Imai changes nothing there.
+    #[error("{0} is where photos are read from, or on a card; Imai changes nothing there")]
+    ReadOnly(PathBuf),
+    /// A folder Imai is writing to, or one that holds it.
+    #[error("{0} is being used for this cull; rename it when the cull is done")]
+    InUse(PathBuf),
     /// A file-system operation failed.
     #[error("{op} {path}: {source}")]
     Io {
@@ -106,6 +112,14 @@ impl CullError {
             ),
             Self::NotOwn(p) => format!(
                 "{} was changed since Imai wrote it; it was left as it is",
+                name(p)
+            ),
+            Self::ReadOnly(p) => format!(
+                "{} is where photos are read from, or on a card; Imai changes nothing there",
+                name(p)
+            ),
+            Self::InUse(p) => format!(
+                "{} is being used for this cull; rename it when the cull is done",
                 name(p)
             ),
             Self::Io { op, path, source } => format!("{op} {}: {source}", name(path)),
@@ -290,7 +304,10 @@ pub mod hooks {
     }
 }
 
-fn io_err<'a>(op: &'static str, path: &'a Path) -> impl FnOnce(io::Error) -> CullError + 'a {
+pub(crate) fn io_err<'a>(
+    op: &'static str,
+    path: &'a Path,
+) -> impl FnOnce(io::Error) -> CullError + 'a {
     move |source| CullError::Io {
         op,
         path: path.to_path_buf(),
@@ -302,10 +319,24 @@ fn io_err<'a>(op: &'static str, path: &'a Path) -> impl FnOnce(io::Error) -> Cul
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Writes into an output folder while guaranteeing the input folder is never touched.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GuardedWriter {
     input: PathBuf,
     output: PathBuf,
+    pace: Option<Pace>,
+}
+
+/// Called before each chunk of a copy is read: it may wait, so that a long copy leaves the drive
+/// to something more urgent. See [`GuardedWriter::paced`].
+pub type Pace = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+impl std::fmt::Debug for GuardedWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GuardedWriter")
+            .field("input", &self.input)
+            .field("output", &self.output)
+            .finish_non_exhaustive()
+    }
 }
 
 impl GuardedWriter {
@@ -338,7 +369,18 @@ impl GuardedWriter {
             return Err(overlap());
         }
         tracing::debug!(output = %name(&output), "guarded writer ready");
-        Ok(Self { input, output })
+        Ok(Self {
+            input,
+            output,
+            pace: None,
+        })
+    }
+
+    /// Copies at this pace.
+    #[must_use]
+    pub fn paced(mut self, pace: Option<Pace>) -> Self {
+        self.pace = pace;
+        self
     }
 
     /// The resolved input root.
@@ -401,6 +443,9 @@ impl GuardedWriter {
         let mut hasher = xxhash_rust::xxh3::Xxh3::new();
         let mut buf = vec![0u8; CHUNK];
         loop {
+            if let Some(pace) = &self.pace {
+                pace();
+            }
             let n = read_full(&mut reader, &mut buf).map_err(io_err("read", src))?;
             if n == 0 {
                 break;
@@ -1214,7 +1259,7 @@ fn split_destination(dest: &Path) -> Result<(Vec<OsString>, OsString), CullError
 /// stream, device names such as `NUL` or `COM1.txt` open devices, and trailing dots and spaces
 /// are silently dropped. All of these are refused on every system, so behaviour is the same
 /// everywhere and output folders stay copyable to Windows and cards.
-fn is_portable_name(name: &OsStr) -> bool {
+pub(crate) fn is_portable_name(name: &OsStr) -> bool {
     // Parsed on its own, the name must be exactly one plain component (no prefix, root or `..`).
     let mut comps = Path::new(name).components();
     if !matches!((comps.next(), comps.next()), (Some(Component::Normal(n)), None) if n == name) {
@@ -1289,26 +1334,26 @@ fn resolve_planned(path: &Path) -> Result<(PathBuf, Vec<OsString>), CullError> {
 /// identity.
 /// A folder's identity (see [`file_id`]).
 #[cfg(unix)]
-type FileId = (u64, u64);
+pub(crate) type FileId = (u64, u64);
 /// A folder's identity (see [`file_id`]).
 #[cfg(not(unix))]
-type FileId = PathBuf;
+pub(crate) type FileId = PathBuf;
 
 #[cfg(unix)]
-fn file_id(path: &Path) -> io::Result<FileId> {
+pub(crate) fn file_id(path: &Path) -> io::Result<FileId> {
     use std::os::unix::fs::MetadataExt as _;
     let meta = fs::metadata(path)?;
     Ok((meta.dev(), meta.ino()))
 }
 
 #[cfg(not(unix))]
-fn file_id(path: &Path) -> io::Result<FileId> {
+pub(crate) fn file_id(path: &Path) -> io::Result<FileId> {
     fs::canonicalize(path)
 }
 
 /// True if the existing folder `inner` is `outer` or inside it, comparing every ancestor of
 /// `inner` with `outer` by identity. Both must exist; `inner` must be canonical.
-fn is_within(inner: &Path, outer: &Path) -> Result<bool, CullError> {
+pub(crate) fn is_within(inner: &Path, outer: &Path) -> Result<bool, CullError> {
     let outer_id = file_id(outer).map_err(io_err("inspect", outer))?;
     for ancestor in inner.ancestors() {
         if ancestor.as_os_str().is_empty() {

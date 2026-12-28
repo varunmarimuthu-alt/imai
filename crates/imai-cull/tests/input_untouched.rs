@@ -797,3 +797,31 @@ fn sorting_into_species_folders_leaves_the_card_byte_identical() {
     assert_eq!(there("DCIM/100NZ8__"), [false; 3]);
     assert_eq!(snapshot(&f.input), before);
 }
+
+/// The folder chooser makes and renames folders where the user puts keepers, and nowhere on the
+/// card: not in it, not the card itself, not a folder that holds it.
+#[test]
+fn the_folder_chooser_changes_nothing_on_the_card() {
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let reading = [f.input.clone()];
+    let dcim = f.input.join("DCIM");
+    for parent in [&f.input, &dcim, &dcim.join("100NZ8__")] {
+        let e = GuardedWriter::new_folder(parent, "Keepers", &reading).unwrap_err();
+        assert!(matches!(e, CullError::ReadOnly(_)), "{e}");
+    }
+    let above = f.input.parent().unwrap();
+    for dir in [&f.input, &dcim, &dcim.join("100NZ8__"), above] {
+        let e = GuardedWriter::rename_folder(dir, "Other", &reading, &[]).unwrap_err();
+        assert!(matches!(e, CullError::ReadOnly(_)), "{e}");
+    }
+    // A camera's folders are left alone even when the caller does not know of the card.
+    assert!(GuardedWriter::new_folder(&dcim, "Keepers", &[]).is_err());
+    assert!(GuardedWriter::rename_folder(&dcim, "Other", &[], &[]).is_err());
+    assert_eq!(snapshot(&f.input), before);
+
+    let made = GuardedWriter::new_folder(above, "Keepers", &reading).unwrap();
+    GuardedWriter::rename_folder(&made, "Kabini", &reading, &[]).unwrap();
+    assert!(above.join("Kabini").is_dir());
+    assert_eq!(snapshot(&f.input), before);
+}

@@ -3,9 +3,10 @@
 
 //! How to cull: through all photos, or group by group. Asked once, with the first folder.
 
-use egui::{Align2, Button, RichText, Vec2};
+use egui::{Button, RichText, Vec2};
 
-use super::{ImaiApp, UNIT, floating};
+use super::widgets::dialog;
+use super::{ImaiApp, UNIT};
 use crate::settings::CullBy;
 use crate::theme;
 
@@ -33,6 +34,7 @@ impl ImaiApp {
             && self.viewer.is_some()
             && self.picker.is_none()
             && !self.show_cheatsheet // one window at a time
+            && !self.show_skipped
     }
 
     /// Changes how to cull. The photo shown stays.
@@ -65,14 +67,12 @@ impl ImaiApp {
         }
         let p = theme::current(ctx);
         let icon = self.icons.pick.clone();
-        let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
         let mut chosen = None;
         let mut mouse = self.settings.mouse_cull;
-        let open = floating(ctx, "How do you want to cull?", &icon, anchor, |ui| {
-            ui.set_width(52.0 * UNIT);
+        let open = dialog(ctx, "How do you want to cull?", &icon, |ui| {
+            let wide = ui.available_width();
             for (by, name, about) in WAYS {
-                let b =
-                    Button::new(theme::title(name)).min_size(Vec2::new(52.0 * UNIT, 5.0 * UNIT));
+                let b = Button::new(theme::title(name)).min_size(Vec2::new(wide, 6.0 * UNIT));
                 if ui.add(b).clicked() {
                     chosen = Some(by);
                 }

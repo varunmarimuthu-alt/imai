@@ -20,6 +20,7 @@ pub mod logging;
 pub mod motion;
 pub mod naming;
 pub mod notes;
+pub mod pace;
 pub mod picker;
 pub mod pipeline;
 pub mod session;

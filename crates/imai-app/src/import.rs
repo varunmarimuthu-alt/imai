@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Duration;
 
 use egui::{Button, ProgressBar, RichText, Ui};
 use imai_cull::import::{
@@ -16,8 +17,13 @@ use imai_cull::import::{
 };
 
 use crate::library::Skipped;
+use crate::pace::Pace;
+use crate::session::thousands;
 use crate::settings::Settings;
 use crate::theme::{self, UNIT, tokens};
+
+/// How long the import waits for the photo on screen, before each megabyte.
+const IMPORT_WAITS: Duration = Duration::from_millis(400);
 
 /// Which folder the chooser is picking for the Import window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +69,8 @@ pub struct UiOut {
     pub pick: Option<Target>,
     /// Open this folder to cull.
     pub open: Option<PathBuf>,
+    /// Cull straight from this card, and import behind.
+    pub cull: Option<PathBuf>,
 }
 
 /// The Import window's state.
@@ -80,11 +88,15 @@ pub struct ImportWindow {
     /// File into date folders.
     pub date_folders: bool,
     state: State,
+    /// Out of the way while the import goes on; the status bar shows how far it is.
+    pub hidden: bool,
+    /// Lets the photo on screen be read first.
+    pace: Arc<Pace>,
 }
 
 impl ImportWindow {
     /// The window, filled from the settings; `card` is the open folder if it is a card.
-    pub fn new(s: &Settings, card: Option<PathBuf>) -> Self {
+    pub fn new(s: &Settings, card: Option<PathBuf>, pace: Arc<Pace>) -> Self {
         Self {
             card,
             working: s.import_working.clone().map(PathBuf::from),
@@ -93,6 +105,32 @@ impl ImportWindow {
             template: s.import_template.clone(),
             date_folders: s.import_date_folders,
             state: State::Ready,
+            hidden: false,
+            pace,
+        }
+    }
+
+    /// How far the import is, or how it went, in a few words; and whether something failed.
+    pub fn in_short(&self) -> Option<(String, bool)> {
+        match &self.state {
+            State::Ready => None,
+            State::Running { progress, .. } => Some((
+                if progress.files_total == 0 {
+                    "Importing…".to_owned()
+                } else {
+                    format!(
+                        "Importing {} of {}",
+                        thousands(progress.files_done),
+                        thousands(progress.files_total)
+                    )
+                },
+                false,
+            )),
+            State::Done(Ok(r)) if r.all_verified() => Some((
+                format!("Import done: {} copied and checked", thousands(r.imported)),
+                false,
+            )),
+            State::Done(_) => Some(("Import not complete".to_owned(), true)),
         }
     }
 
@@ -185,6 +223,8 @@ impl ImportWindow {
             }
         }
         if let Some(r) = done {
+            // Good news waits in the status bar; anything else is shown.
+            self.hidden &= r.as_ref().is_ok_and(ImportReport::all_verified);
             self.state = State::Done(r);
         }
     }
@@ -226,6 +266,7 @@ impl ImportWindow {
         let stop = Arc::new(AtomicBool::new(false));
         let s = Arc::clone(&stop);
         let c = ctx.clone();
+        let pace = Arc::clone(&self.pace);
         let spawned = std::thread::Builder::new()
             .name("imai-import".into())
             .spawn(move || {
@@ -239,7 +280,7 @@ impl ImportWindow {
                 };
                 let ptx = tx.clone();
                 let pc = c.clone();
-                let r = imai_cull::import::import(
+                let r = imai_cull::import::import_paced(
                     &plan,
                     &files,
                     &capture_date,
@@ -248,6 +289,7 @@ impl ImportWindow {
                         pc.request_repaint();
                     },
                     &s,
+                    Some(Arc::new(move || pace.wait(IMPORT_WAITS))),
                 )
                 .map(|r| with_unread(r, unread));
                 let _ = tx.send(Msg::Done(r));
@@ -272,7 +314,7 @@ impl ImportWindow {
     pub fn ui(&mut self, ui: &mut Ui, ctx: &egui::Context) -> UiOut {
         let p = theme::current(ctx);
         let mut out = UiOut::default();
-        ui.set_width(52.0 * UNIT);
+        let mut hide = false;
         let running = self.running();
         ui.add_enabled_ui(!running, |ui| {
             egui::Grid::new("import-form")
@@ -324,9 +366,23 @@ impl ImportWindow {
             State::Ready => {
                 let problem = self.problem();
                 ui.horizontal(|ui| {
-                    let go = ui.add_enabled(problem.is_none(), Button::new("Import"));
-                    if go.clicked() {
+                    let ok = problem.is_none();
+                    let both = Button::new(
+                        RichText::new("Import and start culling").color(theme::on_accent(&p)),
+                    )
+                    .fill(p.accent);
+                    let both = ui.add_enabled(ok, both).on_hover_text(
+                        "Cull from the card at once; the import goes on behind, and waits \
+                         whenever a photo is being opened",
+                    );
+                    let go = ui
+                        .add_enabled(ok, Button::new("Only import"))
+                        .on_hover_text("Copy everything first, then cull the copies");
+                    if both.clicked() || go.clicked() {
                         self.start(ctx);
+                    }
+                    if both.clicked() {
+                        out.cull.clone_from(&self.card);
                     }
                     if let Some(why) = &problem {
                         ui.label(RichText::new(why).small().color(p.text2));
@@ -343,7 +399,7 @@ impl ImportWindow {
                 ui.add(ProgressBar::new(frac).show_percentage());
                 ui.label(
                     RichText::new(format!(
-                        "{} of {} files · {:.1} MB/s · every copy read back and checked",
+                        "{} of {} files · {:.1} MB/s",
                         progress.files_done,
                         progress.files_total,
                         progress.bytes_per_sec / 1_000_000.0
@@ -355,9 +411,29 @@ impl ImportWindow {
                         .small()
                         .color(tokens::SUGGEST),
                 );
-                if ui.button("Stop after this file").clicked() {
-                    stop.store(true, Ordering::Relaxed);
-                }
+                ui.label(
+                    RichText::new(
+                        "Each copy is read back and compared with the card, so you can empty the \
+                         card knowing that every photo is safe.",
+                    )
+                    .small()
+                    .color(p.text2),
+                );
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Start culling now")
+                        .on_hover_text("From the card; the import goes on behind")
+                        .clicked()
+                    {
+                        out.cull.clone_from(&self.card);
+                    }
+                    if ui.button("Hide").clicked() {
+                        hide = true;
+                    }
+                    if ui.button("Stop after this file").clicked() {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                });
             }
             State::Done(r) => {
                 match r {
@@ -391,6 +467,7 @@ impl ImportWindow {
                 });
             }
         }
+        self.hidden |= hide || out.cull.is_some();
         out
     }
 }
@@ -510,7 +587,7 @@ mod tests {
 
     #[test]
     fn an_import_that_ended_by_itself_is_not_waited_for() {
-        let mut w = ImportWindow::new(&Settings::default(), None);
+        let mut w = ImportWindow::new(&Settings::default(), None, Arc::default());
         let (tx, rx) = mpsc::channel();
         w.state = State::Running {
             rx,

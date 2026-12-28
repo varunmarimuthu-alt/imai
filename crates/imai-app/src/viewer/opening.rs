@@ -3,7 +3,7 @@
 
 //! Opening a folder: listing and card detection on a worker, and watching a card while it is open.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -21,6 +21,8 @@ pub struct Opening {
 pub struct Opened {
     /// The photos, naturally sorted, without metadata yet.
     pub lib: Library,
+    /// The folder held no photos itself, so those in its subfolders were taken.
+    pub went_deeper: bool,
     /// On removable media.
     pub removable: bool,
     /// The folder's record (marks and output folder from an earlier run), read on the worker.
@@ -29,6 +31,30 @@ pub struct Opened {
     pub analysis: Option<Vec<u8>>,
     /// The names given to the folder's picks, if any.
     pub names: crate::naming::Names,
+}
+
+/// The photos in `root`. A folder with none of its own, but with subfolders, is one that files
+/// them by day or by card (Imai's own import does): then those are the photos meant, whatever
+/// `recursive` says. The second value tells that this happened.
+fn read_folder(
+    root: &Path,
+    recursive: bool,
+    standalone: StandaloneJpegs,
+) -> std::io::Result<(Library, bool)> {
+    let read = |deep: bool| {
+        library::list(root, deep).map(|listed| {
+            let mut lib = library::build(root, listed.files, standalone);
+            lib.skipped.extend(listed.unread);
+            lib
+        })
+    };
+    let lib = read(recursive)?;
+    if recursive || !lib.photos.is_empty() || !lib.hidden.is_empty() {
+        return Ok((lib, false));
+    }
+    let deep = read(true)?;
+    let found = !deep.photos.is_empty() || !deep.hidden.is_empty();
+    Ok(if found { (deep, true) } else { (lib, false) })
 }
 
 impl Opening {
@@ -55,13 +81,12 @@ impl Opening {
                     let _ = tx.send(Err(e));
                     return;
                 }
-                let result = library::list(&r, recursive)
-                    .map(|listed| {
+                let result = read_folder(&r, recursive, standalone)
+                    .map(|(lib, went_deeper)| {
                         let saved = saved.recv().ok().flatten();
-                        let mut lib = library::build(&r, listed.files, standalone);
-                        lib.skipped.extend(listed.unread);
                         Opened {
                             lib,
+                            went_deeper,
                             removable,
                             pointer: Pointer::parse(&r, saved.as_deref()),
                             analysis: analysis.recv().ok().flatten(),

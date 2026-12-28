@@ -25,7 +25,7 @@ use std::time::{Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::writer::{CopyStatus, CullError, GuardedWriter, Verified};
+use crate::writer::{CopyStatus, CullError, GuardedWriter, Pace, Verified};
 
 /// The default template.
 pub const DEFAULT_TEMPLATE: &str = "{date}_{seq}_{name}";
@@ -234,7 +234,6 @@ fn mtime_date(p: &Path) -> Option<String> {
 /// # Errors
 /// Only if the folders themselves are refused (overlapping the card, or not creatable), or the
 /// template is unusable; per-file problems are in the report.
-#[allow(clippy::too_many_lines)] // one loop over the groups; splitting it hides the order of steps
 pub fn import(
     plan: &ImportPlan,
     files: &[ImportFile],
@@ -242,10 +241,33 @@ pub fn import(
     progress: &mut dyn FnMut(ImportProgress),
     stop: &AtomicBool,
 ) -> Result<ImportReport, String> {
+    import_paced(plan, files, capture_date, progress, stop, None)
+}
+
+/// As [`import`], waiting on `pace` before each read of the card, so that the photos can be culled
+/// from the card meanwhile.
+///
+/// # Errors
+/// As [`import`].
+#[allow(clippy::too_many_lines)] // one loop over the groups; splitting it hides the order of steps
+pub fn import_paced(
+    plan: &ImportPlan,
+    files: &[ImportFile],
+    capture_date: &dyn Fn(&Path) -> Option<String>,
+    progress: &mut dyn FnMut(ImportProgress),
+    stop: &AtomicBool,
+    pace: Option<Pace>,
+) -> Result<ImportReport, String> {
     check_template(&plan.template).map_err(|e| e.to_string())?;
-    let work = GuardedWriter::new(&plan.card, &plan.working).map_err(|e| e.to_string())?;
+    let work = GuardedWriter::new(&plan.card, &plan.working)
+        .map_err(|e| e.to_string())?
+        .paced(pace.clone());
     let backup = match &plan.backup {
-        Some(b) => Some(GuardedWriter::new(&plan.card, b).map_err(|e| format!("backup: {e}"))?),
+        Some(b) => Some(
+            GuardedWriter::new(&plan.card, b)
+                .map_err(|e| format!("backup: {e}"))?
+                .paced(pace),
+        ),
         None => None,
     };
     // A backup inside the working folder, or the same folder, would be no second copy.

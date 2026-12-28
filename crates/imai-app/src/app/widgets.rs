@@ -78,6 +78,51 @@ pub(super) fn floating(
     open
 }
 
+/// The size of every box that asks or tells something while going from the folder to the end of
+/// the cull, so that they follow each other in the same place.
+const DIALOG: Vec2 = Vec2::new(92.0 * UNIT, 62.0 * UNIT);
+
+/// [`DIALOG`], or what a small window has room for.
+pub(super) fn dialog_size(ctx: &egui::Context) -> Vec2 {
+    DIALOG.min(ctx.content_rect().size() - Vec2::splat(4.0 * UNIT))
+}
+
+/// A box that asks or tells something: always the same size, in the middle of the window. What
+/// does not fit scrolls. Returns whether it should stay open.
+pub(super) fn dialog(
+    ctx: &egui::Context,
+    title: &str,
+    icon: &ImageSource<'static>,
+    body: impl FnOnce(&mut Ui),
+) -> bool {
+    let size = dialog_size(ctx);
+    floating(
+        ctx,
+        title,
+        icon,
+        (Align2::CENTER_CENTER, Vec2::ZERO),
+        |ui| {
+            ui.set_width(size.x);
+            let height = size.y - 5.0 * UNIT; // below the title
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .min_scrolled_height(height)
+                .max_height(height)
+                .show(ui, |ui| {
+                    ui.add_space(UNIT);
+                    body(ui);
+                });
+        },
+    )
+}
+
+/// The button that goes on from a dialog.
+pub(super) fn go_button(p: &theme::Palette, text: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text.to_owned()).color(theme::on_accent(p)))
+        .fill(p.accent)
+        .stroke(Stroke::NONE)
+}
+
 /// A 24-pt close button with a painted ×, so it needs no font glyph.
 pub(super) fn close_button(ui: &mut Ui, p: &theme::Palette) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(3.0 * UNIT), Sense::click());

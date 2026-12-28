@@ -6,6 +6,7 @@
 use egui::epaint::{CornerRadius, Margin, Stroke};
 use egui::{Align2, Frame, Image, RichText, Ui, Vec2};
 
+use super::widgets::{dialog, dialog_size, go_button};
 use super::{ABOUT_TITLE, ImaiApp, floating, grid, section};
 use crate::licences;
 use crate::session::{self};
@@ -18,14 +19,16 @@ impl ImaiApp {
         let Some(v) = &self.viewer else { return };
         let skipped = v.lib.skipped.clone();
         let icon = self.icons.info.clone();
-        let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
         let n = skipped.len();
         let title = format!(
             "{} {} skipped",
             session::thousands(n),
             if n == 1 { "file was" } else { "files were" }
         );
-        self.show_skipped = floating(ctx, &title, &icon, anchor, |ui| {
+        let mut okay = false;
+        // Room for the words above and the button below.
+        let list = (dialog_size(ctx).y - 22.0 * UNIT).max(8.0 * UNIT);
+        let open = dialog(ctx, &title, &icon, |ui| {
             ui.label(
                 RichText::new("These are not photos Imai can show, or could not be read. They are left as they are.")
                     .color(p.text2),
@@ -33,19 +36,26 @@ impl ImaiApp {
             ui.add_space(UNIT / 2.0);
             let row = ui.text_style_height(&egui::TextStyle::Small);
             egui::ScrollArea::vertical()
-                .max_height(30.0 * UNIT)
+                .id_salt("skipped")
+                .max_height(list)
                 .show_rows(ui, row, skipped.len(), |ui, range| {
                     for s in &skipped[range] {
                         ui.label(RichText::new(format!("{}: {}", s.rel, s.reason)).small());
                     }
                 });
+            ui.add_space(UNIT);
+            okay = ui.add(go_button(&p, "OK")).clicked();
+            if ui.ctx().memory(|m| m.focused().is_none()) {
+                okay |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            }
         });
+        self.show_skipped = open && !okay;
     }
 
     pub(super) fn about_window(&mut self, ctx: &egui::Context) {
         let p = theme::current(ctx);
         let mut open_licences = false;
-        let anchor = self.beside(ctx, ABOUT_TITLE);
+        let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
         let icon = self.icons.info.clone();
         self.show_about = floating(ctx, ABOUT_TITLE, &icon, anchor, |ui| {
             ui.vertical_centered(|ui| {

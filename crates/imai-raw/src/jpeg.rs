@@ -51,6 +51,7 @@ impl JpegInfo {
 
 /// True if `data` starts with a JPEG start-of-image marker.
 pub fn is_jpeg(data: &[u8]) -> bool {
+    crate::parts::touched(&data[..data.len().min(3)]);
     data.len() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF
 }
 

@@ -137,7 +137,9 @@ fn finish(data: &[u8], format: Format, mut g: Gather) -> Inspection {
                 .map(|i| (i.width, i.height)),
             ImageKind::JpegBadSoi => {
                 // Check the headers on a corrected copy of the start of the stream.
-                let mut head = bytes[..bytes.len().min(65_536)].to_vec();
+                let head = &bytes[..bytes.len().min(65_536)];
+                crate::parts::touched(head);
+                let mut head = head.to_vec();
                 if let Some(first) = head.first_mut() {
                     *first = 0xFF;
                 }

@@ -41,6 +41,7 @@ pub mod media;
 pub mod mmap;
 pub mod model;
 pub mod mrw;
+mod parts;
 pub mod raf;
 pub mod tiff;
 pub mod x3f;
@@ -91,7 +92,9 @@ pub enum ReadMode {
     Auto,
     /// Memory-map the file: fastest, for fixed disks.
     Mapped,
-    /// Copy the whole file into memory first: for cards that may be pulled out.
+    /// Read what is asked for into memory: for cards that may be pulled out, and are slow. The
+    /// headers first, then each embedded picture when it is wanted; the whole file only for the
+    /// RAW data, or if its headers cannot be told apart from the rest.
     Copied,
 }
 
@@ -112,16 +115,22 @@ pub fn has_raw_extension(path: &Path) -> bool {
         .is_some_and(|e| RAW_EXTENSIONS.iter().any(|r| r.eq_ignore_ascii_case(e)))
 }
 
-/// An open file (mapped or copied, read-only) and what was read from it.
+/// An open file (read-only: mapped, copied, or read in parts) and what was read from it.
 #[derive(Debug)]
 pub struct RawFile {
-    map: MappedFile,
+    source: Source,
     inspection: Inspection,
 }
 
+#[derive(Debug)]
+enum Source {
+    Whole(MappedFile),
+    Parts(parts::Parts),
+}
+
 impl RawFile {
-    /// Opens `path` read-only and inspects it, copying it into memory first if it is on a
-    /// removable card ([`ReadMode::Auto`]).
+    /// Opens `path` read-only and inspects it, copying what is needed of it into memory if it is
+    /// on a removable card ([`ReadMode::Auto`]).
     ///
     /// # Errors
     /// [`RawError::Io`] if it cannot be read, [`RawError::NotRecognised`] if it is not a
@@ -144,6 +153,13 @@ impl RawFile {
             ReadMode::Mapped => false,
             ReadMode::Copied => true,
         };
+        // From a card: the headers now, each picture when it is asked for.
+        if copy && let Some((parts, inspection)) = parts::Parts::open(path)? {
+            return Ok(Self {
+                source: Source::Parts(parts),
+                inspection,
+            });
+        }
         let map = if copy {
             MappedFile::read(path)?
         } else {
@@ -158,42 +174,56 @@ impl RawFile {
             }
             Err(e) => return Err(e),
         };
-        Ok(Self { map, inspection })
+        Ok(Self {
+            source: Source::Whole(map),
+            inspection,
+        })
     }
 
-    /// Inspects a file whose bytes were already read into memory, so one read of a card file
-    /// serves its metadata, every preview size and its histogram.
-    ///
-    /// # Errors
-    /// [`RawError::NotRecognised`] if it is not a supported format.
-    pub fn from_shared(path: &Path, bytes: std::sync::Arc<[u8]>) -> Result<Self, RawError> {
-        let map = MappedFile::from_shared(path, bytes);
-        let inspection = match inspect(map.bytes()) {
-            Ok(i) => i,
-            #[cfg(feature = "full-decode")]
-            Err(RawError::NotRecognised) if has_raw_extension(path) => {
-                full::probe(path, Some(map.bytes()))?
-            }
-            Err(e) => return Err(e),
-        };
-        Ok(Self { map, inspection })
-    }
-
-    /// The bytes, if they are in memory (copied or shared), for decoders that would otherwise
-    /// read the file again.
+    /// The whole file's bytes, if it is read into memory rather than mapped, for the RAW
+    /// decoder, which would otherwise read the card itself. Not read for a file it refuses.
     #[cfg(feature = "full-decode")]
-    pub(crate) fn held_bytes(&self) -> Option<&[u8]> {
-        self.map.is_copied().then(|| self.map.bytes())
+    pub(crate) fn held_bytes(&self) -> Result<Option<&[u8]>, RawError> {
+        match &self.source {
+            Source::Whole(m) => Ok(m.is_copied().then(|| m.bytes())),
+            Source::Parts(p) => {
+                full::check_supported(&self.inspection)?;
+                p.whole().map(Some)
+            }
+        }
     }
 
-    /// True if the file was copied into memory (removable media) rather than mapped.
+    /// The stored bytes of one of the embedded images.
+    fn stored(&self, j: &EmbeddedImage) -> Result<&[u8], RawError> {
+        match &self.source {
+            Source::Whole(m) => m.bytes().get(j.range.clone()).ok_or(RawError::NoPreview),
+            Source::Parts(p) => p.image(j),
+        }
+    }
+
+    /// True if the file is read into memory (removable media) rather than mapped.
     pub fn is_copied(&self) -> bool {
-        self.map.is_copied()
+        match &self.source {
+            Source::Whole(m) => m.is_copied(),
+            Source::Parts(_) => true,
+        }
+    }
+
+    /// Bytes of the file held in memory now.
+    pub fn held(&self) -> usize {
+        match &self.source {
+            Source::Whole(m) if m.is_copied() => m.len(),
+            Source::Whole(_) => 0,
+            Source::Parts(p) => p.held(),
+        }
     }
 
     /// The path it was opened from.
     pub fn path(&self) -> &Path {
-        self.map.path()
+        match &self.source {
+            Source::Whole(m) => m.path(),
+            Source::Parts(p) => p.path(),
+        }
     }
 
     /// Everything read from the file.
@@ -216,7 +246,7 @@ impl RawFile {
         self.inspection
             .preview
             .as_ref()
-            .and_then(|p| self.map.bytes().get(p.range.clone()))
+            .and_then(|p| self.stored(p).ok())
     }
 
     /// The thumbnail's bytes as stored, if the file has one.
@@ -224,7 +254,7 @@ impl RawFile {
         self.inspection
             .thumbnail
             .as_ref()
-            .and_then(|p| self.map.bytes().get(p.range.clone()))
+            .and_then(|p| self.stored(p).ok())
     }
 
     /// Renders the frame from its raw data alone, upright, fitted inside `fit`: what the
@@ -234,7 +264,7 @@ impl RawFile {
     /// [`RawError::Unsupported`] or [`RawError::Decode`].
     #[cfg(feature = "full-decode")]
     pub fn develop_raw(&self, fit: Option<(u32, u32)>) -> Result<RgbImage, RawError> {
-        full::developed_raw(self.path(), self.held_bytes(), &self.inspection, fit)
+        full::developed_raw(self.path(), self.held_bytes()?, &self.inspection, fit)
     }
 
     /// Decodes the preview, upright, fitted inside `fit` (width, height) if given. If the
@@ -247,7 +277,7 @@ impl RawFile {
         if self.inspection.preview.is_none() {
             // No embedded image: with full-decode, develop one from the raw data.
             #[cfg(feature = "full-decode")]
-            return full::developed_preview(self.path(), self.held_bytes(), &self.inspection, fit);
+            return full::developed_preview(self.path(), self.held_bytes()?, &self.inspection, fit);
             #[cfg(not(feature = "full-decode"))]
             return Err(RawError::NoPreview);
         }
@@ -255,10 +285,10 @@ impl RawFile {
         let mut first_err = None;
         // `images` is sorted largest first and starts with the preview.
         for j in &self.inspection.images {
-            let Some(bytes) = self.map.bytes().get(j.range.clone()) else {
-                continue;
-            };
-            match decode::decode_image(bytes, j, o, fit) {
+            let decoded = self
+                .stored(j)
+                .and_then(|bytes| decode::decode_image(bytes, j, o, fit));
+            match decoded {
                 Ok(img) => return Ok(img),
                 Err(e) => {
                     first_err.get_or_insert(e);
@@ -276,7 +306,7 @@ impl RawFile {
     pub fn stored_preview(&self) -> Result<StoredPreview, RawError> {
         let orientation = self.inspection.metadata.orientation;
         for j in &self.inspection.images {
-            if let Some(bytes) = self.map.bytes().get(j.range.clone())
+            if let Ok(bytes) = self.stored(j)
                 && let Ok(img) = decode::decode_image(bytes, j, Orientation::from_exif(1), None)
             {
                 return Ok(StoredPreview::new(img, orientation));
@@ -302,7 +332,7 @@ impl RawFile {
             if w < fit.0 && h < fit.1 {
                 continue;
             }
-            if let Some(bytes) = self.map.bytes().get(j.range.clone())
+            if let Ok(bytes) = self.stored(j)
                 && let Ok(img) = decode::decode_image(bytes, j, o, Some(fit))
             {
                 return Ok(img);
@@ -317,6 +347,6 @@ impl RawFile {
     /// [`RawError::Unsupported`] or [`RawError::Decode`].
     #[cfg(feature = "full-decode")]
     pub fn raw_histogram(&self) -> Result<full::RawHistogram, RawError> {
-        full::raw_histogram(self.path(), self.held_bytes(), &self.inspection)
+        full::raw_histogram(self.path(), self.held_bytes()?, &self.inspection)
     }
 }
