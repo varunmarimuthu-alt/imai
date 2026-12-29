@@ -574,7 +574,7 @@ fn removing_through_a_link_into_the_input_is_refused() {
 #[test]
 fn culling_and_importing_leave_the_card_byte_identical() {
     use imai_cull::book::{Decision, Marks};
-    use imai_cull::import::{ImportFile, ImportPlan, import};
+    use imai_cull::import::{FileKind, ImportFile, ImportPlan, import};
     use imai_cull::ledger::{Ledger, SessionSettings, Source};
 
     let f = fixture();
@@ -625,6 +625,12 @@ fn culling_and_importing_leave_the_card_byte_identical() {
         .map(|e| {
             let p = e.unwrap().path();
             ImportFile {
+                // Every way a file can go: by its last digit, one of each.
+                kind: match p.file_stem().unwrap().to_string_lossy().as_bytes().last() {
+                    Some(b'1') => FileKind::Video,
+                    Some(b'2') => FileKind::Other,
+                    _ => FileKind::Photo,
+                },
                 bytes: fs::metadata(&p).unwrap().len(),
                 path: p,
             }

@@ -184,7 +184,11 @@ fn backup_same_as_working_counts_as_backed_up() {
     };
     let r = import(
         &plan,
-        &[ImportFile { path: f, bytes: 3 }],
+        &[ImportFile {
+            kind: imai_cull::import::FileKind::Photo,
+            path: f,
+            bytes: 3,
+        }],
         &|_| Some("2026-12-01".into()),
         &mut |_| {},
         &AtomicBool::new(false),
@@ -274,7 +278,11 @@ fn failed_backup_is_never_retried_and_rerun_reports_success() {
         template: "{name}".into(),
         date_folders: false,
     };
-    let files = [ImportFile { path: f, bytes: 3 }];
+    let files = [ImportFile {
+        kind: imai_cull::import::FileKind::Photo,
+        path: f,
+        bytes: 3,
+    }];
     let b2 = backup.clone();
     imai_cull::writer::hooks::set(move |s| match s {
         imai_cull::writer::hooks::Stage::Copying { tmp, .. } if tmp.starts_with(&b2) => {
@@ -334,8 +342,16 @@ fn stop_mid_group_splits_the_pair_on_resume() {
         date_folders: false,
     };
     let files = [
-        ImportFile { path: n, bytes: 3 },
-        ImportFile { path: j, bytes: 4 },
+        ImportFile {
+            kind: imai_cull::import::FileKind::Photo,
+            path: n,
+            bytes: 3,
+        },
+        ImportFile {
+            kind: imai_cull::import::FileKind::Photo,
+            path: j,
+            bytes: 4,
+        },
     ];
     let stop = AtomicBool::new(false);
     let r1 = import(

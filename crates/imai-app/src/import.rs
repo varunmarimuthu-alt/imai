@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use egui::{Button, ProgressBar, RichText, Ui};
 use imai_cull::import::{
-    ImportFile, ImportPlan, ImportProgress, ImportReport, check_template, render,
+    FileKind, ImportFile, ImportPlan, ImportProgress, ImportReport, check_template, render,
 };
 
+use crate::app::go_button;
 use crate::library::Skipped;
 use crate::pace::Pace;
 use crate::session::thousands;
@@ -69,8 +70,8 @@ pub struct UiOut {
     pub pick: Option<Target>,
     /// Open this folder to cull.
     pub open: Option<PathBuf>,
-    /// Cull straight from this card, and import behind.
-    pub cull: Option<PathBuf>,
+    /// Choose the folder to cull, starting at this one.
+    pub choose: Option<PathBuf>,
 }
 
 /// The Import window's state.
@@ -199,10 +200,27 @@ impl ImportWindow {
         }
     }
 
-    /// Takes in progress from the worker.
-    pub fn poll(&mut self) {
+    /// The folder to cull after the import: the one all its photos are in, or the working folder
+    /// if they are in several.
+    pub fn imported_folder(&self) -> Option<PathBuf> {
+        let working = self.working.clone()?;
+        let Some(Ok(r)) = self.report() else {
+            return Some(working);
+        };
+        let mut folders = r.photo_folders.iter();
+        Some(match (folders.next(), folders.next()) {
+            (Some(one), None) => one
+                .split('/')
+                .filter(|c| !c.is_empty())
+                .fold(working, |p, c| p.join(c)),
+            _ => working,
+        })
+    }
+
+    /// Takes in progress from the worker. True when the import has just ended.
+    pub fn poll(&mut self) -> bool {
         let State::Running { rx, progress, .. } = &mut self.state else {
-            return;
+            return false;
         };
         let mut done = None;
         loop {
@@ -226,7 +244,9 @@ impl ImportWindow {
             // Good news waits in the status bar; anything else is shown.
             self.hidden &= r.as_ref().is_ok_and(ImportReport::all_verified);
             self.state = State::Done(r);
+            return true;
         }
+        false
     }
 
     /// Why the import cannot start yet, if it cannot.
@@ -366,28 +386,23 @@ impl ImportWindow {
             State::Ready => {
                 let problem = self.problem();
                 ui.horizontal(|ui| {
-                    let ok = problem.is_none();
-                    let both = Button::new(
-                        RichText::new("Import and start culling").color(theme::on_accent(&p)),
-                    )
-                    .fill(p.accent);
-                    let both = ui.add_enabled(ok, both).on_hover_text(
-                        "Cull from the card at once; the import goes on behind, and waits \
-                         whenever a photo is being opened",
-                    );
-                    let go = ui
-                        .add_enabled(ok, Button::new("Only import"))
-                        .on_hover_text("Copy everything first, then cull the copies");
-                    if both.clicked() || go.clicked() {
+                    let go = ui.add_enabled(problem.is_none(), go_button(&p, "Import"));
+                    if go.clicked() {
                         self.start(ctx);
-                    }
-                    if both.clicked() {
-                        out.cull.clone_from(&self.card);
                     }
                     if let Some(why) = &problem {
                         ui.label(RichText::new(why).small().color(p.text2));
                     }
                 });
+                ui.add_space(UNIT);
+                ui.label(
+                    RichText::new(
+                        "Everything on the card is copied: photos, videos into a Videos folder, \
+                         and anything else into Others. Then you cull the copies.",
+                    )
+                    .small()
+                    .color(p.text2),
+                );
             }
             State::Running { progress, stop, .. } => {
                 #[allow(clippy::cast_precision_loss)] // a fraction for display
@@ -420,13 +435,6 @@ impl ImportWindow {
                     .color(p.text2),
                 );
                 ui.horizontal(|ui| {
-                    if ui
-                        .button("Start culling now")
-                        .on_hover_text("From the card; the import goes on behind")
-                        .clicked()
-                    {
-                        out.cull.clone_from(&self.card);
-                    }
                     if ui.button("Hide").clicked() {
                         hide = true;
                     }
@@ -455,11 +463,25 @@ impl ImportWindow {
                         );
                     }
                 }
+                ui.add_space(UNIT);
+                let folder = self.imported_folder();
+                if let Some(f) = &folder {
+                    ui.label("Your photos are here:");
+                    ui.add(
+                        egui::Label::new(RichText::new(f.display().to_string()).strong())
+                            .truncate(),
+                    )
+                    .on_hover_text(f.display().to_string());
+                    ui.add_space(UNIT);
+                }
                 ui.horizontal(|ui| {
-                    if let Some(w) = &self.working
-                        && ui.button("Cull the imported photos").clicked()
-                    {
-                        out.open = Some(w.clone());
+                    if let Some(f) = folder {
+                        if ui.add(go_button(&p, "Start culling")).clicked() {
+                            out.open = Some(f.clone());
+                        }
+                        if ui.button("Choose another folder…").clicked() {
+                            out.choose = Some(f);
+                        }
                     }
                     if ui.button("Import again").clicked() {
                         self.state = State::Ready;
@@ -467,7 +489,7 @@ impl ImportWindow {
                 });
             }
         }
-        self.hidden |= hide || out.cull.is_some();
+        self.hidden |= hide;
         out
     }
 }
@@ -492,11 +514,29 @@ pub fn verify_line(r: &ImportReport) -> (String, egui::Color32) {
     } else {
         String::new()
     };
+    let mut kinds = Vec::new();
+    for (n, one, many) in [
+        (r.videos, "video", "videos"),
+        (r.others, "other file", "other files"),
+    ] {
+        if n > 0 {
+            kinds.push(format!(
+                "{} {}",
+                thousands(n),
+                if n == 1 { one } else { many }
+            ));
+        }
+    }
+    let kinds = if kinds.is_empty() {
+        String::new()
+    } else {
+        format!(", {} among them", kinds.join(" and "))
+    };
     if r.all_verified() {
         (
             format!(
-                "Verified: {} {} copied and checked{backup}.{skipped}",
-                r.imported,
+                "Verified: {} {} copied and checked{kinds}{backup}.{skipped}",
+                thousands(r.imported),
                 if r.imported == 1 { "file" } else { "files" }
             ),
             tokens::PICK,
@@ -526,8 +566,8 @@ fn folder_button(ui: &mut Ui, path: Option<&Path>, empty: &str) -> egui::Respons
     ui.add(Button::new(RichText::new(text).small()).truncate())
 }
 
-/// Photos and sidecars on the card (RAW, JPEG, XMP), in every folder, and the folders that
-/// could not be read.
+/// Everything on the card, in every folder, by kind, and the folders that could not be read. Left
+/// out: what a computer leaves on a card for itself (names starting with a dot).
 ///
 /// # Errors
 /// If the card cannot be read (pulled out, no permission): said, never taken as empty.
@@ -537,23 +577,29 @@ pub fn card_files(card: &Path) -> Result<(Vec<ImportFile>, Vec<Skipped>), String
     let files = listed
         .files
         .into_iter()
-        .filter(|e| {
-            let ext = e
-                .rel
-                .last()
-                .and_then(|n| n.rsplit_once('.'))
-                .map(|(_, x)| x.to_ascii_lowercase())
-                .unwrap_or_default();
-            !e.rel.last().is_some_and(|n| n.starts_with('.'))
-                && (imai_raw::RAW_EXTENSIONS.contains(&ext.as_str())
-                    || matches!(ext.as_str(), "jpg" | "jpeg" | "jpe" | "xmp"))
-        })
+        .filter(|e| !e.rel.iter().any(|n| n.starts_with('.')))
         .map(|e| ImportFile {
+            kind: e.rel.last().map_or(FileKind::Other, |n| kind_of(n)),
             path: e.rel.iter().fold(card.to_path_buf(), |p, c| p.join(c)),
             bytes: e.bytes,
         })
         .collect();
     Ok((files, listed.unread))
+}
+
+/// What a file on a card is, by its extension.
+fn kind_of(name: &str) -> FileKind {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, x)| x.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        e if imai_raw::RAW_EXTENSIONS.contains(&e) => FileKind::Photo,
+        "jpg" | "jpeg" | "jpe" | "xmp" => FileKind::Photo,
+        "mov" | "mp4" | "m4v" | "mts" | "m2ts" | "avi" | "mkv" | "mxf" | "3gp" | "nev" | "r3d"
+        | "braw" | "crm" => FileKind::Video,
+        _ => FileKind::Other,
+    }
 }
 
 /// A photo's capture date (`YYYY-MM-DD`), read into memory as on a card.

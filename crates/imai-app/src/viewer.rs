@@ -40,7 +40,7 @@ pub mod views;
 mod zoom;
 
 pub use info::shutter_text;
-pub use opening::{Opened, Opening};
+pub use opening::{NotOpened, Opened, Opening};
 pub use zoom::Zoom;
 
 use opening::watch;

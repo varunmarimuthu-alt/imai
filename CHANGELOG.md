@@ -64,10 +64,12 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   you can stop at any time. Needs the full package with the species models inside.
 - **A folder with a folder for each day opens with all its photos.** Opening the folder an import had filled showed
   nothing, and called Imai's own two lists "skipped files". Photos in the folders inside are now found by themselves.
-- **Culling starts at once from a card.** Imai reads the start of each photo (about half a megabyte) for its time and
-  focus point instead of the whole file, and to show it only the picture inside. The photo on screen always comes first.
-- **Import and start culling.** The import goes on behind while you cull from the card, waits whenever a photo is being
-  opened, and shows how far it is in the status bar.
+- **A card is always copied first, then culled.** Put a card in and Imai offers to import it; a card opened as a folder
+  brings up the import too. Everything on it is copied: the photos, videos into a *Videos* folder, and anything else into
+  *Others*. When every copy is checked, Imai shows the folder the photos are in, and *Start culling* opens it. A folder on
+  the computer is culled directly, as before. *Open card* is gone from the menu.
+- **The folder is read first, then the photos are shown**, in their order, with a bar that says how far it is.
+- **Videos and other files in a folder are not mentioned any more.** Only a photo that cannot be read is.
 - **Folders can be made and renamed** where you choose where keepers and imports go (Ctrl+Shift+N, F2, right click), with
   Back, Documents, Downloads and OneDrive, and a button to open the place in File Explorer. The folder you select is the
   one that is taken. Nothing can be changed on a card or in the folder you cull.

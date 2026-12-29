@@ -24,6 +24,32 @@ pub fn is_removable(path: &Path) -> bool {
     imp::is_removable(&path)
 }
 
+/// The folder every camera makes on a card (the DCF standard).
+const CAMERA: &str = "DCIM";
+
+/// True if `path` is on a camera's card: a removable volume with a `DCIM` folder. Some readers for
+/// fast cards show them as fixed drives, so there a drive's own top folder and what is in its
+/// `DCIM` count too; other folders of a fixed drive never do.
+///
+/// It asks the system, so not on a UI thread.
+#[must_use]
+pub fn is_camera_card(path: &Path) -> bool {
+    camera_card(path, is_removable)
+}
+
+fn camera_card(path: &Path, removable: impl Fn(&Path) -> bool) -> bool {
+    path.ancestors()
+        .filter(|a| !a.as_os_str().is_empty() && a.join(CAMERA).is_dir())
+        .any(|a| {
+            let inside = path
+                .strip_prefix(a)
+                .ok()
+                .and_then(|r| r.components().next());
+            let own = inside.is_none_or(|c| c.as_os_str().eq_ignore_ascii_case(CAMERA));
+            (a.parent().is_none() && own) || removable(a)
+        })
+}
+
 #[cfg(target_os = "linux")]
 mod imp {
     use std::os::unix::fs::MetadataExt;
@@ -128,5 +154,22 @@ mod tests {
         // CI's temp folder is on a fixed disk; the point is that detection runs cleanly.
         let dir = tempfile::tempdir().unwrap();
         let _ = super::is_removable(dir.path());
+    }
+
+    #[test]
+    fn a_camera_s_card_is_told_from_other_places() {
+        use super::camera_card;
+        let t = tempfile::tempdir().unwrap();
+        let folder = t.path().join("card/DCIM/100NZ8__");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(t.path().join("card/PRIVATE")).unwrap();
+        std::fs::create_dir_all(t.path().join("stick/Kabini")).unwrap();
+        for p in ["card", "card/DCIM", "card/DCIM/100NZ8__", "card/PRIVATE"] {
+            assert!(camera_card(&t.path().join(p), |_| true), "{p}");
+            // A copy of a card in a folder of a fixed drive is a folder like any other.
+            assert!(!camera_card(&t.path().join(p), |_| false), "{p}");
+        }
+        // A stick or an external drive with photos, but not from a camera.
+        assert!(!camera_card(&t.path().join("stick/Kabini"), |_| true));
     }
 }

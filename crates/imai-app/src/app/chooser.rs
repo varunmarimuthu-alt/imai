@@ -103,7 +103,7 @@ impl ImaiApp {
         recursive: bool,
     ) {
         match purpose {
-            Purpose::Open | Purpose::Card => {
+            Purpose::Open => {
                 self.settings.recursive = recursive;
                 self.open_path(dir);
             }
@@ -370,7 +370,7 @@ fn bottom(ui: &mut Ui, p: &Palette, picker: &mut Picker, did: &mut Did) {
             }
             Purpose::Library => small(ui, "Its subfolders are searched too."),
             Purpose::Save | Purpose::Import(_) => {}
-            Purpose::Open | Purpose::Card => {
+            Purpose::Open => {
                 ui.checkbox(&mut picker.recursive, "Include subfolders");
             }
         }

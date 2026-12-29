@@ -117,7 +117,7 @@ pub(super) fn dialog(
 }
 
 /// The button that goes on from a dialog.
-pub(super) fn go_button(p: &theme::Palette, text: &str) -> egui::Button<'static> {
+pub(crate) fn go_button(p: &theme::Palette, text: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(text.to_owned()).color(theme::on_accent(p)))
         .fill(p.accent)
         .stroke(Stroke::NONE)

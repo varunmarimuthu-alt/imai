@@ -146,8 +146,8 @@ impl ImaiApp {
         }) {
             self.show_cheatsheet = !self.show_cheatsheet;
         }
-        // Settings cover the photo and everything about it.
-        if self.show_settings {
+        // Settings cover the photo and everything about it; while the folder is read there is none.
+        if self.show_settings || self.is_reading() {
             return;
         }
         // Panels: I Info, Shift+H Histogram, / Close-up (Imai 1's keys).

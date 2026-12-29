@@ -10,6 +10,8 @@
 //! - The template takes `{date}` (capture date, `YYYY-MM-DD`), `{seq}` (a running number, four
 //!   digits, never reused in that working folder) and `{name}` (the original file name without
 //!   its extension). The extension is kept.
+//! - Everything on the card is copied. Photos go where the plan says; videos into `Videos`, under
+//!   the same kind of name, and anything else into `Others`, under its own.
 //! - Files already imported into the working folder are skipped: `imai-imports.json` there
 //!   records each import's hash; a candidate with the same name and size is hashed and skipped
 //!   only if the hash matches.
@@ -18,7 +20,7 @@
 //!
 //! No UI here, so it can be reused by other tools (Ferry).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, UNIX_EPOCH};
@@ -47,9 +49,27 @@ pub struct ImportPlan {
     pub date_folders: bool,
 }
 
+/// Where a card's videos go, in the working folder.
+pub const VIDEOS: &str = "Videos";
+/// Where everything goes that is neither a photo nor a video.
+pub const OTHERS: &str = "Others";
+
+/// What a file on the card is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FileKind {
+    /// A photo, or a sidecar of one.
+    Photo,
+    /// A video.
+    Video,
+    /// Anything else.
+    Other,
+}
+
 /// One file to import, found on the card by the caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportFile {
+    /// What it is.
+    pub kind: FileKind,
     /// Its path on the card.
     pub path: PathBuf,
     /// Its size.
@@ -159,7 +179,14 @@ pub struct ImportProgress {
 pub struct ImportReport {
     /// Files copied and verified into the working folder.
     pub imported: usize,
-    /// Of those, verified by reading back from the drive (the rest from the cache).
+    /// Of those, videos.
+    pub videos: usize,
+    /// Of those, neither photos nor videos.
+    pub others: usize,
+    /// The folders the card's photos are in now, relative to the working folder (empty: the
+    /// working folder itself), whether copied this time or before.
+    pub photo_folders: BTreeSet<String>,
+    /// Of those copied, verified by reading back from the drive (the rest from the cache).
     pub verified_from_disk: usize,
     /// Files copied and verified into the backup folder.
     pub backed_up: usize,
@@ -172,6 +199,16 @@ pub struct ImportReport {
 }
 
 impl ImportReport {
+    /// Notes a file that is in the working folder now.
+    fn there(&mut self, kind: FileKind, dest: &str) {
+        if kind == FileKind::Photo {
+            let folder = dest.rsplit_once('/').map_or("", |(f, _)| f);
+            if !self.photo_folders.contains(folder) {
+                self.photo_folders.insert(folder.to_owned());
+            }
+        }
+    }
+
     /// Everything that was asked for was copied and verified (or skipped as already there).
     pub fn all_verified(&self) -> bool {
         self.failed.is_empty() && !self.stopped
@@ -185,17 +222,21 @@ fn file_name(p: &Path) -> String {
 }
 
 /// Groups each original with its sidecars (same folder and stem). The original is the first
-/// non-JPEG, non-XMP file of the group, or the first file.
+/// non-JPEG, non-XMP file of the group, or the first file. Photos come first, so that they have
+/// running numbers without gaps, then videos, then the rest, each by itself.
 fn groups(files: &[ImportFile]) -> Vec<Vec<&ImportFile>> {
-    let mut by: BTreeMap<(PathBuf, String), Vec<&ImportFile>> = BTreeMap::new();
+    let mut by: BTreeMap<(FileKind, PathBuf, String), Vec<&ImportFile>> = BTreeMap::new();
     for f in files {
         let dir = f.path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let stem = f
-            .path
-            .file_stem()
+        let name = if f.kind == FileKind::Photo {
+            f.path.file_stem()
+        } else {
+            f.path.file_name()
+        };
+        let name = name
             .map(|s| s.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        by.entry((dir, stem)).or_default().push(f);
+        by.entry((f.kind, dir, name)).or_default().push(f);
     }
     let rank = |f: &ImportFile| {
         let e = f
@@ -300,7 +341,10 @@ pub fn import_paced(
         let Some(original) = group.first() else {
             continue;
         };
-        let date = capture_date(&original.path)
+        let kind = original.kind;
+        let date = (kind == FileKind::Photo)
+            .then(|| capture_date(&original.path))
+            .flatten()
             .or_else(|| mtime_date(&original.path))
             .unwrap_or_else(|| "undated".to_owned());
         let stem = original
@@ -317,7 +361,11 @@ pub fn import_paced(
                 .parent()
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_default();
-            format!("{folder}/{}", stem.to_lowercase())
+            match kind {
+                FileKind::Photo => format!("{folder}/{}", stem.to_lowercase()),
+                // A photo of the same name is another picture, with another number.
+                _ => format!("{folder}/{}", file_name(&original.path).to_lowercase()),
+            }
         };
         // A photo partly imported before (stopped, or a failure) keeps its number.
         let mut seq: Option<u32> = record
@@ -329,6 +377,7 @@ pub fn import_paced(
             let card_name = file_name(&f.path);
             if let Some(i) = already_imported(&record, work.output_root(), f, &card_name) {
                 report.skipped += 1;
+                report.there(kind, &record.files[i].dest);
                 // Imported before, but its backup copy failed or was never made: make it now.
                 if let Some(b) = &backup
                     && !record.files[i].backed_up
@@ -355,6 +404,9 @@ pub fn import_paced(
                 }
             } else {
                 let s = *seq.get_or_insert_with(|| {
+                    if kind == FileKind::Other {
+                        return 0; // it keeps its name
+                    }
                     let s = record.next_seq;
                     record.next_seq += 1;
                     s
@@ -365,10 +417,11 @@ pub fn import_paced(
                     .map(|e| format!(".{}", e.to_string_lossy()))
                     .unwrap_or_default();
                 let name = format!("{}{ext}", render(&plan.template, &date, s, &stem));
-                let rel = if plan.date_folders {
-                    PathBuf::from(&date).join(&name)
-                } else {
-                    PathBuf::from(&name)
+                let rel = match kind {
+                    FileKind::Photo if plan.date_folders => PathBuf::from(&date).join(&name),
+                    FileKind::Photo => PathBuf::from(&name),
+                    FileKind::Video => Path::new(VIDEOS).join(&name),
+                    FileKind::Other => Path::new(OTHERS).join(&card_name),
                 };
                 match copy_one(&work, &f.path, &rel) {
                     Ok((dest, hash, from_disk)) => {
@@ -376,6 +429,9 @@ pub fn import_paced(
                         // numbered to avoid a different file), as a later retry does.
                         let backup_rel = PathBuf::from(&dest);
                         report.imported += 1;
+                        report.videos += usize::from(kind == FileKind::Video);
+                        report.others += usize::from(kind == FileKind::Other);
+                        report.there(kind, &dest);
                         report.verified_from_disk += usize::from(from_disk);
                         record.files.push(Imported {
                             card_name: card_name.clone(),

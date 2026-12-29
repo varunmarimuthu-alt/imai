@@ -41,7 +41,7 @@ fn opens_a_folder_lists_photos_and_reports_skipped_files() {
     let v = h.state().viewer.as_ref().unwrap();
     assert_eq!(v.len(), f.photos, "RAWs and standalone JPEGs, not sidecars");
     let skipped: Vec<_> = v.lib.skipped.iter().map(|s| s.rel.clone()).collect();
-    assert_eq!(skipped, vec!["clip.MOV", "DSC_9999.NEF"]);
+    assert_eq!(skipped, vec!["DSC_9999.NEF"], "the video is not mentioned");
     // Sidecars (every fifth NEF that is not a tenth) are hidden but known.
     assert_eq!(
         v.lib.photos.iter().filter(|p| p.sidecar.is_some()).count(),
@@ -56,8 +56,7 @@ fn opens_a_folder_lists_photos_and_reports_skipped_files() {
         .count();
     assert_eq!(pre, f.pre_capture);
     // The skipped-files pop-up.
-    assert!(h.query_all_by_label("2 files were skipped").count() >= 1);
-    h.get_by_label("clip.MOV: video");
+    assert!(h.query_all_by_label("1 file was skipped").count() >= 1);
 }
 
 #[test]

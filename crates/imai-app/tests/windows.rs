@@ -55,9 +55,9 @@ fn a_folder_that_files_photos_by_day_opens_with_all_of_them() {
         w.date_folders = true;
     }
     h.run_steps(2);
-    click(&mut h, "Only import");
-    pump(&mut h, |h| has(h, "Cull the imported photos"));
-    click(&mut h, "Cull the imported photos");
+    click(&mut h, "Import");
+    pump(&mut h, |h| has(h, "Start culling"));
+    click(&mut h, "Start culling");
     wait_ready(&mut h);
     let v = h.state().viewer.as_ref().unwrap();
     // Photos in the folders inside; Imai's own two lists are not "skipped files".
@@ -79,43 +79,93 @@ fn a_folder_with_no_photos_at_all_says_so() {
     assert!(h.state().picker_purpose().is_some());
 }
 
-/// Culling starts at once, straight from the card, and the import goes on behind.
+/// A card is copied first, all of it, by kind; then the folder with the copies is offered.
 #[test]
-fn culling_starts_while_the_card_is_imported() {
-    let f = make_folder(30);
+fn a_card_is_imported_and_never_culled_itself() {
+    let f = make_folder(12);
+    std::fs::write(f.root.join("NC_FLLST.DAT"), b"list").unwrap();
+    std::fs::write(f.root.join("._clip.MOV"), b"a Mac's own").unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let work = tmp.path().join("Work");
     let mut h = harness(egui::Theme::Dark, None, None);
     h.run_steps(2);
-    h.state_mut().open_import();
-    {
-        let w = h.state_mut().import_window().unwrap();
-        w.set_folder(imai_app::import::Target::Card, f.root.clone());
-        w.set_folder(imai_app::import::Target::Working, work.clone());
-    }
-    h.run_steps(2);
-    click(&mut h, "Import and start culling");
-    wait_ready(&mut h);
-    assert_eq!(h.state().viewer.as_ref().unwrap().len(), f.photos);
-    assert!(!has(&h, "Import from a card"), "out of the way");
-    h.key_press(Key::Escape); // the list of skipped files
-    h.run_steps(2);
-    h.key_press(Key::P);
-    h.run_steps(2);
-    assert_eq!(h.state().viewer.as_ref().unwrap().decided().0, 1);
-    pump(&mut h, |h| {
-        !h.state_mut().import_window().is_some_and(|w| w.running())
-    });
-    h.run_steps(2);
-    let r = h.state_mut().import_window().unwrap();
-    let r = r.report().unwrap().as_ref().unwrap();
-    assert!(r.all_verified() && r.imported >= f.photos, "{r:?}");
-    // The status bar says so, and brings the window back.
-    let line = h.state_mut().import_window().unwrap().in_short().unwrap().0;
-    assert!(line.starts_with("Import done"), "{line}");
-    h.get_by_label(&line).click();
+    // Opened as if it were any folder: it is a card, so the import comes up for it instead.
+    h.state_mut().is_card = |p| p.ends_with("DCIM");
+    h.state_mut().open_path(f.root.clone());
+    pump(&mut h, |h| h.state_mut().import_window().is_some());
     h.run_steps(3);
-    assert!(has(&h, "Import from a card"));
+    assert!(h.state().viewer.is_none(), "never culled from the card");
+    let w = h.state_mut().import_window().unwrap();
+    assert_eq!(w.card.as_deref(), Some(f.root.as_path()));
+    w.set_folder(imai_app::import::Target::Working, work.clone());
+    w.date_folders = true;
+    h.run_steps(2);
+    click(&mut h, "Import");
+    pump(&mut h, |h| has(h, "Start culling"));
+    assert!(has(&h, "Your photos are here:"));
+    let files = |d: &str| -> Vec<String> {
+        let dir = std::fs::read_dir(work.join(d)).unwrap();
+        dir.map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    let videos = files("Videos");
+    assert!(
+        videos.len() == 1 && videos[0].ends_with("_clip.MOV"),
+        "{videos:?}"
+    );
+    assert_eq!(files("Others"), ["NC_FLLST.DAT"]);
+    // The next page is the culling, of the copies.
+    click(&mut h, "Start culling");
+    wait_ready(&mut h);
+    let v = h.state().viewer.as_ref().unwrap();
+    assert!(v.lib.root.starts_with(&work));
+    assert_eq!(v.lib.photos.len(), f.photos);
+}
+
+/// A card put in is offered for import by itself, but does not come between a cull.
+#[test]
+fn a_card_put_in_opens_the_import() {
+    let f = make_folder(4);
+    let mut h = harness(egui::Theme::Dark, None, None);
+    h.run_steps(2);
+    h.state_mut().card_found(Some(f.root.clone()));
+    h.run_steps(3);
+    let card = h.state_mut().import_window().unwrap().card.clone();
+    assert_eq!(card.as_deref(), Some(f.root.as_path()));
+
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.state_mut().card_found(Some(f.root.clone()));
+    h.run_steps(3);
+    assert!(h.state_mut().import_window().is_none());
+    assert!(has(&h, "Card found: import it"));
+    h.state_mut().card_found(None);
+    h.run_steps(3);
+    assert!(!has(&h, "Card found: import it"));
+}
+
+/// The folder is read first, then the photos are shown, in their order.
+#[test]
+fn photos_are_shown_once_the_folder_is_read() {
+    let f = make_folder(300);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    let mut seen = false;
+    pump(&mut h, |h| {
+        let Some(ready) = h.state().viewer.as_ref().map(|v| v.ready) else {
+            return false;
+        };
+        if !ready && has(h, "Reading your photos") {
+            seen = true;
+            h.key_press(Key::P);
+        }
+        ready
+    });
+    h.run_steps(3);
+    assert!(!has(&h, "Reading your photos"));
+    // Nothing was decided about a photo that could not be seen yet.
+    if seen {
+        assert_eq!(h.state().viewer.as_ref().unwrap().decided().0, 0);
+    }
 }
 
 #[test]
@@ -124,11 +174,11 @@ fn skipped_files_are_told_once_with_an_ok() {
     let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
     wait_ready(&mut h);
     h.run_steps(3);
-    assert!(has(&h, "2 files were skipped"));
+    assert!(has(&h, "1 file was skipped"));
     click(&mut h, "OK");
-    assert!(!has(&h, "2 files were skipped"));
+    assert!(!has(&h, "1 file was skipped"));
     h.run_steps(5);
-    assert!(!has(&h, "2 files were skipped"));
+    assert!(!has(&h, "1 file was skipped"));
 }
 
 /// The boxes from choosing a folder to the end of the cull: one size, one place.
@@ -140,7 +190,7 @@ fn the_boxes_have_one_size_and_place() {
     h.run_steps(5);
     let rect = |h: &Harness<'_, ImaiApp>, id: egui::Id| h.ctx.memory(|m| m.area_rect(id)).unwrap();
     let title = |t: &str| imai_app::app::window_id(t);
-    let skipped = rect(&h, title("2 files were skipped"));
+    let skipped = rect(&h, title("1 file was skipped"));
     click(&mut h, "OK");
     h.state_mut().open_import();
     h.run_steps(5);

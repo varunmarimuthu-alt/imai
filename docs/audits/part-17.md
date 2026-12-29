@@ -130,6 +130,22 @@ His log: 8,180 files imported and checked in about 18 minutes, none failed; then
 - If another program makes an empty folder of the same name in the instant between Imai's look and its rename, the system
   may put the renamed folder in its place. A folder with anything in it is never replaced.
 
+### A card is imported, never culled (29 December, the owner's decision)
+
+This takes back *Import and start culling* and *Open card*, made the same night.
+
+| Asked | Now | Test |
+| --- | --- | --- |
+| Never cull from a card; import first | Told by `is_camera_card` on the opening worker; the import comes up with the card filled in | `a_card_is_imported_and_never_culled_itself`, `a_camera_s_card_is_told_from_other_places` |
+| A card put in starts the import | Noticed within two seconds; not in the middle of a cull | `a_card_put_in_opens_the_import`, `a_card_is_told_of_when_it_comes_and_when_it_goes` |
+| Everything copied, videos and others apart | `Videos`, `Others`, each verified and in the backup | `videos_and_other_files_go_to_their_own_folders`, `culling_and_importing_leave_the_card_byte_identical` |
+| The imported folder is offered, then culling | *Your photos are here*, *Start culling* | `a_card_is_imported_and_never_culled_itself` |
+| A folder is read first, then shown | A bar until every photo is read; keys wait | `photos_are_shown_once_the_folder_is_read` |
+| Other files not mentioned | Only unreadable photos and folders are | `opens_a_folder_lists_photos_and_reports_skipped_files` |
+
+- Risk: a card without a `DCIM` folder is not taken for a camera's card and opens as a folder. Cameras always make one.
+- Not tested: noticing a real card on Windows, and readers that show a card as a fixed drive.
+
 ## Risks
 
 - What is learned rests on what Imai measures. Someone who keeps photos for pose or rarity will see it stay unsure, which it says.

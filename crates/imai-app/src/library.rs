@@ -9,7 +9,8 @@
 //!   saves as JPEG) are always there, in time order with the RAWs, with a JPEG badge and a
 //!   Pre-capture badge when the file says so. The setting [`StandaloneJpegs`] can limit them to
 //!   pre-capture frames or hide them.
-//! - Anything else (videos, sidecars, documents) is skipped and listed with the reason.
+//! - Anything else (videos, sidecars, documents) is left out without a word. Only a photo or a
+//!   folder that cannot be read is told of.
 //!
 //! Listing ([`scan`]) only reads folder entries; it runs on a worker thread, never the UI thread.
 //! Metadata (capture time, pre-capture flag) is filled in afterwards by [`read_metadata`].
@@ -88,7 +89,7 @@ pub struct Photo {
     pub meta: Option<PhotoMeta>,
 }
 
-/// A file that is not a photo, or could not be read.
+/// A photo or a folder that could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skipped {
     /// Path relative to the opened folder.
@@ -114,7 +115,7 @@ pub struct Library {
     pub root: PathBuf,
     /// In filmstrip order.
     pub photos: Vec<Photo>,
-    /// Not photos, or unreadable.
+    /// Could not be read.
     pub skipped: Vec<Skipped>,
     /// Hidden standalone JPEGs (by the setting), kept so a setting change can bring them back.
     pub hidden: Vec<Photo>,
@@ -150,21 +151,14 @@ fn is_jpeg(ext: &str) -> bool {
     matches!(ext, "jpg" | "jpeg" | "jpe")
 }
 
-/// Files that belong to photos but are not photos: skipped silently, not reported.
-fn is_quiet(name: &str, ext: &str) -> bool {
-    // Imai's own records beside the copies it made, and what Windows and cameras leave behind.
-    let known = [
-        imai_cull::import::IMPORTS_FILE,
-        imai_cull::ledger::SESSION_FILE,
-        imai_cull::writer::CHECKSUM_FILE,
-        "desktop.ini",
-        "thumbs.db",
-        "nc_fllst.dat",
-    ];
-    name.starts_with('.')
-        || matches!(ext, "xmp" | "pp3" | "dop" | "thm")
-        || known.iter().any(|k| k.eq_ignore_ascii_case(name))
-}
+/// Folders an operating system keeps on a drive for itself: not the user's, and often locked.
+const SYSTEM_FOLDERS: [&str; 5] = [
+    "System Volume Information",
+    "$RECYCLE.BIN",
+    ".Trashes",
+    ".Spotlight-V100",
+    ".fseventsd",
+];
 
 /// A directory entry as [`scan`] sees it (separated out so tests need no disk).
 #[derive(Debug, Clone)]
@@ -226,7 +220,10 @@ pub fn list(root: &Path, recursive: bool) -> std::io::Result<Listed> {
                 }
             };
             if ft.is_dir() {
-                if recursive {
+                let system = rel
+                    .last()
+                    .is_some_and(|n| SYSTEM_FOLDERS.iter().any(|s| s.eq_ignore_ascii_case(n)));
+                if recursive && !system {
                     stack.push((e.path(), rel));
                 }
             } else if ft.is_file() {
@@ -238,7 +235,7 @@ pub fn list(root: &Path, recursive: bool) -> std::io::Result<Listed> {
     Ok(Listed { files: out, unread })
 }
 
-/// Builds the library from folder entries: pairs RAW + JPEG, keeps standalone JPEGs, skips
+/// Builds the library from folder entries: pairs RAW + JPEG, keeps standalone JPEGs, leaves out
 /// the rest, and sorts naturally (time order comes later, with [`sort_by_time`]).
 pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> Library {
     use std::collections::HashMap;
@@ -247,7 +244,6 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
     let mut photos: Vec<Photo> = Vec::new();
     let mut jpegs: Vec<(Entry, String, String)> = Vec::new();
     let mut xmps: Vec<(Entry, String, String)> = Vec::new();
-    let mut skipped = Vec::new();
     for e in entries {
         let Some(name) = e.rel.last().cloned() else {
             continue;
@@ -280,17 +276,8 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
                 _ => stem,
             };
             xmps.push((e, folder, stem));
-        } else if !is_quiet(&name, &ext) {
-            let reason = match ext.as_str() {
-                "mov" | "mp4" | "mts" | "avi" | "mkv" | "nev" | "r3d" | "braw" => "video",
-                "wav" | "mp3" | "m4a" => "audio",
-                _ => "not a photo",
-            };
-            skipped.push(Skipped {
-                rel,
-                reason: reason.to_owned(),
-            });
         }
+        // Anything else (videos, documents, Imai's own lists) is not a photo, and not mentioned.
     }
     let mut hidden = Vec::new();
     // XMP sidecars go with the RAW of the same name, or else a standalone JPEG's (below).
@@ -336,7 +323,7 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
     Library {
         root: root.to_path_buf(),
         photos,
-        skipped,
+        skipped: Vec::new(),
         hidden,
     }
 }
@@ -571,13 +558,7 @@ mod tests {
             Some(Path::new("/card/DSC_0002.JPG"))
         );
         assert_eq!(lib.photos[2].kind, Kind::Jpeg);
-        assert_eq!(
-            lib.skipped,
-            vec![Skipped {
-                rel: "clip.MOV".into(),
-                reason: "video".into()
-            }]
-        );
+        assert_eq!(lib.skipped, vec![], "a video is not mentioned");
     }
 
     #[test]

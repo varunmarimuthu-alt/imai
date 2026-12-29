@@ -14,8 +14,6 @@ use imai_cull::{CullError, GuardedWriter};
 pub enum Purpose {
     /// Open a folder to cull.
     Open,
-    /// Open a card (removable volumes listed first).
-    Card,
     /// Choose where every shoot's keepers go.
     Home,
     /// Choose where keepers are saved.
@@ -31,7 +29,6 @@ impl Purpose {
     pub fn title(self) -> &'static str {
         match self {
             Self::Open => "Open folder",
-            Self::Card => "Open card",
             Self::Save => "Save keepers to",
             Self::Home => "Where should your keepers go?",
             Self::Import(t) => t.title(),
@@ -42,7 +39,7 @@ impl Purpose {
     /// The confirm button.
     pub fn action(self) -> &'static str {
         match self {
-            Self::Open | Self::Card => "Open",
+            Self::Open => "Open",
             Self::Save | Self::Home => "Save here",
             Self::Import(_) => "Use this folder",
             Self::Library => "Add",
@@ -54,7 +51,7 @@ impl Purpose {
         use crate::import::Target;
         match self {
             Self::Save | Self::Home | Self::Import(Target::Working | Target::Backup) => true,
-            Self::Open | Self::Card | Self::Library | Self::Import(Target::Card) => false,
+            Self::Open | Self::Library | Self::Import(Target::Card) => false,
         }
     }
 }
@@ -109,7 +106,7 @@ pub struct Picker {
     pub listing: Option<Listing>,
     /// Places: home, cards and drives.
     pub places: Vec<Place>,
-    /// Include subfolders (Open and Card only).
+    /// Include subfolders (Open only).
     pub recursive: bool,
     /// Selected row in the subfolder list.
     pub selected: usize,
@@ -330,10 +327,8 @@ impl Picker {
             self.places_rx = None;
             changed = true;
             // Import card: go straight to the first card, if there is one.
-            if matches!(
-                self.purpose,
-                Purpose::Card | Purpose::Import(crate::import::Target::Card)
-            ) && let Some(card) = self.places.iter().find(|p| p.removable)
+            if self.purpose == Purpose::Import(crate::import::Target::Card)
+                && let Some(card) = self.places.iter().find(|p| p.removable)
             {
                 let path = card.path.clone();
                 self.go(path);

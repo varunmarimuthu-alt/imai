@@ -49,8 +49,9 @@ use crate::session::{self, Summary};
 use crate::settings::{Settings, ThemeSetting};
 use crate::storage::Store;
 use crate::theme::{self, UNIT, tokens};
-use crate::viewer::{Opening, PANELS, Viewer};
+use crate::viewer::{NotOpened, Opening, PANELS, Viewer};
 use settings::{MOTIONS, THEMES};
+pub(crate) use widgets::go_button;
 use widgets::{apply, banner, dialog, floating, grid, keycap, panel_header, section, state_dot};
 pub use widgets::{shortcut_text, window_id};
 
@@ -232,6 +233,14 @@ pub struct ImaiApp {
     output_offered: bool,
     /// The Import window.
     import: Option<crate::import::ImportWindow>,
+    /// Tells of cards put in.
+    cards: std::sync::mpsc::Receiver<Option<PathBuf>>,
+    /// The camera's card that is in now.
+    card: Option<PathBuf>,
+    /// The card was just put in: offer to import it, when nothing else is going on.
+    card_new: bool,
+    /// Whether a folder is on a camera's card (tests put in their own answer).
+    pub is_card: fn(&std::path::Path) -> bool,
     /// Lets the photo on screen be read before what is imported.
     pace: Arc<crate::pace::Pace>,
     /// The settings as they were when Settings was opened, to go back to.
@@ -349,6 +358,10 @@ impl ImaiApp {
             side_rect: None,
             output_offered: false,
             import: None,
+            cards: crate::cards::watch(ctx.clone()),
+            card: None,
+            card_new: false,
+            is_card: imai_raw::media::is_camera_card,
             pace: Arc::default(),
             settings_before: None,
             settings_ask: false,
@@ -407,11 +420,6 @@ impl ImaiApp {
 
     /// Opens `dir` (listing on a worker; the viewer appears when it is done).
     pub fn open_path(&mut self, dir: PathBuf) {
-        self.open_path_with(dir, self.settings.recursive);
-    }
-
-    /// Opens a folder, with its subfolders or without.
-    fn open_path_with(&mut self, dir: PathBuf, recursive: bool) {
         // A batch save in progress belongs to the open folder: wait for it.
         if self.is_saving() {
             tracing::warn!(op = "open_folder", "refused: keepers are being saved");
@@ -452,7 +460,6 @@ impl ImaiApp {
         self.show_settings = false;
         self.banner_dismissed = false;
         self.status = format!("Opening {}…", dir.display());
-        self.settings.last_input = Some(dir.to_string_lossy().into_owned());
         // Queued after the record write above, so it reads what was just saved; the worker
         // waits for it, never the UI thread.
         let saved = self
@@ -468,12 +475,13 @@ impl ImaiApp {
         let dir_name = dir.clone();
         self.opening = Some(Opening::start(
             dir,
-            recursive,
+            self.settings.recursive,
             self.settings.standalone_jpegs,
             saved,
             analysis,
             names,
             self.store.claim(&session::record_name(&dir_name)),
+            self.is_card,
         ));
     }
 
@@ -482,7 +490,8 @@ impl ImaiApp {
         self.opening.is_some()
     }
 
-    fn poll_work(&mut self, ctx: &egui::Context) {
+    /// Takes in the folder being opened, once it is listed.
+    fn poll_opening(&mut self, ctx: &egui::Context) {
         if let Some(op) = &self.opening
             && let Some(result) = op.poll()
         {
@@ -490,6 +499,7 @@ impl ImaiApp {
             self.opening = None;
             match result {
                 Ok(opened) => {
+                    self.settings.last_input = Some(root.to_string_lossy().into_owned());
                     let went_deeper = opened.went_deeper;
                     let mut viewer = Viewer::new(
                         ctx,
@@ -511,11 +521,20 @@ impl ImaiApp {
                     self.viewer = Some(viewer);
                     self.resume_output(ctx);
                 }
-                Err(e) => {
+                Err(NotOpened::Card) => {
+                    "A card is copied to the computer first; then you cull the copies."
+                        .clone_into(&mut self.status);
+                    self.open_import_from(Some(root));
+                }
+                Err(NotOpened::Failed(e)) => {
                     self.status = format!("{} could not be opened: {e}", root.display());
                 }
             }
         }
+    }
+
+    fn poll_work(&mut self, ctx: &egui::Context) {
+        self.poll_opening(ctx);
         let (closeup, histogram) = (
             self.panel_visible("close-up"),
             self.panel_visible("histogram"),
@@ -573,11 +592,8 @@ impl ImaiApp {
         {
             ctx.request_repaint();
         }
-        self.pace
-            .set(self.viewer.as_ref().is_some_and(Viewer::is_decoding));
-        if let Some(w) = &mut self.import {
-            w.poll();
-        }
+        self.poll_import();
+        self.poll_cards();
         if self.is_saving()
             || self
                 .import
@@ -780,6 +796,37 @@ impl ImaiApp {
         self.finish.step == Some(finish::Step::Ask) && !self.is_page_open()
     }
 
+    /// The folder's photos are being read: they are shown when that is done, in their order.
+    fn is_reading(&self) -> bool {
+        self.viewer.as_ref().is_some_and(|v| !v.ready)
+    }
+
+    /// How far the reading of the folder is.
+    fn reading_page(&mut self, ui: &mut Ui) {
+        let p = theme::current(ui.ctx());
+        let (done, all) = self.viewer.as_ref().map_or((0, 0), Viewer::meta_progress);
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(p.bg))
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() * 0.4);
+                    ui.label(theme::title("Reading your photos"));
+                    ui.add_space(UNIT);
+                    #[allow(clippy::cast_precision_loss)] // a bar
+                    let part = done as f32 / all.max(1) as f32;
+                    ui.add(egui::ProgressBar::new(part).desired_width(40.0 * UNIT));
+                    ui.label(
+                        RichText::new(format!(
+                            "{} of {}",
+                            session::thousands(done),
+                            session::thousands(all)
+                        ))
+                        .color(p.text2),
+                    );
+                });
+            });
+    }
+
     fn central(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let p = theme::current(ctx);
         if self.viewer.is_none() {
@@ -804,13 +851,8 @@ impl ImaiApp {
                 let mut another = false;
                 if let Some(v) = &mut self.viewer {
                     if v.is_empty() {
-                        let ready = v.ready;
                         ui.vertical_centered(|ui| {
                             ui.add_space(ui.available_height() * 0.4);
-                            if !ready {
-                                ui.label(RichText::new("Reading…").color(p.text2));
-                                return;
-                            }
                             ui.label(theme::title("No photos in this folder"));
                             ui.label(
                                 RichText::new(
@@ -931,7 +973,7 @@ impl eframe::App for ImaiApp {
         self.guard_close(&ctx);
         self.handle_shortcuts(&ctx);
         self.menu_bar(ui);
-        if self.show_toolbar && !self.show_settings {
+        if self.show_toolbar && !self.show_settings && !self.is_reading() {
             self.toolbar(ui);
         }
         if self.show_status_bar {
@@ -944,13 +986,17 @@ impl eframe::App for ImaiApp {
             if self.settings_before.is_some() {
                 self.leave_settings();
             }
-            // The right-hand panel first, so the filmstrip spans only the photo's column and its
-            // centre (the shown photo's thumbnail) sits under the photo's centre.
-            self.panels(ui, &ctx);
-            if self.viewer.is_some() && self.settings.show_filmstrip {
-                self.filmstrip(ui);
+            if self.is_reading() {
+                self.reading_page(ui);
+            } else {
+                // The right-hand panel first, so the filmstrip spans only the photo's column and
+                // its centre (the shown photo's thumbnail) sits under the photo's centre.
+                self.panels(ui, &ctx);
+                if self.viewer.is_some() && self.settings.show_filmstrip {
+                    self.filmstrip(ui);
+                }
+                self.central(ui, &ctx);
             }
-            self.central(ui, &ctx);
         }
         if self.show_cheatsheet {
             self.cheatsheet(&ctx);
@@ -1058,16 +1104,55 @@ impl ImaiApp {
         self.show_status_log = !self.show_status_log;
     }
 
+    /// Takes in how far the import is.
+    fn poll_import(&mut self) {
+        self.pace
+            .set(self.viewer.as_ref().is_some_and(Viewer::is_decoding));
+        if let Some(w) = &mut self.import
+            && w.poll()
+            && self.viewer.is_none()
+        {
+            // On to the culling; while another folder is culled, the status bar tells instead.
+            w.hidden = false;
+        }
+    }
+
+    /// A card put in is offered for import, unless the user is busy: then the status bar says it.
+    fn poll_cards(&mut self) {
+        while let Ok(card) = self.cards.try_recv() {
+            self.card_found(card);
+        }
+        if self.card_new
+            && self.import.is_none()
+            && self.viewer.is_none()
+            && self.opening.is_none()
+            && !self.is_page_open()
+            && !self.show_cheatsheet
+        {
+            self.open_import();
+        }
+    }
+
+    /// A card was put in, or taken out.
+    pub fn card_found(&mut self, card: Option<PathBuf>) {
+        self.card_new = card.is_some();
+        self.card = card;
+    }
+
     /// Opens the Import window.
     pub fn open_import(&mut self) {
+        self.open_import_from(self.card.clone());
+    }
+
+    /// Opens the Import window for this card.
+    fn open_import_from(&mut self, card: Option<PathBuf>) {
+        self.card_new = false;
         if let Some(w) = &mut self.import {
             w.hidden = false;
+            if !w.running() && card.is_some() {
+                w.card = card;
+            }
         } else {
-            let card = self
-                .viewer
-                .as_ref()
-                .filter(|v| v.removable)
-                .map(|v| v.lib.root.clone());
             self.import = Some(crate::import::ImportWindow::new(
                 &self.settings,
                 card,
@@ -1083,12 +1168,12 @@ impl ImaiApp {
         let icon = self.icons.import.clone();
         let mut pick = None;
         let mut open_after = None;
-        let mut cull = None;
+        let mut choose = None;
         let open = dialog(ctx, "Import from a card", &icon, |ui| {
             let out = w.ui(ui, ctx);
             pick = out.pick;
             open_after = out.open;
-            cull = out.cull;
+            choose = out.choose;
         });
         if let Some(w) = &self.import {
             w.remember(&mut self.settings);
@@ -1105,9 +1190,13 @@ impl ImaiApp {
             self.open_path(dir);
             return;
         }
-        if let Some(card) = cull {
-            // A camera files its photos in folders below DCIM.
-            self.open_path_with(card, true);
+        if let Some(dir) = choose {
+            self.import = None;
+            self.picker = Some(Picker::new(
+                Purpose::Open,
+                Some(dir),
+                self.settings.recursive,
+            ));
             return;
         }
         if !open && let Some(w) = &mut self.import {

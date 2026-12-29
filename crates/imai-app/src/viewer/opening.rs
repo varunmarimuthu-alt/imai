@@ -12,9 +12,18 @@ use crate::session::Pointer;
 
 /// A folder being opened: listing and card detection on a worker.
 pub struct Opening {
-    rx: Receiver<Result<Opened, String>>,
+    rx: Receiver<Result<Opened, NotOpened>>,
     /// The folder.
     pub root: PathBuf,
+}
+
+/// Why a folder was not opened.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotOpened {
+    /// It is on a camera's card: that is copied to the computer first, never culled itself.
+    Card,
+    /// It could not be read, in words.
+    Failed(String),
 }
 
 /// The result of listing a folder.
@@ -60,6 +69,7 @@ fn read_folder(
 impl Opening {
     /// Lists `root` on a worker thread, which also takes its record from `saved`
     /// (a [`crate::storage::Store::read_later`] answer) and parses it.
+    #[allow(clippy::too_many_arguments)] // most are answers the worker waits for
     pub fn start(
         root: PathBuf,
         recursive: bool,
@@ -68,17 +78,22 @@ impl Opening {
         analysis: Receiver<Option<Vec<u8>>>,
         names: Receiver<Option<Vec<u8>>>,
         free: Receiver<bool>,
+        is_card: fn(&Path) -> bool,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let r = root.clone();
         std::thread::Builder::new()
             .name("imai-open".into())
             .spawn(move || {
+                if is_card(&r) {
+                    let _ = tx.send(Err(NotOpened::Card));
+                    return;
+                }
                 let removable = imai_raw::media::is_removable(&r);
                 // Two windows on one folder would write over each other's marks.
                 if !free.recv().unwrap_or(true) {
                     let e = "it is open in another Imai window".to_owned();
-                    let _ = tx.send(Err(e));
+                    let _ = tx.send(Err(NotOpened::Failed(e)));
                     return;
                 }
                 let result = read_folder(&r, recursive, standalone)
@@ -98,7 +113,7 @@ impl Opening {
                     })
                     .map_err(|e| {
                         tracing::error!(op = "open_folder", error = %e, "folder could not be listed");
-                        e.to_string()
+                        NotOpened::Failed(e.to_string())
                     });
                 let _ = tx.send(result);
             })
@@ -108,13 +123,13 @@ impl Opening {
     }
 
     /// The listing, once done.
-    pub fn poll(&self) -> Option<Result<Opened, String>> {
+    pub fn poll(&self) -> Option<Result<Opened, NotOpened>> {
         match self.rx.try_recv() {
             Ok(r) => Some(r),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                Some(Err("reading it stopped unexpectedly".to_owned()))
-            }
+            Err(TryRecvError::Disconnected) => Some(Err(NotOpened::Failed(
+                "reading it stopped unexpectedly".to_owned(),
+            ))),
         }
     }
 }

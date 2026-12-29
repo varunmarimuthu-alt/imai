@@ -59,11 +59,8 @@ impl ImaiApp {
         {
             self.choose(Purpose::Open);
         }
-        if ui.add(menu_item(ctx, "Open card…", None)).clicked() {
-            self.choose(Purpose::Card);
-        }
         if ui
-            .add(menu_item(ctx, "Import card…", Some(&IMPORT)))
+            .add(menu_item(ctx, "Import from a card…", Some(&IMPORT)))
             .clicked()
         {
             self.open_import();

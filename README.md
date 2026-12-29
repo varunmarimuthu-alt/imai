@@ -3,14 +3,14 @@
 # Imai — cull RAW in the blink of an eye
 
 **Imai** (இமை, Tamil for *eyelid*) is a fast, free RAW culling app for wildlife and bird
-photographers who shoot long bursts. Open a folder or card, press **P** to keep a frame and
+photographers who shoot long bursts. Open a folder, or let Imai copy a card first, press **P** to keep a frame and
 **X** to reject it; Imai copies each frame into *Picks* or *Rejects*. Your originals are never
 touched.
 
 ## Imai 2 beta
 
 Imai 2 is a rewrite in Rust, for Windows only for now, in beta: it culls as Imai
-1.x does, starts and decodes faster, and the folder or card you cull is still only ever read.
+1.x does, starts and decodes faster, and the folder you cull, and the card you import, are still only ever read.
 [Release notes for 2.0.0-beta.1](docs/releases/2.0.0-beta.1.md) ·
 [What maps to what from 1.x](docs/PARITY.md).
 

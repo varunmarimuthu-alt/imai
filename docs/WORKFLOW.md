@@ -10,7 +10,7 @@ part's prompt builds its piece of this; when a prompt and this page disagree, as
 update the page.
 
 ```
-import card (optional) ──▶ open folder / card ──▶ read every file ──▶ cull ──▶ copy keepers ──▶ scorecard
+card ──▶ import ──▶ open folder ──▶ read every file ──▶ cull ──▶ copy keepers ──▶ scorecard
        (Part 4)                 (Part 3)            (imai-raw)       (Part 3-5)  (Part 3-4)   (grows later)
 ```
 
@@ -26,11 +26,17 @@ choices end a cull only with Save keepers. Those Imai is not sure of go to `To n
 user names in the Names window afterwards is sorted when it is closed. A save that went wrong is
 shown before anything else.
 
-## 0. Import a card (optional, Part 4)
+## 0. A card is imported first (Part 4; the owner's rule of 29 December 2026)
 
-File → Import card (Ctrl+I) copies a card to a working folder before culling, for those who
-want the photos on the computer first (`imai_cull::import`, reusable by Ferry):
+**Imai never culls from a camera's card.** A card (`imai_raw::media::is_camera_card`: a removable volume with a `DCIM`
+folder, or a drive with `DCIM` at its top, as some fast readers show cards) is copied to the computer, and the copies are
+culled. A card put in is noticed (`cards`) and the Import window opens for it, unless something else is going on: then the
+status bar says *Card found: import it*. A folder on a card opened with File → Open folder brings up the import as well.
+It is also at File → Import from a card (Ctrl+I) (`imai_cull::import`, reusable by Ferry):
 
+- **everything is copied**: photos and their sidecars where the plan says, videos into `Videos` (named by the same
+  template, numbered after the photos), anything else into `Others` under its own name. Left out: names starting with a dot
+  and the folders Windows and macOS keep on a card for themselves;
 - the card is the writer's input: read only, never written, renamed or deleted;
 - each photo and its sidecars (same name: the camera's JPEG, an XMP) move together and share
   one sequence number; names follow a template, default `{date}_{seq}_{name}`
@@ -41,23 +47,22 @@ want the photos on the computer first (`imai_cull::import`, reusable by Ferry):
 - every copy is verified as for keepers and listed in `imai-checksums.csv`; the window shows
   progress, speed and *Verified: N files copied and checked*, or what failed. A card pulled out
   part-way keeps everything already copied; importing again copies only the rest;
-- **Import and start culling** opens the card itself at once and imports behind. Before each megabyte the import
-  waits (at most 0.4 s) while a photo to look at is on its way; the status bar shows how far it is.
+- when it is done the window shows the folder the photos are in (the day's, if they are all in one, or the working folder)
+  with **Start culling**, or another folder can be chosen.
 
-## 1. Open a folder or a card (Part 3)
+## 1. Open a folder (Part 3)
 
-- File → Open folder or Open card (or cull the folder an import just filled). The input is
-  read-only, always.
-- **Where the files are from decides how they are read.** On a removable card
+- File → Open folder, or the folder an import just filled. The input is read-only, always. **Every photo is read first**
+  (time, focus point), with a bar; then they are shown in their order, and culling starts.
+- **Where the files are from decides how they are read.** On a removable drive that is not a camera's card
   (`imai_raw::media::is_removable`, once per folder): what is needed of a file is read into
   memory (`ReadMode::Copied`: its headers, about 0.5 MB, for time and focus point; a picture inside it when it is
   shown or measured; all of it only for the RAW histogram and a render), and a banner says *Don't remove the card until the import
   finishes.* On a fixed disk: memory-mapped (`ReadMode::Mapped`).
 - **A folder without photos but with folders inside** (an import filed by day, a card's top folder) opens with the
   photos in them, whatever the subfolder setting says.
-- **Skipped files.** Videos, sidecars, broken and unsupported files (`RawError::NotRecognised`
-  or an I/O error) are skipped, never decoded. When reading finishes, a pop-up says
-  *N files were skipped* with the list and the reason for each.
+- **Files that are not photos** (videos, documents, Imai's own lists) are left out and not mentioned. Only a photo that
+  cannot be read, or a folder that cannot be looked into, is told, in a box with an OK.
 - **What counts as one photo:**
   - a RAW file; a RAW + JPEG pair with the same name is one photo (the RAW is the original);
   - a **pre-capture JPEG** (a camera JPEG with no RAW partner, from Nikon Pre-Release Capture

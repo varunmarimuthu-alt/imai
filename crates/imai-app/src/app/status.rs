@@ -91,7 +91,12 @@ impl ImaiApp {
         let notes = self.notes_text();
         let key = super::shortcut_text(ui.ctx(), &super::NOTES);
         let import = self.import.as_ref().filter(|w| w.hidden);
-        let import = import.and_then(crate::import::ImportWindow::in_short);
+        let import = import
+            .and_then(crate::import::ImportWindow::in_short)
+            .or_else(|| {
+                let waiting = self.card_new && self.import.is_none();
+                waiting.then(|| ("Card found: import it".to_owned(), false))
+            });
         let (mut open_log, mut open_notes, mut open_import) = (false, false, false);
         egui::Panel::bottom("status-bar")
             .frame(frame)
@@ -126,7 +131,7 @@ impl ImaiApp {
                                     .sense(egui::Sense::click())
                                     .selectable(false),
                             );
-                            open_import = r.on_hover_text("Show the import (click)").clicked();
+                            open_import = r.on_hover_text("Open the import (click)").clicked();
                         }
                         if let Some(l) = last {
                             ui.separator();

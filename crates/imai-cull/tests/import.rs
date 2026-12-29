@@ -53,6 +53,7 @@ fn card(root: &Path) -> Vec<ImportFile> {
             .collect();
         fs::write(&p, &body).unwrap();
         out.push(ImportFile {
+            kind: imai_cull::import::FileKind::Photo,
             path: p,
             bytes: body.len() as u64,
         });
@@ -175,6 +176,7 @@ fn card_files(root: &Path) -> Vec<ImportFile> {
         .map(|e| {
             let p = e.unwrap().path();
             ImportFile {
+                kind: imai_cull::import::FileKind::Photo,
                 bytes: fs::metadata(&p).unwrap().len(),
                 path: p,
             }
@@ -282,4 +284,65 @@ fn a_numbered_working_copy_is_backed_up_under_the_same_name() {
         backup.keys()
     );
     assert!(!backup.contains_key("2026-12-01/2026-12-01_0002_DSC_0002.NEF"));
+}
+
+/// Everything on the card is copied: videos and other files into folders of their own, the photos
+/// numbered without gaps; and nothing twice.
+#[test]
+fn videos_and_other_files_go_to_their_own_folders() {
+    use imai_cull::import::FileKind::{Other, Photo, Video};
+    let t = tempfile::tempdir().unwrap();
+    let dcim = t.path().join("card/DCIM");
+    std::fs::create_dir_all(dcim.join("b")).unwrap();
+    let files: Vec<ImportFile> = [
+        ("A.MOV", Video, "film"),
+        ("B.NEF", Photo, "one"),
+        ("B.MOV", Video, "another film"),
+        ("C.DAT", Other, ""),
+        ("D.NEF", Photo, "two"),
+        ("b/C.DAT", Other, "same name, other file"),
+    ]
+    .into_iter()
+    .map(|(name, kind, body)| {
+        let path = dcim.join(name);
+        std::fs::write(&path, body).unwrap();
+        ImportFile {
+            kind,
+            path,
+            bytes: body.len() as u64,
+        }
+    })
+    .collect();
+    let plan = ImportPlan {
+        card: t.path().join("card"),
+        working: t.path().join("Work"),
+        backup: Some(t.path().join("Backup")),
+        template: "{seq}_{name}".into(),
+        date_folders: false,
+    };
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let run = || import(&plan, &files, &|_| None, &mut |_| {}, &stop).unwrap();
+    let r = run();
+    assert!(r.all_verified(), "{r:?}");
+    assert_eq!((r.imported, r.videos, r.others, r.backed_up), (6, 2, 2, 6));
+    assert_eq!(r.photo_folders.iter().collect::<Vec<_>>(), [""]);
+    for root in [&plan.working, plan.backup.as_ref().unwrap()] {
+        for (name, body) in [
+            ("0001_B.NEF", "one"),
+            ("0002_D.NEF", "two"),
+            ("Videos/0003_A.MOV", "film"),
+            ("Videos/0004_B.MOV", "another film"),
+            ("Others/C.DAT", ""),
+        ] {
+            assert_eq!(
+                std::fs::read_to_string(root.join(name)).unwrap(),
+                body,
+                "{name}"
+            );
+        }
+        assert_eq!(std::fs::read_dir(root.join("Others")).unwrap().count(), 2);
+    }
+    let again = run();
+    assert_eq!((again.imported, again.skipped), (0, 6));
+    assert_eq!(again.photo_folders, r.photo_folders);
 }
