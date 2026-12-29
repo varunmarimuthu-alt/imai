@@ -149,7 +149,8 @@ marks and shows a banner until a folder is chosen; Output folder… chooses anot
 - Picks go to `Picks/`, rejects to `Rejects/` if *Copy rejects too* is on, each mirroring the
   opened folder's layout. Keepers are **copied, never moved**, through `GuardedWriter`:
   - a RAW keeper copies the **RAW file**, even when only its JPEG could be shown (HE*, damaged
-    raw data), with its JPEG partner and any XMP from another program;
+    raw data), with any XMP from another program. Its JPEG partner is copied only if Settings says so (off; the owner,
+    29 December 2026);
   - a pre-capture JPEG keeper copies the JPEG, also when Standalone JPEGs hides it.
 - **XMP sidecars** next to each copy carry the stars (`xmp:Rating`) and label (`xmp:Label`),
   merged into a copied XMP with every other tag kept (keywords, develop settings). Imai's own

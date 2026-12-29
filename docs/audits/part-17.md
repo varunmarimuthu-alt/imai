@@ -146,6 +146,19 @@ This takes back *Import and start culling* and *Open card*, made the same night.
 - Risk: a card without a `DCIM` folder is not taken for a camera's card and opens as a folder. Cameras always make one.
 - Not tested: noticing a real card on Windows, and readers that show a card as a fixed drive.
 
+### "Only the JPEGs are being picked" (29 December, reported by the owner while culling)
+
+His record: 2,870 photos open and 629 decided, every one a NEF; no failed copy in the log. Two things said otherwise: the
+camera's JPEG was copied after each NEF, so its name was the last on the status line and it lay beside the NEF, and the
+histogram said *Embedded JPEG (RAW could not be read)* for every one of his High Efficiency★ files (seen on 12 of his NEFs).
+
+| Now | Test |
+| --- | --- |
+| Only the RAW is copied; the JPEG is a setting, off | `only_the_raw_of_a_pick_is_copied`, the viewer's and the end-to-end test |
+| The histogram names the RAW file, in a quiet colour | read, and on his NEFs |
+
+- JPEGs copied before this stay in the keepers folder: they are the user's to remove.
+
 ## Risks
 
 - What is learned rests on what Imai measures. Someone who keeps photos for pose or rarity will see it stay unsure, which it says.

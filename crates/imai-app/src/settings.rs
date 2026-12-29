@@ -99,6 +99,8 @@ pub struct Settings {
     pub save_mode: imai_cull::worker::SaveMode,
     /// Copy rejects into `Rejects/` too.
     pub copy_rejects: bool,
+    /// Copy the camera's JPEG beside a picked RAW too: off, as Imai picks RAW files.
+    pub copy_jpegs: bool,
     /// Import: the working folder.
     pub import_working: Option<String>,
     /// Import: the backup folder, if a backup is made.
@@ -242,6 +244,7 @@ impl Default for Settings {
             library: Vec::new(),
             save_mode: imai_cull::worker::SaveMode::Live,
             copy_rejects: false,
+            copy_jpegs: false,
             import_working: None,
             import_backup: None,
             import_backup_on: false,

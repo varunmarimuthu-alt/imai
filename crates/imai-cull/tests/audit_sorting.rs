@@ -27,7 +27,7 @@ fn sorted(folder: &str) -> Setup {
     fs::create_dir_all(&card).unwrap();
     fs::write(card.join("DSC_1.NEF"), vec![7u8; 5000]).unwrap();
     let w = GuardedWriter::new(&card, &tmp.path().join("out")).unwrap();
-    let mut ledger = Ledger::open(w.output_root(), SessionSettings::default()).unwrap();
+    let mut ledger = Ledger::open(w.output_root(), with_jpegs()).unwrap();
     let src = Source {
         rel: "DSC_1.NEF".into(),
         path: card.join("DSC_1.NEF"),
@@ -166,7 +166,7 @@ fn a_crash_right_after_a_move_loses_nothing() {
     s.ledger.save(&s.w).unwrap();
     s.sort("Birds/Indian Roller");
     // Opened again with the session as it was before the move.
-    s.ledger = Ledger::open(s.w.output_root(), SessionSettings::default()).unwrap();
+    s.ledger = Ledger::open(s.w.output_root(), with_jpegs()).unwrap();
     let id = s.src.id();
     assert_eq!(
         s.ledger.placed_in(&id).as_deref(),
@@ -213,4 +213,58 @@ fn moving_refuses_what_is_not_as_recorded() {
     }
     #[cfg(not(unix))]
     s.w.move_own(from, to, 5000).unwrap();
+}
+
+/// The camera's JPEG is copied beside its RAW too, so the pair's own rules are tested.
+fn with_jpegs() -> imai_cull::ledger::SessionSettings {
+    SessionSettings {
+        copy_jpegs: true,
+        ..SessionSettings::default()
+    }
+}
+
+/// Imai picks RAW files (29 December 2026): the camera's JPEG of a pick stays where it is, unless
+/// the user asks for it. One copied before stays too.
+#[test]
+fn only_the_raw_of_a_pick_is_copied() {
+    let t = tempfile::tempdir().unwrap();
+    let card = t.path().join("card");
+    std::fs::create_dir_all(&card).unwrap();
+    for (name, body) in [
+        ("A.NEF", "raw"),
+        ("A.JPG", "jpeg"),
+        ("A.xmp", "<x:xmpmeta/>"),
+    ] {
+        std::fs::write(card.join(name), body).unwrap();
+    }
+    let w = imai_cull::GuardedWriter::new(&card, &t.path().join("out")).unwrap();
+    let mut l = Ledger::open(w.output_root(), SessionSettings::default()).unwrap();
+    let src = Source {
+        rel: "A.NEF".into(),
+        path: card.join("A.NEF"),
+        bytes: 3,
+        captured: None,
+        sidecars: vec![card.join("A.JPG"), card.join("A.xmp")],
+    };
+    let pick = Marks {
+        decision: Some(Decision::Pick),
+        ..Marks::default()
+    };
+    let there = || ["A.NEF", "A.JPG", "A.xmp"].map(|n| t.path().join("out/Picks").join(n).exists());
+    l.set_marks(&src, pick);
+    l.reconcile(&w, &src);
+    assert_eq!(there(), [true, false, true]);
+    l.set_settings(with_jpegs());
+    l.reconcile(&w, &src);
+    assert_eq!(there(), [true; 3]);
+    l.set_settings(SessionSettings::default());
+    l.reconcile(&w, &src);
+    assert_eq!(there(), [true; 3], "nothing is taken away");
+    l.set_marks(&src, Marks::default());
+    l.reconcile(&w, &src);
+    assert_eq!(
+        there(),
+        [false; 3],
+        "a pick taken back takes all of its own"
+    );
 }

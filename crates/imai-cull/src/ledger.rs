@@ -149,6 +149,9 @@ pub struct SessionSettings {
     /// Copy rejects into `Rejects/` (otherwise rejects are only marked).
     #[serde(default)]
     pub copy_rejects: bool,
+    /// Copy the camera's JPEG of the same name beside a RAW too (otherwise only the RAW).
+    #[serde(default)]
+    pub copy_jpegs: bool,
     /// Which XMP sidecars to write, for the editors the user works with.
     #[serde(default)]
     pub sidecars: Sidecars,
@@ -526,6 +529,12 @@ impl Ledger {
 
     /// Makes the output folder match the photo's recorded marks. Returns what was done.
     pub fn reconcile(&mut self, w: &GuardedWriter, src: &Source) -> Vec<Event> {
+        let mut raw_only = src.clone();
+        if !self.doc.settings.copy_jpegs {
+            // The photo picked is the RAW. An XMP of its goes with it all the same.
+            raw_only.sidecars.retain(|s| is_xmp(s));
+        }
+        let src = &raw_only;
         let mut events = Vec::new();
         let id = src.id();
         let marks = self.marks(&id);

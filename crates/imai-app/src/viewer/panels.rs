@@ -11,6 +11,9 @@ use crate::library::Kind;
 use crate::pipeline::Level;
 use crate::theme::{self, UNIT, tokens};
 
+/// Above a histogram made from the preview that a RAW file holds.
+const IN_RAW: &str = "RAW file, from the preview inside it";
+
 impl Viewer {
     /// The Histogram panel.
     #[allow(clippy::many_single_char_names, clippy::too_many_lines)] // one drawing; p, w, h, f, k, v
@@ -25,7 +28,8 @@ impl Viewer {
                 .collect()
         };
         // What the graph shows, named above it; the RAW histogram whenever it can be read, the
-        // camera's JPEG only when it cannot (and why, below it).
+        // preview inside the RAW file only when it cannot (and why, below it). The photo is the RAW
+        // either way, so this is no warning.
         let (source, source_colour, series, note): (
             String,
             Color32,
@@ -59,10 +63,14 @@ impl Viewer {
                         ),
                         imai_raw::HistogramSource::EmbeddedJpeg { reason } => {
                             // The decoder's own words go to the log; the panel stays short.
-                            let short = reason.split(" (").next().unwrap_or(reason);
+                            let short = if reason.contains("High Efficiency") {
+                                "High Efficiency RAW data cannot be opened by Imai"
+                            } else {
+                                reason.split(" (").next().unwrap_or(reason)
+                            };
                             (
-                                "Embedded JPEG (RAW could not be read)".to_owned(),
-                                tokens::SUGGEST,
+                                IN_RAW.to_owned(),
+                                p.text2,
                                 Some([l, r, g, b]),
                                 format!("{clipped}\n{short}"),
                             )
@@ -77,12 +85,7 @@ impl Viewer {
                         let f = |v: &Vec<u32>| v.iter().map(|&x| x as f32).collect::<Vec<f32>>();
                         [f(&hh[0]), f(&hh[1]), f(&hh[2]), f(&hh[3])]
                     });
-                    (
-                        "Embedded JPEG (RAW could not be read)".to_owned(),
-                        tokens::SUGGEST,
-                        s,
-                        e.clone(),
-                    )
+                    (IN_RAW.to_owned(), p.text2, s, e.clone())
                 }
                 None => (
                     "RAW data: reading…".to_owned(),

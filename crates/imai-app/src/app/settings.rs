@@ -361,6 +361,11 @@ impl ImaiApp {
             &mut s.copy_rejects,
             "Copy rejects too, into a Rejects folder",
         );
+        ui.checkbox(
+            &mut s.copy_jpegs,
+            "Copy the camera's JPEG beside each RAW too",
+        )
+        .on_hover_text("Off: only the RAW file is copied");
         ui.label(
             RichText::new(
                 "Picks go to Picks/ in the output folder, with XMP sidecars holding the \
@@ -596,6 +601,10 @@ impl ImaiApp {
             {
                 let all = v.all_photos();
                 v.cull.set_mode(s.save_mode, s.copy_rejects, &all);
+            }
+            if s.copy_jpegs != self.settings.copy_jpegs {
+                let all = v.all_photos();
+                v.cull.set_copy_jpegs(s.copy_jpegs, &all);
             }
             if s.editors != self.settings.editors {
                 let all = v.all_photos();

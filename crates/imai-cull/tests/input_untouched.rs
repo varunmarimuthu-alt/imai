@@ -582,6 +582,7 @@ fn culling_and_importing_leave_the_card_byte_identical() {
     let w = GuardedWriter::new(&f.input, &f.output).unwrap();
     let settings = SessionSettings {
         copy_rejects: true,
+        copy_jpegs: true,
         ..SessionSettings::default()
     };
     let mut ledger = Ledger::open(w.output_root(), settings).unwrap();
@@ -651,7 +652,7 @@ fn culling_and_importing_leave_the_card_byte_identical() {
 
 #[test]
 fn exporting_the_scorecard_writes_new_files_only_and_leaves_the_input_byte_identical() {
-    use imai_cull::ledger::{Event, SessionSettings};
+    use imai_cull::ledger::Event;
     use imai_cull::worker::{Command, CullWorker, Report, SaveMode};
 
     let f = fixture();
@@ -660,14 +661,8 @@ fn exporting_the_scorecard_writes_new_files_only_and_leaves_the_input_byte_ident
     fs::create_dir_all(&f.output).unwrap();
     fs::write(f.output.join("imai-scorecard.csv"), b"the user's own").unwrap();
     let noop: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
-    let (worker, _) = CullWorker::start(
-        &f.input,
-        &f.output,
-        SaveMode::Live,
-        SessionSettings::default(),
-        noop,
-    )
-    .unwrap();
+    let (worker, _) =
+        CullWorker::start(&f.input, &f.output, SaveMode::Live, with_jpegs(), noop).unwrap();
     let card = imai_cull::scorecard::build(&[], 0);
     for _ in 0..2 {
         worker.send(Command::Export(vec![
@@ -713,12 +708,12 @@ fn exporting_the_scorecard_writes_new_files_only_and_leaves_the_input_byte_ident
 #[test]
 fn sorting_into_species_folders_leaves_the_card_byte_identical() {
     use imai_cull::book::{Decision, Marks};
-    use imai_cull::ledger::{Event, Ledger, SORTED_SCHEMA_VERSION, SessionSettings, Source};
+    use imai_cull::ledger::{Event, Ledger, SORTED_SCHEMA_VERSION, Source};
 
     let f = fixture();
     let before = snapshot(&f.input);
     let w = GuardedWriter::new(&f.input, &f.output).unwrap();
-    let mut ledger = Ledger::open(w.output_root(), SessionSettings::default()).unwrap();
+    let mut ledger = Ledger::open(w.output_root(), with_jpegs()).unwrap();
     let dcim = f.input.join("DCIM/100NZ8__");
     let src = Source {
         rel: "DCIM/100NZ8__/DSC_0000.NEF".into(),
@@ -766,7 +761,7 @@ fn sorting_into_species_folders_leaves_the_card_byte_identical() {
     // An older Imai would forget the folders, so it must not open this session.
     let text = fs::read_to_string(out.join("imai-session.json")).unwrap();
     assert!(text.contains(&format!("\"schema_version\": {SORTED_SCHEMA_VERSION}")));
-    let again = Ledger::open(&out, SessionSettings::default()).unwrap();
+    let again = Ledger::open(&out, with_jpegs()).unwrap();
     assert_eq!(again.placed_in(&id).as_deref(), Some("Birds/Indian Roller"));
 
     // Edited in Lightroom since: it stays, with its edits.
@@ -830,4 +825,12 @@ fn the_folder_chooser_changes_nothing_on_the_card() {
     GuardedWriter::rename_folder(&made, "Kabini", &reading, &[]).unwrap();
     assert!(above.join("Kabini").is_dir());
     assert_eq!(snapshot(&f.input), before);
+}
+
+/// The camera's JPEG is copied beside its RAW too, so the pair's own rules are tested.
+fn with_jpegs() -> imai_cull::ledger::SessionSettings {
+    imai_cull::ledger::SessionSettings {
+        copy_jpegs: true,
+        ..imai_cull::ledger::SessionSettings::default()
+    }
 }

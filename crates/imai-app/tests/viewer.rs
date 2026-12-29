@@ -315,6 +315,15 @@ fn choosing_the_output_copies_picks_with_sidecars_into_picks() {
     h.state_mut()
         .wait_writes(std::time::Duration::from_secs(30));
     let picks = out.path().join("Picks");
+    // The RAW is what was picked: its JPEG is not copied unless Settings says so.
+    assert!(!picks.join("DSC_0005.JPG").exists());
+    {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        let all = v.all_photos();
+        v.cull.set_copy_jpegs(true, &all);
+    }
+    h.state_mut()
+        .wait_writes(std::time::Duration::from_secs(30));
     for name in ["DSC_0005.NEF", "DSC_0005.JPG", "PRE_0010.JPG"] {
         assert_eq!(
             std::fs::read(picks.join(name)).unwrap(),

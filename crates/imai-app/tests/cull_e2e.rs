@@ -226,10 +226,6 @@ fn a_full_cull_of_500_files_end_to_end() {
             "{copy}"
         );
         expected.insert(copy.clone());
-        if let Some(side) = &p.sidecar {
-            let name = side.file_name().unwrap().to_string_lossy();
-            expected.insert(format!("{bin}/{name}"));
-        }
         let stem = Path::new(&p.rel).file_stem().unwrap().to_string_lossy();
         let xmp_rel = format!("{bin}/{stem}.xmp");
         if p.xmp.is_some() || m.rating > 0 || m.label.is_some() {

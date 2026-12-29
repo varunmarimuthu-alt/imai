@@ -267,7 +267,7 @@ proptest! {
         let card_before = files(&wd.input);
         let card_times = mtimes(&wd.input);
         let w = GuardedWriter::new(&wd.input, &wd.output).unwrap();
-        let mut settings = SessionSettings::default();
+        let mut settings = with_jpegs();
         let mut ledger = Ledger::open(w.output_root(), settings).unwrap();
         let mut book = Book::default();
 
@@ -311,6 +311,7 @@ fn the_writer_thread_in_live_and_batch_modes() {
     let noop: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
     let settings = SessionSettings {
         copy_rejects: true,
+        copy_jpegs: true,
         ..SessionSettings::default()
     };
     let (worker, doc) = CullWorker::start(
@@ -378,7 +379,7 @@ fn the_writer_thread_in_live_and_batch_modes() {
 fn a_file_changed_by_the_user_is_never_removed() {
     let wd = world();
     let w = GuardedWriter::new(&wd.input, &wd.output).unwrap();
-    let mut ledger = Ledger::open(w.output_root(), SessionSettings::default()).unwrap();
+    let mut ledger = Ledger::open(w.output_root(), with_jpegs()).unwrap();
     let s = &wd.card[0];
     ledger.set_marks(
         s,
@@ -412,7 +413,7 @@ fn a_different_file_at_the_name_gets_the_next_free_number() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("DSC_0000.NEF"), b"someone else's").unwrap();
     fs::write(dir.join("DSC_0000-2.NEF"), b"and another").unwrap();
-    let mut ledger = Ledger::open(w.output_root(), SessionSettings::default()).unwrap();
+    let mut ledger = Ledger::open(w.output_root(), with_jpegs()).unwrap();
     ledger.set_marks(
         s,
         Marks {
@@ -458,15 +459,9 @@ fn a_newer_session_file_is_not_opened() {
     )
     .unwrap();
     let noop: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
-    let err = CullWorker::start(
-        &wd.input,
-        &wd.output,
-        SaveMode::Live,
-        SessionSettings::default(),
-        noop,
-    )
-    .err()
-    .unwrap();
+    let err = CullWorker::start(&wd.input, &wd.output, SaveMode::Live, with_jpegs(), noop)
+        .err()
+        .unwrap();
     assert!(err.user.contains("newer"), "{err}");
 }
 
@@ -488,7 +483,7 @@ fn sidecars_follow_the_chosen_editors() {
         w.output_root(),
         SessionSettings {
             sidecars: all,
-            ..SessionSettings::default()
+            ..with_jpegs()
         },
     )
     .unwrap();
@@ -518,7 +513,7 @@ fn sidecars_follow_the_chosen_editors() {
         );
     }
     // Back to Lightroom only: Imai's DSC_0000.NEF.xmp goes, DSC_0000.xmp loses the extras.
-    ledger.set_settings(SessionSettings::default());
+    ledger.set_settings(with_jpegs());
     let ev = ledger.reconcile(&w, s);
     assert!(ev.iter().all(|e| !e.is_failure()), "{ev:?}");
     assert!(!dir.join("DSC_0000.NEF.xmp").exists());
@@ -528,7 +523,7 @@ fn sidecars_follow_the_chosen_editors() {
     fs::write(dir.join("DSC_0000.NEF.xmp"), b"digiKam's own").unwrap();
     ledger.set_settings(SessionSettings {
         sidecars: all,
-        ..SessionSettings::default()
+        ..with_jpegs()
     });
     let ev = ledger.reconcile(&w, s);
     assert!(ev.iter().all(|e| !e.is_failure()), "{ev:?}");
@@ -536,4 +531,12 @@ fn sidecars_follow_the_chosen_editors() {
         fs::read(dir.join("DSC_0000.NEF.xmp")).unwrap(),
         b"digiKam's own"
     );
+}
+
+/// The camera's JPEG is copied beside its RAW too, so the pair's own rules are tested.
+fn with_jpegs() -> imai_cull::ledger::SessionSettings {
+    imai_cull::ledger::SessionSettings {
+        copy_jpegs: true,
+        ..imai_cull::ledger::SessionSettings::default()
+    }
 }

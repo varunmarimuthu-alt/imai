@@ -400,6 +400,8 @@ pub struct Cull {
     pub mode: SaveMode,
     /// Copy rejects too.
     pub copy_rejects: bool,
+    /// Copy the camera's JPEG beside a RAW too.
+    pub copy_jpegs: bool,
     /// The XMP sidecars to write (from Settings → Image editors).
     pub sidecars: Sidecars,
     /// Marks changed here that no finished save has covered (in live mode the writer covers
@@ -446,6 +448,7 @@ impl Cull {
             last_write: None,
             mode,
             copy_rejects,
+            copy_jpegs: false,
             sidecars: Sidecars::default(),
             unsaved: false,
             folders: BTreeMap::new(),
@@ -475,6 +478,7 @@ impl Cull {
     fn settings(&self) -> SessionSettings {
         SessionSettings {
             copy_rejects: self.copy_rejects,
+            copy_jpegs: self.copy_jpegs,
             sidecars: self.sidecars,
         }
     }
@@ -897,6 +901,20 @@ impl Cull {
             return;
         }
         self.sidecars = sidecars;
+        self.settings_changed(photos);
+    }
+
+    /// Changes whether a RAW's JPEG is copied too. Turned on in live mode, the picks' are copied
+    /// now; turned off, those copied before stay.
+    pub fn set_copy_jpegs(&mut self, on: bool, photos: &[Photo]) {
+        if on != self.copy_jpegs {
+            self.copy_jpegs = on;
+            self.settings_changed(photos);
+        }
+    }
+
+    /// Tells the writer, and in live mode brings every photo with copies up to date.
+    fn settings_changed(&mut self, photos: &[Photo]) {
         let settings = self.settings();
         self.send(Command::Settings(self.mode, settings));
         if self.mode == SaveMode::Live {

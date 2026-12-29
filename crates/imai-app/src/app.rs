@@ -510,6 +510,7 @@ impl ImaiApp {
                         (self.settings.save_mode, self.settings.copy_rejects),
                     );
                     viewer.cull.sidecars = self.settings.sidecars();
+                    viewer.cull.copy_jpegs = self.settings.copy_jpegs;
                     if went_deeper {
                         viewer.note = Some("Photos taken from the folders inside".to_owned());
                     }

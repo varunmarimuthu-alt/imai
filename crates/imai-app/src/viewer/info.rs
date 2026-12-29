@@ -239,7 +239,12 @@ impl Viewer {
             rows.push(("Preview", format!("{w} × {h}")));
         }
         if photo.sidecar.is_some() {
-            rows.push(("Sidecar", "JPEG saved with the RAW".to_owned()));
+            let copied = if self.cull.copy_jpegs {
+                "copied with the RAW"
+            } else {
+                "not copied, only the RAW is"
+            };
+            rows.push(("Its JPEG", copied.to_owned()));
         }
         rows
     }
