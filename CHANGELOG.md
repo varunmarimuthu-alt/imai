@@ -68,6 +68,8 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   of a pick is copied: the camera's JPEG used to go with it, so the keepers folder held a JPEG beside every NEF. JPEGs Imai
   copied there before are taken out when the folder is opened again, as long as the original is still in the folder you cull
   and nobody has changed the copy. Pre-capture bursts, which the camera saves as JPEG only, can be shown from Settings.
+- **Another photo of the same name and size never costs an earlier one its copy.** If a camera's numbering started again
+  and both went to one keepers folder, opening the second could remove the first one's copy. Both are kept now.
 - **A splash while Imai starts**, with its maker's name, which is in About too.
 - **No false alarm above the histogram.** For Nikon's High Efficiency files, whose RAW data Imai cannot open, it said
   *Embedded JPEG (RAW could not be read)* in orange, as if a JPEG were being culled. It says now that the photo is the RAW

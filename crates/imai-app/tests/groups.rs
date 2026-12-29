@@ -165,6 +165,8 @@ fn the_first_folder_asks_how_to_cull_once() {
             ..AppOptions::default()
         };
         let mut h = Harness::builder()
+            // A worker may ask for a frame at any time.
+            .with_max_steps(20)
             .with_size([1280.0, 800.0])
             .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()));
         wait_ready(&mut h);

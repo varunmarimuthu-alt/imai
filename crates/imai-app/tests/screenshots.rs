@@ -62,6 +62,8 @@ fn build(
         ..AppOptions::default()
     };
     Harness::builder()
+        // A worker may ask for a frame at any time.
+        .with_max_steps(20)
         .with_size([1280.0, 800.0])
         .with_pixels_per_point(1.0)
         .with_theme(theme)
@@ -482,6 +484,8 @@ fn screenshots_of_naming() {
             ..AppOptions::default()
         };
         let mut h = Harness::builder()
+            // A worker may ask for a frame at any time.
+            .with_max_steps(20)
             .with_size([1280.0, 800.0])
             .with_pixels_per_point(1.0)
             .with_theme(theme)
@@ -566,6 +570,8 @@ fn showcase() {
         ..AppOptions::default()
     };
     let mut h = Harness::builder()
+        // A worker may ask for a frame at any time.
+        .with_max_steps(20)
         .with_size([1360.0, 860.0])
         .with_pixels_per_point(1.5)
         .with_theme(egui::Theme::Dark)
@@ -701,6 +707,8 @@ fn showcase_groups() {
         ..AppOptions::default()
     };
     let mut h = Harness::builder()
+        // A worker may ask for a frame at any time.
+        .with_max_steps(20)
         .with_size([1360.0, 860.0])
         .with_pixels_per_point(1.5)
         .with_theme(egui::Theme::Dark)
@@ -758,6 +766,8 @@ fn showcase_window_sizes() {
         ..AppOptions::default()
     };
     let mut h = Harness::builder()
+        // A worker may ask for a frame at any time.
+        .with_max_steps(20)
         .with_size([1280.0, 800.0])
         .with_theme(egui::Theme::Dark)
         .wgpu()
@@ -815,6 +825,8 @@ fn showcase_search() {
         ..AppOptions::default()
     };
     let mut h = Harness::builder()
+        // A worker may ask for a frame at any time.
+        .with_max_steps(20)
         .with_size([1280.0, 800.0])
         .with_theme(egui::Theme::Dark)
         .wgpu()
@@ -851,6 +863,8 @@ fn the_question_at_the_end() {
         ..AppOptions::default()
     };
     let mut h = Harness::builder()
+        // A worker may ask for a frame at any time.
+        .with_max_steps(20)
         .with_size([1280.0, 800.0])
         .with_theme(egui::Theme::Dark)
         .wgpu()

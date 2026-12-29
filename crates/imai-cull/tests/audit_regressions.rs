@@ -385,3 +385,59 @@ fn stop_mid_group_splits_the_pair_on_resume() {
         .collect();
     assert_eq!(stems.len(), 1, "pair split: {names:?}");
 }
+
+/// Two photos with one name and one size (uncompressed RAWs are all one size, and the camera's
+/// counter starts again), told apart by when they were taken: neither costs the other its copy,
+/// whichever is opened, picked or unmarked, and each finds its own record again.
+#[test]
+fn photos_of_the_same_name_and_size_never_cost_each_other_their_copies() {
+    let t = tempfile::tempdir().unwrap();
+    let out = t.path().join("out");
+    let taken = |card: &str, body: &[u8], day: &str| {
+        let mut s = src(&t.path().join(card), body);
+        s.captured = Some(format!("{day}T07:42:09"));
+        s
+    };
+    let first = taken("c1", b"photo one, 20 bytes!", "2026-12-26");
+    let second = taken("c2", b"photo two, 20 bytes!", "2027-01-03");
+    assert_eq!(first.id(), second.id());
+    let picks = || {
+        let mut v: Vec<Vec<u8>> = fs::read_dir(out.join("Picks/DCIM/100NZ8__"))
+            .unwrap()
+            .map(|e| fs::read(e.unwrap().path()).unwrap())
+            .collect();
+        v.sort();
+        v
+    };
+    let mark = |s: &Source, card: &str, marks: Marks| {
+        let w = GuardedWriter::new(&t.path().join(card), &out).unwrap();
+        let mut l = Ledger::open(w.output_root(), SessionSettings::default()).unwrap();
+        l.set_marks(s, marks);
+        let events = l.reconcile(&w, s);
+        l.save(&w).unwrap();
+        events
+    };
+    let (one, two) = (
+        b"photo one, 20 bytes!".to_vec(),
+        b"photo two, 20 bytes!".to_vec(),
+    );
+    mark(&first, "c1", pick());
+    // The second is only looked at.
+    assert_eq!(mark(&second, "c2", Marks::default()), vec![]);
+    assert_eq!(picks().as_slice(), std::slice::from_ref(&one));
+    // Picked, it gets a copy of its own.
+    mark(&second, "c2", pick());
+    assert_eq!(picks(), [one.clone(), two.clone()]);
+    // The first again: known, and not copied once more.
+    assert_eq!(mark(&first, "c1", pick()), vec![]);
+    assert_eq!(picks(), [one.clone(), two.clone()]);
+    // A time that cannot be read this once does not make it a photo without one.
+    let mut unread = first.clone();
+    unread.captured = None;
+    mark(&unread, "c1", pick());
+    assert_eq!(mark(&second, "c2", Marks::default()), vec![]);
+    assert_eq!(picks(), [one.clone(), two.clone()]);
+    // Unmarked, each takes only its own copy with it.
+    mark(&first, "c1", Marks::default());
+    assert_eq!(picks(), [two]);
+}

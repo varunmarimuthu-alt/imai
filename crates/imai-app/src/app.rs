@@ -589,13 +589,17 @@ impl ImaiApp {
         }
         if let Some(v) = &mut self.viewer {
             v.names.poll();
-            // The photo list is only needed when an output folder has just opened.
-            let all = if v.cull.is_attaching() {
+            // The photo list is only needed when an output folder has just opened. Then not before
+            // the photos are read: when they were taken tells whose marks and copies are whose.
+            let attaching = v.cull.is_attaching();
+            let all = if attaching && v.ready {
                 v.all_photos()
             } else {
                 Vec::new()
             };
-            v.cull.poll(&all);
+            if !attaching || v.ready {
+                v.cull.poll(&all);
+            }
             if let Some(s) = v.cull.summary.take() {
                 self.summary = Some(s);
             }

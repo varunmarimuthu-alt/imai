@@ -477,19 +477,53 @@ impl Ledger {
     }
 
     /// Records a photo's marks (no disk access).
+    ///
+    /// If the record under this name and size is another photo's (another capture time), that one
+    /// is set aside with its copies, never emptied; and if this photo has no marks, nothing
+    /// changes at all.
     pub fn set_marks(&mut self, src: &Source, marks: Marks) {
-        let p = self.doc.photos.entry(src.id()).or_insert_with(|| PhotoDoc {
+        let id = src.id();
+        if self.is_anothers(src) {
+            if marks.is_empty() {
+                return;
+            }
+            if let Some(other) = self.doc.photos.remove(&id) {
+                let aside = set_aside(src, other.entry.captured.as_deref());
+                self.doc.photos.insert(aside, other);
+            }
+        }
+        // This photo's own record may have been set aside for that other one.
+        if !self.doc.photos.contains_key(&id)
+            && let Some(own) = self
+                .doc
+                .photos
+                .remove(&set_aside(src, src.captured.as_deref()))
+        {
+            self.doc.photos.insert(id.clone(), own);
+        }
+        let p = self.doc.photos.entry(id).or_insert_with(|| PhotoDoc {
             entry: Entry {
                 bytes: src.bytes,
-                captured: src.captured.clone(),
+                captured: None,
                 marks: Marks::default(),
             },
             folder: None,
             files: Vec::new(),
         });
         p.entry.bytes = src.bytes;
-        p.entry.captured.clone_from(&src.captured);
+        // A time once known tells it from other photos: not forgotten if it cannot be read now.
+        if src.captured.is_some() {
+            p.entry.captured.clone_from(&src.captured);
+        }
         p.entry.marks = marks;
+    }
+
+    /// Whether the record under this photo's name and size is that of another photo: one taken at
+    /// another time. (A camera's counter starts again, and uncompressed RAWs are all one size.)
+    fn is_anothers(&self, src: &Source) -> bool {
+        self.doc.photos.get(&src.id()).is_some_and(
+            |p| matches!((&p.entry.captured, &src.captured), (Some(a), Some(b)) if a != b),
+        )
     }
 
     /// Records the species folder a pick belongs in, or `None` for its usual place (no disk
@@ -529,6 +563,10 @@ impl Ledger {
 
     /// Makes the output folder match the photo's recorded marks. Returns what was done.
     pub fn reconcile(&mut self, w: &GuardedWriter, src: &Source) -> Vec<Event> {
+        if self.is_anothers(src) {
+            // This photo has no marks, and those copies are not of it.
+            return Vec::new();
+        }
         let (raw_only, unwanted) = without_jpegs(src, self.doc.settings.copy_jpegs);
         let src = &raw_only;
         let mut events = Vec::new();
@@ -723,6 +761,13 @@ impl Ledger {
         self.on_disk = Some(hash);
         Ok(())
     }
+}
+
+/// Where the record of a photo is kept while another of the same name and size, taken at another
+/// time, has its place.
+fn set_aside(src: &Source, captured: Option<&str>) -> String {
+    let rel = format!("{} ({})", src.rel, captured.unwrap_or_default());
+    crate::book::photo_id(&rel, src.bytes)
 }
 
 /// Why a photo's copy at `at` should stay there, if it should: the file, and why. The user has

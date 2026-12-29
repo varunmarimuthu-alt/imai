@@ -103,7 +103,8 @@ incomplete by an interrupted write is ended before new rows are added.
   `/proc/self/mountinfo`) is refused, so a card mounted at the folder Imai last used is never
   written to;
 - photos and their records are keyed by relative path and size, so a second card with the
-  same names never inherits the first card's copies;
+  same names never inherits the first card's copies; if the size is the same too, the capture
+  time tells them apart, and the first one's record and copies are set aside, never removed;
 - after every operation, successful or refused, the input tree is byte-identical.
 
 ## Network

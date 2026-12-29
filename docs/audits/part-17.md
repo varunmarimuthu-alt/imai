@@ -125,8 +125,7 @@ His log: 8,180 files imported and checked in about 18 minutes, none failed; then
 
 - CLAUDE.md rule 2 stands: making and renaming folders is in `GuardedWriter`. Renaming a folder of the user's own is new,
   and happens only at his word, never in the input.
-- Not tested: a real card in a real reader (the time gained is counted in bytes, not seconds); a real NEF read in parts, only
-  made-up ones; `Open in File Explorer` on Windows.
+- Not tested: a real card in a real reader (the time gained is counted in bytes, not seconds); `Open in File Explorer` on Windows.
 - If another program makes an empty folder of the same name in the instant between Imai's look and its rename, the system
   may put the renamed folder in its place. A folder with anything in it is never replaced.
 
@@ -163,6 +162,21 @@ JPEGs. The histogram also said *Embedded JPEG (RAW could not be read)* for every
 
 - CLAUDE.md rule 4 holds: only `GuardedWriter::remove_own` removes, only what Imai copied, only with the recorded hash.
 - Pre-capture bursts are JPEG only and so are not shown any more unless Settings says so. The owner was told.
+
+### Audit of the night's and morning's work (29 December, asked for by the owner)
+
+Walked again: everything written or removed on disk, the import, the partial card reads, the folder chooser, Settings, the
+splash, his logs (no error, no failed copy), and the dependency, licence and privacy scans. Then his own cull was replayed in
+the new version: his 629 decisions and the records of his keepers folder as the version before left them, on made-up files of the
+same names. Result: 175 picks, 454 rejects, opened at the first undecided photo, 175 NEFs untouched, Imai's JPEG copies taken
+out, and a JPEG changed since, one Imai did not make and Lightroom's XMP all left alone; the input byte-identical. His 12 NEFs
+read in parts give the same headers and pictures as read whole (1.2 to 2.1 MB of 30).
+
+| Found | Fixed | Test |
+| --- | --- | --- |
+| **Serious, and older than this part.** Two photos of the same name *and* size, taken at different times, culled into one keepers folder: opening the second emptied the record of the first, and its copy was removed from the keepers | The earlier record is set aside with its copies; a photo without marks changes nothing; a capture time once known is not forgotten | `photos_of_the_same_name_and_size_never_cost_each_other_their_copies` |
+| The keepers folder could be brought up to date before the capture times were read, which is what tells such photos apart | It waits for them | the replay |
+| Tests that count frames failed on a busy Linux machine | They allow for a worker asking for a frame | `ui`, `screenshots` |
 
 ## Risks
 

@@ -92,6 +92,8 @@ pub(crate) fn harness_with(
         ask_first: false,
     };
     Harness::builder()
+        // A worker may ask for a frame at any time.
+        .with_max_steps(20)
         .with_size([1280.0, 800.0])
         .with_theme(theme)
         .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()))

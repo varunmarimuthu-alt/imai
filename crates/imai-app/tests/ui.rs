@@ -11,6 +11,8 @@ use imai_app::{AppOptions, ImaiApp};
 
 fn harness(theme: egui::Theme) -> Harness<'static, ImaiApp> {
     Harness::builder()
+        // A worker may ask for a frame at any time.
+        .with_max_steps(20)
         .with_size([1280.0, 800.0])
         .with_theme(theme)
         .build_eframe(|cc| {
@@ -307,29 +309,29 @@ fn shortcuts_read_cmd_on_macos_everywhere() {
 #[test]
 fn escape_closes_the_front_window_but_only_the_menu_when_one_is_open() {
     let mut h = harness(egui::Theme::Dark);
-    h.run_steps(6);
+    h.run();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
-    h.run_steps(6);
+    h.run();
     h.get_by_role_and_label(Role::Button, "About").click();
-    h.run_steps(6);
+    h.run();
     h.get_by_label("About Imai").click();
-    h.run_steps(6);
+    h.run();
     assert!(h.query_by_label("Licence").is_some());
     // With a menu open, Escape closes the menu and leaves the windows.
     h.get_by_role_and_label(Role::Button, "Options").click();
-    h.run_steps(6);
+    h.run();
     assert!(h.query_by_label("Status bar").is_some());
     h.key_press(egui::Key::Escape);
-    h.run_steps(6);
+    h.run();
     assert!(h.query_by_label("Status bar").is_none());
     assert!(h.query_by_label("Licence").is_some());
     // Then Escape closes About, and next Preferences.
     h.key_press(egui::Key::Escape);
-    h.run_steps(6);
+    h.run();
     assert!(h.query_by_label("Licence").is_none());
     assert!(h.query_by_label("Appearance").is_some());
     h.key_press(egui::Key::Escape);
-    h.run_steps(6);
+    h.run();
     assert!(h.query_by_label("Appearance").is_none());
 }
 
@@ -376,6 +378,8 @@ fn the_keys_are_shown_at_the_start_until_turned_off_and_are_in_settings() {
         };
         // The smallest window: nothing may be cut off.
         Harness::builder()
+            // A worker may ask for a frame at any time.
+            .with_max_steps(20)
             .with_size([960.0, 600.0])
             .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()))
     };
