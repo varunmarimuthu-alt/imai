@@ -26,8 +26,8 @@ impl Viewer {
         let response = response.union(ui.interact(hit, response.id.with("hit"), Sense::click()));
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p.surface);
-        let (strip, group) = self.strip();
-        let order: Vec<usize> = strip.iter().map(|s| s.0).collect();
+        let order: Vec<usize> = self.order().to_vec();
+        let headings = self.headings();
         let n = order.len();
         if n == 0 {
             self.visible.clear();
@@ -44,16 +44,19 @@ impl Viewer {
         }
         // The current photo's place in the shown order (where it would be, if filtered out).
         let pos = pipeline::position_in(&order, self.cur).min(n - 1);
-        // Another group opened: the frames are in other places, so there is nothing to slide.
-        let slides = group == self.strip_group;
-        self.strip_group = group;
-        let cell_h = rect.height() - 2.0 * UNIT;
+        // Room for the headings of the groups.
+        let head = if headings.is_empty() { 0.0 } else { HEADING };
+        // The photo shown takes all the height there is, the others a little less.
+        let whole_h = rect.height() - 2.0 * UNIT - head;
+        let whole_w = (whole_h * 1.5).round();
+        let cell_h = (whole_h / CURRENT).round();
         let cell_w = (cell_h * 1.5).round();
+        let extra = whole_w - cell_w;
         let gap = UNIT;
         let step = cell_w + gap;
         #[allow(clippy::cast_precision_loss)] // indices far below 2^24
-        let target = pos as f32 * step + cell_w / 2.0 - rect.width() / 2.0;
-        if reduced_motion || !slides || (target - self.strip_offset).abs() > rect.width() * 3.0 {
+        let target = pos as f32 * step + whole_w / 2.0 - rect.width() / 2.0;
+        if reduced_motion || (target - self.strip_offset).abs() > rect.width() * 3.0 {
             self.strip_offset = target;
         } else {
             let d = target - self.strip_offset;
@@ -69,7 +72,7 @@ impl Viewer {
             clippy::cast_sign_loss,
             clippy::cast_precision_loss
         )]
-        let first = ((self.strip_offset / step).floor().max(0.0)) as usize;
+        let first = (((self.strip_offset - extra) / step).floor().max(0.0)) as usize;
         #[allow(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -84,29 +87,25 @@ impl Viewer {
         self.visible = order[lo..hi].to_vec();
         let mut clicked = None;
         self.strip_area = Some((rect, None));
+        let offset = self.strip_offset;
+        #[allow(clippy::cast_precision_loss)] // indices far below 2^24
+        let x_of = |i: usize| {
+            let wider = if i > pos { extra } else { 0.0 };
+            rect.min.x + i as f32 * step + wider - offset
+        };
+        draw_headings(&painter, rect, &headings, x_of, gap, &p);
+        let lit = headings.iter().find(|h| h.here).map(|h| h.at.clone());
         for (i, &idx) in order.iter().enumerate().take(last).skip(first) {
             let Some(photo) = self.lib.photos.get(idx).cloned() else {
                 break;
             };
-            #[allow(clippy::cast_precision_loss)]
-            let x = rect.min.x + i as f32 * step - self.strip_offset;
-            let cell =
-                Rect::from_min_size(Pos2::new(x, rect.min.y + UNIT), Vec2::new(cell_w, cell_h));
-            let stack = strip.get(i).and_then(|s| s.1);
-            if stack.is_some() {
-                // The edges of the photos behind.
-                for back in [2.0, 1.0] {
-                    let behind = cell.translate(Vec2::new(back * 3.0, -back * 3.0));
-                    let r = CornerRadius::same(tokens::RADIUS / 2);
-                    painter.rect_filled(behind, r, p.surface);
-                    painter.rect_stroke(
-                        behind,
-                        r,
-                        Stroke::new(1.0, p.text2.gamma_multiply(0.6)),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-            }
+            let size = if i == pos && idx == self.cur {
+                Vec2::new(whole_w, whole_h)
+            } else {
+                Vec2::new(cell_w, cell_h)
+            };
+            let top = rect.min.y + UNIT + head + ((whole_h - size.y) / 2.0).round();
+            let cell = Rect::from_min_size(Pos2::new(x_of(i), top), size);
             painter.rect_filled(cell, CornerRadius::same(tokens::RADIUS / 2), p.bg);
             if i == pos {
                 self.strip_area = Some((rect, Some(cell)));
@@ -120,6 +119,14 @@ impl Viewer {
                     r,
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                     Color32::WHITE,
+                );
+            }
+            if lit.as_ref().is_some_and(|r| !r.contains(&i)) {
+                // The other groups stand back.
+                painter.rect_filled(
+                    cell,
+                    CornerRadius::same(tokens::RADIUS / 2),
+                    p.surface.gamma_multiply(0.45),
                 );
             }
             let marks = self.cull.marks(&photo);
@@ -173,7 +180,7 @@ impl Viewer {
             // marked; a line under a burst's frames, broken between moments.
             let place = self.analysis.place(idx).cloned().unwrap_or_default();
             let quality = self.quality(idx).map(|q| q.0);
-            if let Some(score) = quality.or(place.score) {
+            if let Some(score) = quality.or(place.score.filter(|_| !self.analysis.by_face)) {
                 let font = egui::FontId::proportional(11.0);
                 let galley = painter.layout_no_wrap(score.to_string(), font, Color32::PLACEHOLDER);
                 let size = galley.size() + Vec2::new(6.0, 1.0);
@@ -238,20 +245,13 @@ impl Viewer {
                     egui::StrokeKind::Inside,
                 );
             }
-            if let Some(s) = stack {
-                stack_words(&painter, cell, s);
-            }
-            if let Some(b) = place.burst.filter(|_| stack.is_none()) {
+            if let Some(b) = place.burst {
                 let next = order.get(i + 1).and_then(|&n| self.analysis.place(n));
                 let same_moment =
                     next.is_some_and(|n| n.burst == Some(b) && n.moment == place.moment);
                 let same_burst = next.is_some_and(|n| n.burst == Some(b));
-                let right = if same_moment {
-                    cell.max.x + gap
-                } else {
-                    cell.max.x
-                };
-                let y = cell.max.y + UNIT / 2.0;
+                let right = if same_moment { x_of(i + 1) } else { cell.max.x };
+                let y = rect.max.y - UNIT / 2.0;
                 painter.line_segment(
                     [Pos2::new(cell.min.x, y), Pos2::new(right, y)],
                     Stroke::new(2.0, p.accent.gamma_multiply(0.7)),
@@ -322,18 +322,53 @@ impl Viewer {
     }
 }
 
-/// In the middle of a closed group: how many photos it has, and what became of them.
-fn stack_words(painter: &egui::Painter, cell: Rect, s: super::groups::Stack) {
-    let text = match s.open {
-        0 => format!("{} of {} kept", s.picked, s.photos),
-        n if n == s.photos => format!("{n} photos"),
-        n => format!("{n} of {} open", s.photos),
-    };
-    let font = egui::FontId::proportional(12.0);
-    let galley = painter.layout_no_wrap(text, font, Color32::WHITE);
-    let r = Rect::from_center_size(cell.center(), galley.size() + Vec2::new(10.0, 5.0));
-    painter.rect_filled(r, CornerRadius::same(5), Color32::from_black_alpha(180));
-    painter.galley(r.min + Vec2::new(5.0, 2.5), galley, Color32::WHITE);
+/// How much bigger the photo shown is than the others.
+const CURRENT: f32 = 1.2;
+/// How high the headings of the groups are.
+const HEADING: f32 = 16.0;
+
+/// The headings of the groups in sight, each over its photos. `x_of` says where a place in the
+/// filmstrip begins, `step` how far it is to the next.
+fn draw_headings(
+    painter: &egui::Painter,
+    rect: Rect,
+    headings: &[super::groups::Heading],
+    x_of: impl Fn(usize) -> f32,
+    gap: f32,
+    p: &theme::Palette,
+) {
+    let y = rect.min.y + UNIT / 2.0;
+    for h in headings {
+        let (left, right) = (x_of(h.at.start), x_of(h.at.end) - gap);
+        if right < rect.min.x || left > rect.max.x {
+            continue;
+        }
+        let area = Rect::from_min_max(
+            Pos2::new(left, y),
+            Pos2::new(right, rect.max.y - UNIT / 4.0),
+        );
+        if h.here {
+            painter.rect_filled(
+                area.expand2(Vec2::new(gap / 2.0, 0.0)),
+                CornerRadius::same(tokens::RADIUS / 2),
+                p.accent.gamma_multiply(0.16),
+            );
+        }
+        // It stays in sight while its group is.
+        let bar = Rect::from_min_max(
+            Pos2::new(left.max(rect.min.x + UNIT / 2.0), y),
+            Pos2::new(right, y + HEADING),
+        );
+        let ink = if h.here { p.text } else { p.text2 };
+        let font = egui::FontId::proportional(11.0);
+        painter.with_clip_rect(bar.intersect(rect)).text(
+            bar.left_center() + Vec2::new(UNIT / 4.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            h.text(),
+            font,
+            ink,
+        );
+    }
 }
 
 /// How far from a panel's edge its resize grip reaches; clicks there are left to the grip.

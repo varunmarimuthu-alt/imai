@@ -64,6 +64,21 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   you can stop at any time. Needs the full package with the species models inside.
 - **A folder with a folder for each day opens with all its photos.** Opening the folder an import had filled showed
   nothing, and called Imai's own two lists "skipped files". Photos in the folders inside are now found by themselves.
+- **Sharpness is judged on the animal's face, at full size.** It was measured on a smaller picture and took in the ground
+  behind the animal, so a blurred bird on crisp gravel was called sharp. The face is now told from what is behind it by
+  its colour. Imai says *the face is sharp*, *soft*, or *not sure*; without a face it says nothing.
+- **A best frame only when one clearly is.** The star needs a sharp face and a clear lead over the next frame. Frames
+  that look alike get none.
+- **The Close-up follows the face**, wherever the camera focused. Drag it to look around; click a spot to see that spot at
+  100 %, click again to go back; double-click lets it find the face again. Where you put it is kept for the whole burst.
+- **Very thin yellow circles** around the face and the eye in the Close-up. The button beside Info, or O, turns them off.
+  They are left out where Imai is not sure it is a face.
+- **The mouse wheel zooms** the photo where the pointer is, up to 400 %. Drag to move it.
+- **Back to where you were.** After you click another photo in the filmstrip, the button at the top (Ctrl+Backspace)
+  returns to the photo you were culling.
+- **Nothing is passed over.** At the last photo Imai tells how many have no decision and brings them up one by one.
+- **The filmstrip shows every photo when culling by groups**, with a heading over each burst and yours lit up; bursts begin
+  at their first photo. The photo you are viewing is bigger than the others.
 - **RAW files only.** A JPEG is never shown as a photo to cull, with a RAW of its name or without one, and only the RAW file
   of a pick is copied: the camera's JPEG used to go with it, so the keepers folder held a JPEG beside every NEF. JPEGs Imai
   copied there before are taken out when the folder is opened again, as long as the original is still in the folder you cull

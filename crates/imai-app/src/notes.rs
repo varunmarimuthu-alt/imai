@@ -42,7 +42,7 @@ pub const EXAMPLE_PX: usize = 220;
 const FOLDER: &str = "notes";
 const HISTORY: &str = "history.json";
 /// Changed when the measurements would come out differently.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Record {
@@ -570,7 +570,7 @@ mod tests {
             "verdict": "sharp", "clear": null, "focus": null, "closer": null,
             "closer_tried": false, "light": {"blown_animal": 0.0, "blown_frame": 0.0,
             "lights": 0.0}, "head": null, "on_head": false, "animal": null, "grain": null,
-            "room": null, "room_tried": false}))
+            "room": null, "room_tried": false, "head_sure": 0.0}))
         .unwrap();
         let closer = Job {
             more: Some((seen, assess::More::Closer)),

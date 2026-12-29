@@ -51,24 +51,6 @@ pub(super) fn choose(mut ids: Vec<(usize, String)>, most: usize) -> Vec<usize> {
     ids.into_iter().map(|(i, _)| i).collect()
 }
 
-/// Frames of a moment this close to its best in focus are compared at full size…
-const ALIKE: f32 = 0.05;
-/// …but at most this many.
-const CLOSER: usize = 5;
-
-/// The best frames of a moment in focus, or the only one.
-fn alike<T: Copy>(seen: &[(T, Assessed)]) -> Vec<(T, Assessed)> {
-    let mut v: Vec<(f32, T, Assessed)> = seen
-        .iter()
-        .filter_map(|(t, a)| Some((a.focus?, *t, *a)))
-        .collect();
-    v.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let best = v.first().map_or(0.0, |b| b.0);
-    v.retain(|x| x.0 >= best - ALIKE);
-    v.truncate(CLOSER);
-    v.into_iter().map(|(_, t, a)| (t, a)).collect()
-}
-
 impl Viewer {
     /// Photos picked, and photos picked or rejected.
     pub fn decided(&self) -> (usize, usize) {
@@ -180,15 +162,7 @@ impl Viewer {
                 .iter()
                 .filter_map(|(i, j)| Some(((*i, j), *self.notes.get(&j.id)?)))
                 .collect();
-            // The picks too, for their eyes.
-            let mut wanted = alike(&seen);
-            for (at, a) in &seen {
-                let pick = self.cull.decision(&self.lib.photos[at.0]) == Some(Decision::Pick);
-                if pick && a.focus.is_some() && !wanted.iter().any(|(k, _)| k.0 == at.0) {
-                    wanted.push((*at, *a));
-                }
-            }
-            for ((_, j), a) in wanted {
+            for ((_, j), a) in seen {
                 if !a.closer_tried && !self.notes.is_unreadable(&j.id) {
                     let more = Some((a, More::Closer));
                     out.push(((near, usize::MAX), Job { more, ..j.clone() }));
@@ -242,21 +216,20 @@ impl Viewer {
                 .iter()
                 .filter_map(|(p, id)| Some((p.id, *self.notes.get(id)?)))
                 .collect();
-            for (p, id) in &photos {
-                if self.notes.is_unreadable(id) {
-                    out.insert(p.id, 0.0);
-                }
+            // Once the face of every frame was looked at in full size, and not before.
+            let known = |(p, id): &(&Photo, String)| {
+                self.notes.is_unreadable(id)
+                    || seen
+                        .iter()
+                        .any(|(s, a)| *s == p.id && (a.closer_tried || a.animal.is_none()))
+            };
+            if !photos.iter().all(known) {
+                continue;
             }
-            for (id, a) in &seen {
-                out.insert(*id, a.focus.map_or(0.0, f64::from));
-            }
-            // The best ones by full size, once that is known of each.
-            let best = alike(&seen);
-            if best.iter().all(|(_, a)| a.closer.is_some()) {
-                let by_eye = best.iter().any(|(_, a)| a.eye.is_sharp().is_some());
-                for (id, a) in best {
-                    out.insert(id, 1.0 + a.at_full_size(by_eye));
-                }
+            for (p, _) in &photos {
+                let a = seen.iter().find(|(s, _)| *s == p.id);
+                let clear = a.and_then(|(_, a)| a.closer);
+                out.insert(p.id, clear.map_or(0.0, f64::from));
             }
         }
         out
@@ -291,13 +264,31 @@ impl Viewer {
         seen.and_then(|a| a.doing).unwrap_or(0)
     }
 
+    /// What can be said about how sharp the animal's face in photo `i` is.
+    pub fn face_in_words(&self, i: usize) -> &'static str {
+        let Some(a) = self.assessed(i) else {
+            return "measuring…";
+        };
+        match (a.closer, a.verdict) {
+            _ if a.animal.is_none() => "no animal found",
+            _ if !a.closer_tried => "measuring…",
+            (None, _) => "no face to judge",
+            (Some(_), Verdict::Sharp) => "the face is sharp",
+            (Some(_), Verdict::Unknown) => "not sure, look at the Close-up",
+            (Some(_), Verdict::SubjectMoved) => "the face is soft: the animal moved",
+            (Some(_), Verdict::CameraShake) => "the face is soft: the camera moved",
+            (Some(_), Verdict::FocusMiss) => "the face is soft: the focus is elsewhere",
+            (Some(_), Verdict::Soft) => "the face is soft",
+        }
+    }
+
     /// Whether photo `i`'s sharpness was measured on the head.
     pub fn is_on_head(&self, i: usize) -> bool {
         self.lib
             .photos
             .get(i)
             .and_then(|p| self.notes.get(&id(p)))
-            .is_some_and(|a| a.on_head)
+            .is_some_and(|a| a.closer.is_some() || a.on_head)
     }
 
     /// Whether Autopick decided a photo and the user has not since.
@@ -325,20 +316,13 @@ impl Viewer {
         self.cull.apply(edits, all);
     }
 
-    /// The best frame in focus of photo `i`'s burst, once every frame is measured. (Within a
-    /// moment the best is [`crate::analysis::Analysis::suggested_in`].)
+    /// The frame of photo `i`'s burst with the sharpest face, if one clearly is
+    /// ([`crate::analysis::clear_best`]).
     pub fn best_of_burst(&self, i: usize) -> Option<usize> {
         let frames = self.analysis.burst_frames(i);
-        let seen: Option<Vec<(usize, Assessed)>> = frames
-            .into_iter()
-            .map(|j| Some((j, *self.notes.get(&id(self.lib.photos.get(j)?))?)))
-            .collect();
-        seen?
-            .into_iter()
-            .filter(|(j, _)| self.analysis.place(*j).is_some_and(|p| p.rank == Some(1)))
-            .filter_map(|(j, a)| Some((a.focus?, j)))
-            .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
-            .map(|b| b.1)
+        let clear: Option<Vec<f64>> = frames.iter().map(|&j| self.analysis.clear(j)).collect();
+        let best = crate::analysis::clear_best(&clear?)?;
+        frames.get(best).copied()
     }
 
     /// Passes on how well the animal is in focus, at most once a second while it streams in.
@@ -369,6 +353,9 @@ impl Viewer {
                 .map(|&i| {
                     let p = self.lib.photos.get(i)?;
                     let a = *self.notes.get(&id(p))?;
+                    if !a.closer_tried && a.animal.is_some() {
+                        return None;
+                    }
                     Some((i, a, keys.get(&p.id).copied().unwrap_or(0.0)))
                 })
                 .collect();
@@ -392,7 +379,7 @@ impl Viewer {
                     rank,
                     yes(place == 0),
                     yes(a.verdict == Verdict::Sharp),
-                    a.eye.is_sharp().map_or(50, yes),
+                    a.eye_sharp().map_or(50, yes),
                     yes(doing & flight != 0),
                     yes(doing & !flight != 0),
                     yes(last == 0),

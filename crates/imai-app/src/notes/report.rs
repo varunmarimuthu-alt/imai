@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use super::progress::{self, Cut, Tally};
 use imai_cull::book::Decision;
 use imai_cull::scorecard::{Shot, focal_band, iso_stop, shutter_stop};
-use imai_vision::clarity::{EYE_SHARP, Verdict};
+use imai_vision::clarity::{EYE_SHARP, HEAD_SHARP, Verdict};
 use imai_vision::quality::{self, Light, Parts};
 use serde::{Deserialize, Serialize};
 
@@ -33,11 +33,12 @@ pub struct Assessed {
     pub clear: Option<f32>,
     /// How clear they are in all directions, to compare frames of a burst.
     pub focus: Option<f32>,
-    /// The same at full size: only for the best frames of a burst.
+    /// How clear the face is at full size, measured on it alone
+    /// ([`imai_vision::clarity::head`]). `None` without a face, or with one too small.
     pub closer: Option<f32>,
     /// Whether that was tried.
     pub closer_tried: bool,
-    /// The eye at full size: only for the best frames and the picks.
+    /// The eye at full size, unless the face is soft.
     #[serde(default)]
     pub eye: Eye,
     /// What the animal does ([`imai_id::search::Doing::bit`]s), if it was looked at for that.
@@ -48,6 +49,8 @@ pub struct Assessed {
     /// The head's middle and half its size, as fractions of the frame's width (x, size) and
     /// height (y).
     pub head: Option<[f32; 3]>,
+    /// How sure the finder is of that head ([`imai_id::head::Head::score`]).
+    pub head_sure: f32,
     /// The sharpness was measured on the head, not on the whole animal.
     pub on_head: bool,
     /// The animal's box as fractions of the frame: left, top, right, bottom.
@@ -112,28 +115,39 @@ impl Eye {
     }
 }
 
+/// A head this sure needs no eye to be believed. On 36 photos of six birds, real heads scored 3.6
+/// and more or showed an eye; bodies taken for heads scored 2.6 and less, but for one.
+const SURE_HEAD: f32 = 3.3;
 /// The most sharpness a photo with a soft eye can have.
 const SOFT_EYE: u8 = 55;
 
 impl Assessed {
-    /// The parts of its quality score.
+    /// The parts of its quality score. The sharpness is that of the face; with an animal whose
+    /// face was not measured, there is none.
     pub fn parts(&self) -> Parts {
         let mut p = Parts::of(self.clear, self.verdict, self.animal, self.light);
-        if self.eye.is_sharp() == Some(false) {
+        if self.animal.is_some() {
+            p.sharpness = self.closer.map(quality::face);
+        }
+        if self.eye_sharp() == Some(false) {
             p.sharpness = p.sharpness.map(|s| s.min(SOFT_EYE));
         }
         p
     }
 
-    /// How well it is in focus among the best frames of its moment, 0 to 1: the eye decides if
-    /// `by_eye`, that is if it is seen in one of them; then a frame without one comes after.
-    pub fn at_full_size(&self, by_eye: bool) -> f64 {
-        let face = f64::from(self.closer.unwrap_or(0.0));
-        match self.eye {
-            Eye::Seen(_, clear, _) if by_eye => 0.5 + f64::from(clear) / 2.0,
-            _ if by_eye => face / 2.0,
-            _ => face,
-        }
+    /// The head, if it surely is one: the finder is sure, or an eye was seen in it. From behind and
+    /// in flight it may point at the body.
+    pub fn face(&self) -> Option<[f32; 3]> {
+        self.head
+            .filter(|_| self.head_sure >= SURE_HEAD || self.eye.at().is_some())
+    }
+
+    /// Whether the eye is sharp, if that can be said. In a sharp face an eye that reads soft is
+    /// more often in the shade, or the wrong one of two, than out of focus.
+    pub fn eye_sharp(&self) -> Option<bool> {
+        self.eye
+            .is_sharp()
+            .filter(|sharp| *sharp || self.closer.is_none_or(|c| c < HEAD_SHARP))
     }
 }
 
@@ -752,7 +766,7 @@ fn focus_point(photos: &[Photo<'_>]) -> Option<Lesson> {
 fn eye(photos: &[Photo<'_>]) -> Option<Lesson> {
     let known: Vec<&Photo<'_>> = photos
         .iter()
-        .filter(|p| p.seen.eye.is_sharp().is_some())
+        .filter(|p| p.seen.eye_sharp().is_some())
         .collect();
     let missed: Vec<&&Photo<'_>> = known.iter().filter(|p| p.seen.eye.is_missed()).collect();
     (known.len() >= ENOUGH && missed.len() >= 6 && share(missed.len(), known.len()) >= 0.12).then(
@@ -929,11 +943,12 @@ mod tests {
                         0.35
                     }),
                     focus: None,
-                    closer: None,
-                    closer_tried: false,
+                    closer: Some(0.5),
+                    closer_tried: true,
                     eye: Eye::Unknown,
                     doing: None,
                     head: None,
+                    head_sure: 0.0,
                     on_head: false,
                     light: Light {
                         lights: 200.0,
@@ -1116,7 +1131,7 @@ mod tests {
         // A burst of ten good keepers, and four single ones that are small and a bit soft.
         m.add(10, Verdict::Sharp, |s, _| s.burst_id = Some(1));
         m.add(4, Verdict::Sharp, |_, a| {
-            a.clear = Some(0.52);
+            a.closer = Some(0.29);
             a.animal = Some([0.45, 0.45, 0.55, 0.55]);
         });
         let r = m.report().rating.unwrap();

@@ -39,7 +39,10 @@ fn folder() -> tempfile::TempDir {
 
 fn open(by: CullBy) -> (tempfile::TempDir, Harness<'static, ImaiApp>) {
     let tmp = folder();
-    let models = from(&std::sync::Arc::new(Fake::default()));
+    let models = from(&std::sync::Arc::new(Fake {
+        head: true,
+        ..Fake::default()
+    }));
     let mut h = harness_with(egui::Theme::Dark, Some(tmp.path()), None, models);
     h.state_mut().settings.cull_by = Some(by);
     // No question about where to save in the middle.
@@ -52,9 +55,6 @@ fn open(by: CullBy) -> (tempfile::TempDir, Harness<'static, ImaiApp>) {
     h.step();
     (tmp, h)
 }
-
-/// A photo in the filmstrip; for a stack: its photos, those open, those picked.
-type Cell = (usize, Option<(usize, usize, usize)>);
 
 fn cur(h: &Harness<'_, ImaiApp>) -> usize {
     h.state().viewer.as_ref().unwrap().cur
@@ -76,27 +76,19 @@ fn decisions(h: &Harness<'_, ImaiApp>) -> String {
     v.lib.photos.iter().map(of).collect()
 }
 
+fn headings(h: &mut Harness<'_, ImaiApp>) -> Vec<String> {
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    let all = v.headings();
+    all.iter()
+        .map(|x| format!("{}{}", if x.here { "> " } else { "" }, x.text()))
+        .collect()
+}
+
 #[test]
-fn a_group_is_decided_and_the_next_opens_at_its_best() {
+fn a_group_is_decided_and_the_next_begins_at_its_first() {
     let (_tmp, mut h) = open(CullBy::Groups);
-    let strip = |h: &mut Harness<'_, ImaiApp>| -> Vec<Cell> {
-        let s = h.state_mut().viewer.as_mut().unwrap().strip().0;
-        s.into_iter()
-            .map(|(i, s)| (i, s.map(|s| (s.photos, s.open, s.picked))))
-            .collect()
-    };
-    // The open group's frames, the single shot, and the last burst behind its best.
-    assert_eq!(
-        strip(&mut h),
-        [
-            (0, None),
-            (1, None),
-            (2, None),
-            (3, None),
-            (4, None),
-            (6, Some((3, 3, 0)))
-        ]
-    );
+    // Every photo is in the filmstrip, under the heading of its group.
+    assert_eq!(headings(&mut h), ["> Burst of 4", "Single", "Burst of 3"]);
     h.get_by_label_contains("Group 1 of 3, photo 1 of 4");
 
     // J the star; deciding goes on in the group, then back to what was passed over.
@@ -107,51 +99,110 @@ fn a_group_is_decided_and_the_next_opens_at_its_best() {
     press(&mut h, Key::X);
     assert_eq!(cur(&h), 0, "the group's earlier ones are still open");
     press(&mut h, Key::X);
+    assert_eq!(
+        headings(&mut h),
+        ["> Burst of 4 · 1 left", "Single", "Burst of 3"]
+    );
     press(&mut h, Key::X);
     assert_eq!((cur(&h), decisions(&h).as_str()), (4, "XXPX----"));
-    // The single shot, then the last group, at its best.
+    // The single shot, then the last group, from its first photo.
     press(&mut h, Key::X);
-    assert_eq!(cur(&h), 6);
+    assert_eq!(cur(&h), 5);
     assert_eq!(
-        strip(&mut h),
-        [
-            (2, Some((4, 0, 1))),
-            (4, None),
-            (5, None),
-            (6, None),
-            (7, None)
-        ]
+        headings(&mut h),
+        ["Burst of 4 · 1 kept", "Single · 0 kept", "> Burst of 3"]
     );
     // K: the whole group in one key.
+    press(&mut h, Key::J);
     press(&mut h, Key::K);
     assert_eq!(decisions(&h), "XXPXXXPX");
     assert_eq!(cur(&h), 6, "nothing is left to go to");
+    assert!(h.query_by_label("Cull them now").is_none());
 }
 
 #[test]
-fn groups_are_stepped_through_and_left_open_ones_come_round_again() {
+fn what_was_passed_over_is_told_at_the_end_and_comes_up_on_request() {
+    for by in [CullBy::Groups, CullBy::All] {
+        let (_tmp, mut h) = open(by);
+        // The first burst but for one photo, and the single shot.
+        for key in [Key::X, Key::ArrowRight, Key::X, Key::X] {
+            press(&mut h, key);
+        }
+        if by == CullBy::Groups {
+            assert_eq!(cur(&h), 1, "within a burst it comes round by itself");
+            press(&mut h, Key::PageDown);
+        }
+        assert_eq!((cur(&h), decisions(&h).as_str()), (4, "X-XX----"));
+        press(&mut h, Key::ArrowRight);
+        for _ in 0..3 {
+            press(&mut h, Key::X);
+        }
+        assert_eq!((cur(&h), decisions(&h).as_str()), (7, "X-XX-XXX"));
+        h.get_by_label("2 photos have no decision yet.");
+        h.get_by_label("Cull them now").click();
+        h.step();
+        h.step();
+        assert_eq!(cur(&h), 1);
+        // One after another, not the decided ones between.
+        press(&mut h, Key::P);
+        assert_eq!(cur(&h), 4, "{by:?}");
+        press(&mut h, Key::P);
+        assert_eq!(decisions(&h), "XPXXPXXX");
+        assert!(h.query_by_label("Cull them now").is_none());
+    }
+}
+
+#[test]
+fn the_way_back_leads_to_the_photo_being_culled() {
+    let (_tmp, mut h) = open(CullBy::All);
+    press(&mut h, Key::X);
+    press(&mut h, Key::X);
+    assert_eq!(cur(&h), 2);
+    let v = |h: &mut Harness<'_, ImaiApp>, i| {
+        h.state_mut().viewer.as_mut().unwrap().go_aside(i);
+        h.step();
+    };
+    // Nothing to go back to, and going there by oneself is as good.
+    assert!(h.state().viewer.as_ref().unwrap().back().is_none());
+    v(&mut h, 0);
+    assert!(h.state().viewer.as_ref().unwrap().back().is_some());
+    press(&mut h, Key::ArrowRight);
+    press(&mut h, Key::ArrowRight);
+    assert!(h.state().viewer.as_ref().unwrap().back().is_none());
+    // A wrong reject put right, a look at one more, and back.
+    v(&mut h, 0);
+    press(&mut h, Key::P);
+    v(&mut h, 6);
+    h.get_by_label("← Back to where you were").click();
+    h.step();
+    h.step();
+    assert_eq!((cur(&h), decisions(&h).as_str()), (2, "PX------"));
+    // Culling on from elsewhere: that is the place now.
+    v(&mut h, 4);
+    for _ in 0..3 {
+        press(&mut h, Key::X);
+    }
+    assert!(h.state().viewer.as_ref().unwrap().back().is_none());
+}
+
+#[test]
+fn groups_are_stepped_through() {
     let (_tmp, mut h) = open(CullBy::Groups);
     press(&mut h, Key::PageDown);
     assert_eq!(cur(&h), 4);
     press(&mut h, Key::PageDown);
-    assert_eq!(cur(&h), 6);
+    assert_eq!(cur(&h), 5);
     press(&mut h, Key::PageDown);
-    assert_eq!(cur(&h), 6, "the last");
-    press(&mut h, Key::K);
-    // The first group was passed over.
-    assert_eq!((cur(&h), decisions(&h).as_str()), (2, "-----XPX"));
-    press(&mut h, Key::PageDown);
+    assert_eq!(cur(&h), 5, "the last");
     press(&mut h, Key::PageUp);
-    assert_eq!(cur(&h), 2);
-
+    press(&mut h, Key::PageUp);
+    assert_eq!(cur(&h), 0);
     // G: all photos, the photo shown stays; deciding goes to the next photo.
     press(&mut h, Key::G);
     assert_eq!(h.state().settings.cull_by, Some(CullBy::All));
-    assert_eq!(cur(&h), 2);
-    let strip = h.state_mut().viewer.as_mut().unwrap().strip().0;
-    assert!(strip.len() == 8 && strip.iter().all(|s| s.1.is_none()));
+    assert_eq!((cur(&h), headings(&mut h).len()), (0, 0));
     press(&mut h, Key::P);
-    assert_eq!(cur(&h), 3);
+    assert_eq!(cur(&h), 1);
 }
 
 #[test]
@@ -217,7 +268,10 @@ fn a_big_folder_stays_smooth() {
         egui::Theme::Dark,
         Some(tmp.path()),
         None,
-        from(&std::sync::Arc::new(Fake::default())),
+        from(&std::sync::Arc::new(Fake {
+            head: true,
+            ..Fake::default()
+        })),
     );
     wait_ready(&mut h);
     pump(&mut h, |h| {
@@ -235,7 +289,7 @@ fn a_big_folder_stays_smooth() {
         took.sort();
         let v = h.state_mut().viewer.as_mut().unwrap();
         let t = std::time::Instant::now();
-        let cells = v.strip().0.len();
+        let cells = v.headings().len();
         println!(
             "{by:?}: {:?}, strip {:?}, {cells} cells",
             took[50],
@@ -286,6 +340,7 @@ fn the_culling_log_says_how_each_photo_was_decided() {
     h.step();
     press(&mut h, Key::PageDown);
     press(&mut h, Key::PageDown);
+    press(&mut h, Key::J);
     press(&mut h, Key::K);
     let log = h.state().viewer.as_ref().unwrap().cull_log();
     let session = &log[0];

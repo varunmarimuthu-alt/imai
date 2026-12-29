@@ -217,6 +217,14 @@ impl ImaiApp {
             return;
         }
         self.names_keys(ctx);
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::O)) {
+            self.settings.face_circles = !self.settings.face_circles;
+        }
+        if let Some(v) = &mut self.viewer
+            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Backspace))
+        {
+            v.go_back();
+        }
         if self.viewer.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::G)) {
             self.toggle_cull_by();
         }

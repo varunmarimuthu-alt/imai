@@ -25,7 +25,10 @@ fn open(settings: &std::path::Path) -> (tempfile::TempDir, Harness<'static, Imai
         let jpeg = taken_at(&photo(spoil, 7), ms);
         std::fs::write(tmp.path().join(format!("DSC_{:04}.JPG", i + 1)), jpeg).unwrap();
     }
-    let models = from(&Arc::new(Fake::default()));
+    let models = from(&Arc::new(Fake {
+        head: true,
+        ..Fake::default()
+    }));
     let mut h = harness_with(egui::Theme::Dark, Some(tmp.path()), Some(settings), models);
     h.state_mut().settings.keepers_home = Some(tmp.path().join("away").to_string_lossy().into());
     h.state_mut().settings.finish_by_itself = false;

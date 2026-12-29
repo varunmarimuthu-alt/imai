@@ -37,6 +37,7 @@ mod panels;
 pub mod passes;
 mod textures;
 pub mod views;
+mod way;
 mod zoom;
 
 pub use info::shutter_text;
@@ -91,7 +92,7 @@ pub struct Viewer {
     /// What `order` was computed from: (marks generation, filter, photo count).
     order_key: Option<(u64, Filter, usize, u64, bool, usize, u64)>,
     /// Where the photo was drawn in the last frame.
-    loupe_area: Option<Rect>,
+    pub loupe_area: Option<Rect>,
     /// A left click picks and a right click rejects: a double click is two clicks then.
     pub mouse_culls: bool,
     /// The photo clicked on (index), and whether with the left button.
@@ -180,6 +181,8 @@ pub struct Viewer {
     pub weights: [u32; 4],
     /// The Close-up shows 100 %, not the whole face.
     closeup_actual: bool,
+    /// The Close-up was where the user put it, in the last frame.
+    closeup_hand: bool,
     /// Makes the Close-up's pictures.
     closeup: crate::closeup::CloseUp,
     /// Those shown lately, the last one last.
@@ -193,7 +196,13 @@ pub struct Viewer {
     /// Where the photo shown is among the groups, as of the last frame.
     pub group_place: Option<groups::GroupPlace>,
     /// The group last open in the filmstrip.
-    strip_group: usize,
+    /// Where the user came from, and what was passed over.
+    way: way::Way,
+    /// Where the user put the Close-up, by photo id, as fractions of the frame: kept for every
+    /// frame of the burst it was done in.
+    pub hands: HashMap<usize, Vec2>,
+    /// Thin circles around the face and the eye in the Close-up (a setting).
+    pub circles: bool,
     /// When the analysis was last saved to Imai's data folder.
     analysis_saved: Instant,
     paths: Arc<RwLock<Vec<PathBuf>>>,
@@ -211,9 +220,7 @@ pub struct Viewer {
     strip_area: Option<(Rect, Option<Rect>)>,
     visible: Vec<usize>,
     /// Image rect on screen last frame, for zoom-at-cursor.
-    image_rect: Option<Rect>,
-    /// When Ctrl + wheel last stepped the zoom.
-    last_wheel_zoom: Option<Instant>,
+    pub image_rect: Option<Rect>,
     standalone: StandaloneJpegs,
 }
 
@@ -396,13 +403,16 @@ impl Viewer {
             focus_from: None,
             weights: imai_vision::quality::WEIGHTS,
             closeup_actual: false,
+            closeup_hand: false,
             closeup,
             parts: Vec::new(),
             part_asked: None,
             burst_gap: imai_vision::BURST_GAP_DEFAULT,
             by_group: false,
             group_place: None,
-            strip_group: 0,
+            way: way::Way::default(),
+            hands: HashMap::new(),
+            circles: true,
             analysis_saved: Instant::now(),
             paths,
             pipeline,
@@ -418,7 +428,6 @@ impl Viewer {
             strip_area: None,
             visible: Vec::new(),
             image_rect: None,
-            last_wheel_zoom: None,
             standalone,
         }
     }
@@ -478,6 +487,7 @@ impl Viewer {
                 // Keep the zoom level, re-centred on the new photo's focus point.
                 self.zoom.center = self.focus_center().unwrap_or(Vec2::ZERO);
             }
+            self.arrived();
         }
     }
 
@@ -684,9 +694,18 @@ impl Viewer {
         } else {
             next
         };
+        let next = if advance {
+            self.onwards(next, &[cur])
+        } else {
+            next
+        };
         if matches!(edit, Edit::Decide(Some(_))) {
             let how = if self.by_mouse { "mouse" } else { "key" };
             self.remember(cur, how);
+            let first = self
+                .current()
+                .is_some_and(|p| self.cull.decision(p).is_none());
+            self.note_decision(first);
         }
         let all = self.all_photos();
         self.apply_edits(vec![(k, edit)], &all);

@@ -147,6 +147,8 @@ pub struct Settings {
     pub autopick_mine: bool,
     /// Cull with the mouse: on the photo, a left click picks and a right click rejects.
     pub mouse_cull: bool,
+    /// Thin circles around the face and the eye in the Close-up.
+    pub face_circles: bool,
     /// Score every photo in the background.
     pub score: bool,
     /// Field Notes open by themselves once every photo is decided.
@@ -272,6 +274,7 @@ impl Default for Settings {
             score: true,
             notes_when_done: true,
             finish_by_itself: true,
+            face_circles: true,
             score_learns: false,
             graphics_card: true,
             autopick: false,

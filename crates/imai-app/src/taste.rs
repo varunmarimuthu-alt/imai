@@ -20,6 +20,8 @@ const DAMAGED: &str = "culling-damaged.json";
 /// The most decisions kept: the oldest folders go first, so it follows a changing taste.
 const MOST: usize = 12_000;
 const SAVE_EVERY: Duration = Duration::from_secs(20);
+/// Changed when the measurements behind the examples change.
+const MEASURE: u32 = 2;
 
 /// A folder's decisions.
 #[derive(Clone, Serialize, Deserialize)]
@@ -31,6 +33,9 @@ struct Shoot {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Record {
+    /// How the photos were measured ([`MEASURE`]).
+    #[serde(default)]
+    measure: u32,
     shoots: Vec<Shoot>,
 }
 
@@ -101,7 +106,11 @@ impl Tastes {
                 }
                 None => Record::default(),
             };
-            self.shoots = r.shoots;
+            // Measured another way, the numbers mean something else. The decisions themselves are
+            // with their folders, and learned from again when one is opened.
+            if r.measure == MEASURE {
+                self.shoots = r.shoots;
+            }
             self.stale = !self.shoots.is_empty();
         }
         if let Some(rx) = &self.learning {
@@ -190,6 +199,7 @@ impl Tastes {
             return;
         }
         let record = Record {
+            measure: MEASURE,
             shoots: self.shoots.clone(),
         };
         store.save(

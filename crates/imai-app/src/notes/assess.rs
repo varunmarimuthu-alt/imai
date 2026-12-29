@@ -11,7 +11,7 @@ use imai_id::head::{EYE_ROOM, Head};
 use imai_id::image::{Box4, Filter, Rgb, crop, resize, square_around};
 use imai_id::search::SearchModel;
 use imai_raw::{Histogram, RawFile, ReadMode, RgbImage};
-use imai_vision::clarity::{self, FACE_PX, Verdict, WORK_PX};
+use imai_vision::clarity::{self, FACE_PX, HEAD_ROOM, HEAD_SHARP, HEAD_SOFT, Verdict, WORK_PX};
 use imai_vision::quality::Light;
 use imai_vision::sharpness::Region;
 
@@ -148,8 +148,67 @@ fn measure_eye(img: &Rgb, head: Head, eye: Head) -> Eye {
     }
 }
 
-/// The side of the square looked at in full size, at most and at least.
-const CLOSER_PX: (f64, f64) = (400.0, 1200.0);
+/// The most pixels half a head is measured at: a larger one is made smaller, as it is on any
+/// screen.
+const HEAD_MOST: f64 = 300.0;
+
+/// How clear the head is at full size, measured on it alone ([`clarity::head`]).
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)] // places in the photo
+fn clear_head(img: &Rgb, head: Head) -> Option<f32> {
+    let half = head.r * f64::from(HEAD_ROOM);
+    let at = region(
+        (head.x - half, head.y - half, head.x + half, head.y + half),
+        img.width,
+        img.height,
+    );
+    if at.x1 <= at.x0 || at.y1 <= at.y0 {
+        return None;
+    }
+    let area = |v: usize| v as f64;
+    let face = crop(img, (area(at.x0), area(at.y0), area(at.x1), area(at.y1)));
+    let scale = (HEAD_MOST / head.r).min(1.0);
+    let face = if scale < 1.0 {
+        let to = |n: usize| ((n as f64 * scale).round() as usize).max(1);
+        let (w, h) = (to(face.width), to(face.height));
+        resize(&face, w, h, Filter::Bilinear)
+    } else {
+        face
+    };
+    let place = |v: f64, from: usize| ((v - from as f64) * scale) as f32;
+    clarity::head(
+        &face.pixels,
+        face.width,
+        face.height,
+        (place(head.x, at.x0), place(head.y, at.y0)),
+        (head.r * scale) as f32,
+    )
+}
+
+/// What the face says, seen at full size. The first look took in what is behind the animal, so
+/// its "sharp" may have been the ground.
+fn judged(first: Verdict, clear: f32) -> Verdict {
+    match first {
+        _ if clear >= HEAD_SHARP => Verdict::Sharp,
+        _ if clear >= HEAD_SOFT => Verdict::Unknown,
+        // Something in the frame was sharp, and it was not the face.
+        Verdict::Sharp => Verdict::FocusMiss,
+        Verdict::Unknown => Verdict::Soft,
+        fault => fault,
+    }
+}
+
+/// What can be said without a face: a fault, but not that the animal is sharp.
+fn without_face(first: Verdict) -> Verdict {
+    if first == Verdict::Sharp {
+        Verdict::Unknown
+    } else {
+        first
+    }
+}
 
 /// Compares the focus at full size: on the head; if that was not found, on the focus point if it
 /// is on the animal (with eye detection, that is the eye), else in the middle of the animal. The
@@ -167,56 +226,37 @@ fn closer(
         closer_tried: true,
         ..before
     };
-    let Some(animal) = before.animal.map(|b| b.map(f64::from)) else {
+    if before.animal.is_none() {
+        return Some(out);
+    }
+    out.verdict = without_face(before.verdict);
+    let Some([x, y, r]) = before.head else {
         return Some(out);
     };
     let img = rgb(open(bytes, mode, job)?.decode_preview(None).ok()?);
-    if let (Some([x, y, r]), Some(seer)) = (before.head, seer) {
-        #[allow(clippy::cast_precision_loss)] // image sizes
-        let (w, h) = (img.width as f64, img.height as f64);
-        let head = Head {
-            x: f64::from(x) * w,
-            y: f64::from(y) * h,
-            r: f64::from(r) * w,
-            score: 0.0,
-        };
-        out.eye = seer.eye(&img, head);
-    }
-    if img.width <= (WORK_PX + WORK_PX / 4) as usize && img.height <= WORK_PX as usize {
-        // Seen at full size already.
-        out.closer = before.focus;
-        return Some(out);
-    }
     #[allow(clippy::cast_precision_loss)] // image sizes
     let (w, h) = (img.width as f64, img.height as f64);
-    let [x0, y0, x1, y1] = animal;
-    let short = ((x1 - x0) * w).min((y1 - y0) * h);
-    let half = before
-        .head
-        .map_or(short / 2.0, |[_, _, r]| f64::from(r) * w * 2.0 * HEAD)
-        .clamp(CLOSER_PX.0, CLOSER_PX.1)
-        / 2.0;
-    let on_head = before.head.map(|[x, y, _]| (f64::from(x), f64::from(y)));
-    let (x, y) = on_head
-        .or(job
-            .focus
-            .filter(|(x, y)| (x0..=x1).contains(x) && (y0..=y1).contains(y)))
-        .unwrap_or((f64::midpoint(x0, x1), f64::midpoint(y0, y1)));
-    let b = (x * w - half, y * h - half, x * w + half, y * h + half);
-    let r = region(b, img.width, img.height);
-    let cut: Vec<u8> = (r.y0..r.y1)
-        .flat_map(|y| &img.pixels[(y * img.width + r.x0) * 3..(y * img.width + r.x1) * 3])
-        .copied()
-        .collect();
-    let (cw, ch) = (r.x1 - r.x0, r.y1 - r.y0);
-    let all = Region {
-        x0: 0,
-        y0: 0,
-        x1: cw,
-        y1: ch,
+    let head = Head {
+        x: f64::from(x) * w,
+        y: f64::from(y) * h,
+        r: f64::from(r) * w,
+        score: 0.0,
     };
-    let grey = imai_vision::grey_from_rgb(&cut);
-    out.closer = clarity::look(&grey, cw, ch, all).subject.map(|c| c.mean());
+    out.closer = clear_head(&img, head);
+    if let Some(c) = out.closer {
+        out.verdict = judged(before.verdict, c);
+    }
+    // In a blurred face there is no eye to be found, only guessed at.
+    if let Some(seer) = seer
+        && out.closer.is_none_or(|c| c >= HEAD_SOFT)
+    {
+        out.eye = seer.eye(&img, head);
+    }
+    if out.face().is_none() {
+        // Perhaps the back of it: how clear that is says nothing about the face.
+        out.closer = None;
+        out.verdict = without_face(out.verdict);
+    }
     Some(out)
 }
 
@@ -302,6 +342,7 @@ pub fn assess(
             ]
         }),
         head: head.map(|h| [share(h.x, fw), share(h.y, fh), share(h.r, fw)]),
+        head_sure: head.map_or(0.0, |h| h.score),
         on_head,
         grain: clarity::grain(&grey, w, h),
         room,

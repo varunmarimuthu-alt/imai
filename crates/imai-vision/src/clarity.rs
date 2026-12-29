@@ -111,6 +111,21 @@ struct Sums {
 }
 
 impl Sums {
+    /// Takes in the edge at pixel `i` of an image `w` wide, along 0°, 45°, 90° and 135°.
+    fn add(&mut self, g: &[f32], i: usize, w: usize) {
+        self.n += 1;
+        for (d, step) in [1, w + 1, w, w - 1].into_iter().enumerate() {
+            let change = (g[i] - g[i - step]).abs();
+            // The same difference after a mean of nine along the direction: all but the two
+            // ends cancel out.
+            #[allow(clippy::cast_precision_loss)] // nine
+            let after =
+                (g[i + step * (REACH / 2)] - g[i - step * (REACH / 2 + 1)]).abs() / REACH as f32;
+            self.change[d] += change;
+            self.lost[d] += (change - after).max(0.0);
+        }
+    }
+
     fn clarity(&self, enough: u32) -> Option<Clarity> {
         (self.n >= enough).then(|| {
             Clarity(std::array::from_fn(|i| {
@@ -240,15 +255,7 @@ pub fn eye(grey: &[u8], n: usize, (x, y): (f32, f32), r: f32) -> Option<EyeLook>
                 // The rim belongs to neither.
                 continue;
             };
-            sums.n += 1;
-            for (d, step) in [1, n + 1, n, n - 1].into_iter().enumerate() {
-                let change = (g[i] - g[i - step]).abs();
-                #[allow(clippy::cast_precision_loss)] // nine
-                let after = (g[i + step * (REACH / 2)] - g[i - step * (REACH / 2 + 1)]).abs()
-                    / REACH as f32;
-                sums.change[d] += change;
-                sums.lost[d] += (change - after).max(0.0);
-            }
+            sums.add(&g, i, n);
         }
     }
     // Only what is on the head: the corners are background.
@@ -268,6 +275,155 @@ pub fn eye(grey: &[u8], n: usize, (x, y): (f32, f32), r: f32) -> Option<EyeLook>
         eye: at.clarity(40)?.mean(),
         face: face.get(face.len() * 4 / 5).copied(),
     })
+}
+
+/// A head read this clear at full size, or more, is sharp. Set on 41 frames of an eagle sorted by
+/// eye: blurred heads read 0.27 and less, sharp ones 0.29 and more but for the four softest. On 17
+/// frames not looked at before, those the photographer had kept read 0.36 and more.
+pub const HEAD_SHARP: f32 = 0.29;
+/// A head read below this is soft. Between the two Imai does not say.
+pub const HEAD_SOFT: f32 = 0.24;
+/// The least half size of a head that can be judged, in pixels.
+pub const LEAST_HEAD: f32 = 20.0;
+/// How much of its surroundings the measure needs to see, as times half the head's size.
+pub const HEAD_ROOM: f32 = 2.2;
+
+/// A colour and how it spreads, to tell the animal from what is behind it.
+struct Tint {
+    mean: [f32; 3],
+    /// The inverse of the spread.
+    inv: [[f32; 3]; 3],
+    log_det: f32,
+}
+
+impl Tint {
+    #[allow(clippy::cast_precision_loss, clippy::many_single_char_names)] // a matrix of cells
+    fn of(cells: &[[f32; 3]]) -> Option<Self> {
+        if cells.len() < 12 {
+            return None;
+        }
+        let n = cells.len() as f32;
+        let mean: [f32; 3] = std::array::from_fn(|k| cells.iter().map(|c| c[k]).sum::<f32>() / n);
+        let mut s = [[0.0f32; 3]; 3];
+        for c in cells {
+            for (i, row) in s.iter_mut().enumerate() {
+                for (j, v) in row.iter_mut().enumerate() {
+                    *v += (c[i] - mean[i]) * (c[j] - mean[j]) / n;
+                }
+            }
+        }
+        for (i, row) in s.iter_mut().enumerate() {
+            // Three grey levels of leeway, so an even sky is not taken too exactly.
+            row[i] += 9.0;
+        }
+        let minor = |i: usize, j: usize| {
+            let (a, b, c, d) = ((i + 1) % 3, (i + 2) % 3, (j + 1) % 3, (j + 2) % 3);
+            s[a][c] * s[b][d] - s[a][d] * s[b][c]
+        };
+        let det = (0..3).map(|j| s[0][j] * minor(0, j)).sum::<f32>();
+        (det > 0.0).then(|| Self {
+            mean,
+            inv: std::array::from_fn(|i| std::array::from_fn(|j| minor(j, i) / det)),
+            log_det: det.ln(),
+        })
+    }
+
+    /// How well a colour fits, to compare.
+    fn fits(&self, c: [f32; 3]) -> f32 {
+        let d: [f32; 3] = std::array::from_fn(|k| c[k] - self.mean[k]);
+        let far: f32 = (0..3)
+            .map(|i| (0..3).map(|j| d[i] * self.inv[i][j] * d[j]).sum::<f32>())
+            .sum();
+        -0.5 * (far + self.log_det)
+    }
+}
+
+/// How clear a head is, 0 to 1, measured on the head alone: `rgb` is the photo around it at full
+/// size, `w` × `h`, the head's middle at `at` and half its size `r`.
+///
+/// Ground or leaves behind a head have edges of their own, and behind a blurred one they are
+/// often sharp. They are told from it by their colour, which is learned from the photo itself:
+/// the middle of the head on one side, a ring above and beside it on the other. `None` if the
+/// head is too small or too plain to tell.
+#[allow(clippy::cast_precision_loss, clippy::many_single_char_names)] // places in an image
+pub fn head(rgb: &[u8], w: usize, h: usize, at: (f32, f32), r: f32) -> Option<f32> {
+    if w < 4 * REACH || h < 4 * REACH || rgb.len() < w * h * 3 || r < LEAST_HEAD {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a few pixels
+    let cell = ((r / 12.0) as usize).max(3);
+    let (cw, ch) = (w / cell, h / cell);
+    let mut cells = vec![[0.0f32; 3]; cw * ch];
+    for (y, row) in rgb.chunks_exact(w * 3).take(ch * cell).enumerate() {
+        for (x, p) in row.as_chunks::<3>().0.iter().take(cw * cell).enumerate() {
+            let c = &mut cells[y / cell * cw + x / cell];
+            for k in 0..3 {
+                c[k] += f32::from(p[k]) / (cell * cell) as f32;
+            }
+        }
+    }
+    let place = |i: usize| {
+        let middle = |v: usize| (v as f32 + 0.5) * cell as f32;
+        (middle(i % cw) - at.0, middle(i / cw) - at.1)
+    };
+    let away = |i: usize| {
+        let (x, y) = place(i);
+        x.hypot(y) / r
+    };
+    let pick = |f: &dyn Fn(usize) -> bool| -> Vec<[f32; 3]> {
+        (0..cells.len())
+            .filter(|&i| f(i))
+            .map(|i| cells[i])
+            .collect()
+    };
+    // Below the head there is mostly the rest of the animal.
+    let ring = |i: usize| away(i) > 1.25 && place(i).1 < 0.3 * r;
+    let on = Tint::of(&pick(&|i| away(i) < 0.45));
+    let mut behind = Tint::of(&pick(&ring));
+    if let (Some(a), Some(b)) = (&on, &behind) {
+        // Once more without the wings and backs that reach into the ring.
+        let clean = Tint::of(&pick(&|i| ring(i) && b.fits(cells[i]) > a.fits(cells[i])));
+        behind = clean.or(behind);
+    }
+    let animal: Vec<bool> = match (&on, &behind) {
+        (Some(a), Some(b)) => cells.iter().map(|c| a.fits(*c) > b.fits(*c)).collect(),
+        _ => vec![true; cells.len()],
+    };
+    // Not the cells at its rim: half of them is what is behind.
+    let inner = |i: usize| {
+        let (x, y) = (i % cw, i / cw);
+        animal[i]
+            && x > 0
+            && y > 0
+            && x + 1 < cw
+            && y + 1 < ch
+            && [i - 1, i + 1, i - cw, i + cw].iter().all(|&j| animal[j])
+    };
+    let mut mask: Vec<bool> = (0..cells.len())
+        .map(|i| away(i) < 1.0 && inner(i))
+        .collect();
+    let disc = (0..cells.len()).filter(|&i| away(i) < 1.0).count();
+    if mask.iter().filter(|m| **m).count() * 6 < disc {
+        // It looks like what is behind it: only the middle is surely the head.
+        mask = (0..cells.len()).map(|i| away(i) < 0.6).collect();
+    }
+    let grey = crate::sharpness::grey_from_rgb(&rgb[..w * h * 3]);
+    let g = box3(&grey, w, h);
+    let edges = edges(&g, w, h);
+    let mut sums = Sums::default();
+    for y in REACH..(h - REACH).min(ch * cell) {
+        for x in REACH..(w - REACH).min(cw * cell) {
+            let i = y * w + x;
+            if edges[i] > 1.0 && mask[y / cell * cw + x / cell] {
+                sums.add(&g, i, w);
+            }
+        }
+    }
+    // Movement leaves the edges along it, so the mean alone would forgive it; the softest
+    // direction alone is too strict with a plain head.
+    let c = sums.clarity(ENOUGH)?;
+    let least = c.0.into_iter().fold(1.0, f32::min);
+    Some(f32::midpoint(c.mean(), least))
 }
 
 /// A 3 × 3 mean, which tempers noise.
@@ -574,6 +730,69 @@ mod tests {
             }
         }
         out
+    }
+
+    /// The pretend head on ground of another colour, each blurred by its own.
+    fn on_ground(head_soft: usize, ground_soft: usize) -> Vec<u8> {
+        let (animal, ground) = (head(head_soft), head(ground_soft));
+        let face = |x: usize, y: usize| x.abs_diff(200).pow(2) + y.abs_diff(180).pow(2) < 58 * 58;
+        (0..400 * 400)
+            .flat_map(|i| {
+                let (x, y) = (i % 400, i / 400);
+                if face(x, y) {
+                    let v = animal[i];
+                    [v / 2, v / 3, v / 6]
+                } else {
+                    // The sharp half of the picture, moved to where the face is not.
+                    let v = ground[(y / 2) * 400 + x / 2];
+                    [v / 2 + 90, v / 2 + 85, v / 2 + 75]
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_soft_head_on_sharp_ground_is_soft() {
+        let of = |a, b| super::head(&on_ground(a, b), 400, 400, (200.0, 180.0), 70.0).unwrap();
+        let (sharp, soft) = (of(0, 0), of(6, 0));
+        assert!(sharp > HEAD_SHARP, "{sharp}");
+        assert!(soft < HEAD_SOFT, "{soft}");
+        // What is behind changes next to nothing.
+        assert!((of(0, 8) - sharp).abs() < 0.05);
+        // Too small to tell.
+        assert_eq!(
+            super::head(&on_ground(0, 0), 400, 400, (200.0, 180.0), 9.0),
+            None
+        );
+    }
+
+    /// On heads cut out of real photos: `IMAI_HEADS` holds `<sharp|soft>/<name>_<x>_<y>_<r>.ppm`.
+    #[test]
+    #[ignore = "needs the heads"]
+    #[allow(clippy::unwrap_used)] // test
+    fn how_clear_real_heads_are() {
+        let root = std::path::PathBuf::from(std::env::var_os("IMAI_HEADS").unwrap());
+        for truth in ["sharp", "soft"] {
+            let mut all: Vec<_> = std::fs::read_dir(root.join(truth))
+                .unwrap()
+                .flatten()
+                .collect();
+            all.sort_by_key(std::fs::DirEntry::file_name);
+            for f in all {
+                let stem = f.path().file_stem().unwrap().to_string_lossy().into_owned();
+                let v: Vec<&str> = stem.split('_').collect();
+                let n = |i: usize| v[i].parse::<f32>().unwrap();
+                let bytes = std::fs::read(f.path()).unwrap();
+                let at = bytes.splitn(4, |b| *b == b'\n').collect::<Vec<_>>();
+                let size: Vec<usize> = std::str::from_utf8(at[1])
+                    .unwrap()
+                    .split(' ')
+                    .map(|n| n.parse().unwrap())
+                    .collect();
+                let clear = super::head(at[3], size[0], size[1], (n(1), n(2)), n(3));
+                println!("{truth} {} {clear:.3?}", v[0]);
+            }
+        }
     }
 
     #[test]

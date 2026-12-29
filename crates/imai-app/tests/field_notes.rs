@@ -275,7 +275,7 @@ fn raw(spoil: &str, seed: u32) -> Vec<u8> {
 }
 
 #[test]
-fn a_soft_face_is_shown_together_with_the_focus_point() {
+fn the_close_up_shows_the_face_wherever_the_camera_focused() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("Card");
     std::fs::create_dir_all(&root).unwrap();
@@ -290,16 +290,14 @@ fn a_soft_face_is_shown_together_with_the_focus_point() {
         v.go(i);
         v.closeup_at(egui::Vec2::new(640.0, 480.0), egui::Vec2::new(130.0, 100.0))
     };
-    // The camera focused elsewhere, but the face is sharp: that is what counts.
-    let l = look(&mut h, "DSC_0001.NEF");
-    assert_eq!((l.what, l.wide), ("The face", false));
-    let l = look(&mut h, "DSC_0002.NEF");
-    assert!(l.wide && l.what.starts_with("Focus "), "{l:?}");
-    pump(&mut h, |h| {
-        h.query_by_label_contains(&format!("{} at", l.what))
-            .is_some()
-    });
-    h.get_by_label_contains("face soft");
+    for (name, words) in [
+        ("DSC_0001.NEF", "The face at"),
+        ("DSC_0002.NEF", "face soft"),
+    ] {
+        let l = look(&mut h, name);
+        assert_eq!((l.what, l.wide), ("The face", false));
+        pump(&mut h, |h| h.query_by_label_contains(words).is_some());
+    }
     h.state_mut().finish();
 }
 
@@ -417,5 +415,99 @@ fn progress_is_kept_without_opening_field_notes_and_needs_no_folder() {
     pump(&mut h, |h| h.query_by_label("Dec 2026").is_some());
     h.get_by_label_contains("33 % out of focus");
     h.get_by_label("Size of the animal in the frame");
+    h.state_mut().finish();
+}
+
+/// The Close-up panel is over its line of words.
+fn closeup_middle(h: &Harness<'_, ImaiApp>) -> egui::Pos2 {
+    let words = h.get_by_label_contains("The face at").rect();
+    words.center_top() - egui::Vec2::new(0.0, 40.0)
+}
+
+#[test]
+fn the_close_up_is_moved_by_hand_for_the_whole_burst() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Card");
+    std::fs::create_dir_all(&root).unwrap();
+    // A burst of three, and a single photo ten seconds later.
+    for (i, ms) in [0, 100, 200, 10_000].into_iter().enumerate() {
+        let bytes = common::scene::taken_at(&photo("sharp", 3), ms);
+        std::fs::write(root.join(format!("DSC_{i:04}.JPG")), bytes).unwrap();
+    }
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = open(&root, settings.path());
+    all_scored(&mut h);
+    h.state_mut().viewer.as_mut().unwrap().go(0);
+    pump(&mut h, |h| {
+        h.query_by_label_contains("The face at").is_some()
+    });
+    let frames = |h: &Harness<'_, ImaiApp>| {
+        let v = h.state().viewer.as_ref().unwrap();
+        (v.analysis.burst_frames(0), v.hands.len())
+    };
+    let (burst, none) = frames(&h);
+    assert!(burst.len() > 1 && none == 0);
+    // Dragged: it follows, and stays there in every frame of the burst.
+    let at = closeup_middle(&h);
+    h.drag_at(at);
+    h.step();
+    h.hover_at(at + egui::Vec2::new(30.0, 20.0));
+    h.step();
+    h.drop_at(at + egui::Vec2::new(30.0, 20.0));
+    h.step();
+    h.step();
+    assert_eq!(frames(&h).1, burst.len());
+    h.get_by_label_contains("Where you put it");
+    h.state_mut().viewer.as_mut().unwrap().go(burst[1]);
+    h.step();
+    h.get_by_label_contains("Where you put it");
+    // The next burst finds its faces by itself.
+    let other = 3;
+    h.state_mut().viewer.as_mut().unwrap().go(other);
+    pump(&mut h, |h| {
+        h.query_by_label_contains("The face at").is_some()
+    });
+    h.state_mut().finish();
+}
+
+#[test]
+fn the_wheel_zooms_where_the_pointer_is() {
+    let (_tmp, root) = folder();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = open(&root, settings.path());
+    all_scored(&mut h);
+    let area = h.state().viewer.as_ref().unwrap().loupe_area.unwrap();
+    let at = area.center() + egui::Vec2::new(60.0, 30.0);
+    h.hover_at(at);
+    h.step();
+    let under = |h: &Harness<'_, ImaiApp>| {
+        let v = h.state().viewer.as_ref().unwrap();
+        let r = v.image_rect.unwrap();
+        let on = at - r.min;
+        ((on / r.size()).to_pos2(), v.zoom.scale)
+    };
+    let wheel = |h: &mut Harness<'_, ImaiApp>, y: f32| {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::Vec2::new(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        h.step();
+    };
+    let (before, fit) = under(&h);
+    assert_eq!(fit, None);
+    for _ in 0..3 {
+        wheel(&mut h, 1.0);
+    }
+    let (after, scale) = under(&h);
+    assert!(scale.is_some());
+    assert!(after.distance(before) < 0.05, "{before:?} {after:?}");
+    for _ in 0..4 {
+        wheel(&mut h, -1.0);
+    }
+    assert_eq!(under(&h).1, None, "the whole photo again");
     h.state_mut().finish();
 }

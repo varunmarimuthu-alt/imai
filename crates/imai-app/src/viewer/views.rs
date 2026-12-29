@@ -161,6 +161,7 @@ impl Viewer {
         } else {
             self.after(&frames)
         };
+        let next = self.onwards(next, &frames);
         let all = self.all_photos();
         self.apply_edits(edits, &all);
         for &j in &frames {
@@ -458,6 +459,10 @@ impl Viewer {
             let font = egui::FontId::proportional(if small { 10.0 } else { tokens::SIZE_SMALL });
             let compare = matches!(self.view, View::Compare { .. });
             let score = match (place.score, self.analysis.measured(photo.id)) {
+                _ if self.analysis.by_face => match self.quality(idx) {
+                    Some((s, _)) => s.to_string(),
+                    None => "–".to_owned(),
+                },
                 (Some(s), _) => match place.of_best {
                     Some(b) if compare && !small => format!("{s} · {b} % of best"),
                     _ => s.to_string(),

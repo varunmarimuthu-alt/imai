@@ -6,9 +6,9 @@
 use egui::{Align2, KeyboardShortcut, RichText, Ui, Vec2};
 
 use super::{
-    AUTOPICK, CHANGE_OUTPUT, CLEAR_FILTERS, FILTERS, FIRST_PASS, IMPORT, ImaiApp, LAST_PASS, NAMES,
-    NOTES, OPEN, PREFERENCES, REDO, SAVE, SEARCH, SHOW_OUTPUT, UNDO, ZOOM_50, ZOOM_100, ZOOM_200,
-    floating, keycap, section, shortcut_text, state_dot,
+    AUTOPICK, CHANGE_OUTPUT, CLEAR_FILTERS, FILTERS, FIRST_PASS, GO_BACK, IMPORT, ImaiApp,
+    LAST_PASS, NAMES, NOTES, OPEN, PREFERENCES, REDO, SAVE, SEARCH, SHOW_OUTPUT, UNDO, ZOOM_50,
+    ZOOM_100, ZOOM_200, floating, keycap, section, shortcut_text, state_dot,
 };
 use crate::theme::{self, UNIT, tokens};
 
@@ -83,6 +83,8 @@ fn columns(ctx: &egui::Context) -> [Vec<(&'static str, Vec<Row>)>; 3] {
                     t("E", "Focus peaking"),
                     t("H", "Clipping"),
                     t("I  Shift+H  /", "Info, Histogram, Close-up"),
+                    t("O", "Circles around face and eye"),
+                    s(&[GO_BACK], "Back to where you were culling"),
                     t("S", "Filmstrip"),
                     t("R", "This frame from the raw data"),
                     t("F11", "Full screen"),

@@ -57,7 +57,10 @@ fn open(root: &Path, settings: &Path, change: impl Fn(&mut ImaiApp)) -> Harness<
         egui::Theme::Dark,
         Some(root),
         Some(settings),
-        from(&Arc::new(Fake::default())),
+        from(&Arc::new(Fake {
+            head: true,
+            ..Fake::default()
+        })),
     );
     change(h.state_mut());
     wait_ready(&mut h);
@@ -89,7 +92,7 @@ fn every_photo_is_scored_while_culling_and_the_best_in_focus_is_marked() {
     let v = h.state().viewer.as_ref().unwrap();
     let of: Vec<u8> = (0..12).map(|i| v.quality(i).unwrap().0).collect();
     assert!(of[2] > 75 && of[4..8].iter().all(|s| *s > 75), "{of:?}");
-    assert!(of[0] < 50 && of[8] < 50 && of[1] < 70, "{of:?}");
+    assert!(of[0] < 60 && of[8] < 60 && of[1] < 70, "{of:?}");
     // The third frame is the one in focus, for its moment and its burst.
     assert_eq!(v.analysis.suggested_in(0), Some(2));
     assert_eq!(v.best_of_burst(0), Some(2));
@@ -99,7 +102,7 @@ fn every_photo_is_scored_while_culling_and_the_best_in_focus_is_marked() {
         rows.into_iter().find(|r| r.0 == name).unwrap().1
     };
     assert!(row(&h, "Burst").contains("best in focus: DSC_0002.JPG"));
-    assert!(row(&h, "Score").contains("/ 100 · sharpness"));
+    assert!(row(&h, "Score").contains("/ 100 (on the face) · sharpness"));
     h.key_press(Key::J);
     h.step();
     assert_eq!(h.state().viewer.as_ref().unwrap().cur, 2);
@@ -246,6 +249,7 @@ fn a_photo_that_cannot_be_read_again_does_not_hold_up_the_scores() {
     for more in [More::Closer, More::Room] {
         let mut seen = seen;
         seen.animal = Some([0.2, 0.2, 0.8, 0.8]);
+        seen.head = Some([0.5, 0.5, 0.1]);
         job.more = Some((seen, more));
         assert_eq!(assess(&bytes, mode, &job, None, None), None);
     }

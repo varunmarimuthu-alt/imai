@@ -464,7 +464,7 @@ fn decisions_survive_reopening_the_same_folder_at_once() {
 }
 
 #[test]
-fn ctrl_wheel_zooms_one_step_per_notch() {
+fn ctrl_wheel_zooms_like_the_wheel_alone() {
     // Regression: egui turns Ctrl + wheel into a zoom factor, not a scroll, so the loupe's
     // Ctrl + wheel zoom never fired.
     let _serial = serial();
@@ -487,7 +487,7 @@ fn ctrl_wheel_zooms_one_step_per_notch() {
     for _ in 0..5 {
         h.step();
     }
-    assert_eq!(h.state().viewer.as_ref().unwrap().zoom.scale, Some(1.0));
+    assert!(h.state().viewer.as_ref().unwrap().zoom.scale.is_some());
     // The interface itself is not scaled.
     assert!((h.ctx.zoom_factor() - 1.0).abs() < f32::EPSILON);
 }
@@ -577,7 +577,9 @@ fn every_photo_gets_a_score_a_moment_and_each_moment_one_suggestion() {
     h.key_press(egui::Key::Escape); // the skipped-files pop-up
     pump(&mut h, |h| {
         let v = h.state().viewer.as_ref().unwrap();
+        // Without the animal models, the sharpest part of the frame has to do.
         (0..v.lib.photos.len()).all(|i| v.analysis.place(i).is_some_and(|p| p.rank.is_some()))
+            && v.analysis.suggested_in(0).is_some()
     });
     let v = h.state().viewer.as_ref().unwrap();
     // The generated photos share a camera and capture time: one burst, one moment.

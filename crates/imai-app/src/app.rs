@@ -98,6 +98,7 @@ const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O)
 const IMPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::I);
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+const GO_BACK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Backspace);
 const REDO: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
 const REDO_Y: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
@@ -162,6 +163,7 @@ struct Icons {
     unmark: ImageSource<'static>,
     undo: ImageSource<'static>,
     mouse: ImageSource<'static>,
+    circles: ImageSource<'static>,
     zoom: ImageSource<'static>,
     info: ImageSource<'static>,
     histogram: ImageSource<'static>,
@@ -180,6 +182,7 @@ impl Icons {
             unmark: brand_icon!("unmark"),
             undo: brand_icon!("undo"),
             mouse: brand_icon!("mouse"),
+            circles: brand_icon!("face-circles"),
             zoom: brand_icon!("search"),
             info: brand_icon!("info"),
             histogram: brand_icon!("histogram"),
@@ -560,12 +563,14 @@ impl ImaiApp {
         let asks = self.asks_how_to_cull();
         if let Some(v) = &mut self.viewer {
             v.mouse_culls = self.settings.mouse_cull;
+            v.circles = self.settings.face_circles;
             v.by_group = self.settings.cull_by == Some(crate::settings::CullBy::Groups);
             v.burst_gap = self.settings.burst_gap.clamp(
                 *imai_vision::bursts::BURST_GAP_RANGE.start(),
                 *imai_vision::bursts::BURST_GAP_RANGE.end(),
             );
             v.analysis.suggest = self.settings.first_pass;
+            v.analysis.by_face = v.notes.no_finder.is_none();
             v.peaking_colour = self.settings.peaking_colour.rgb();
             v.peaking_threshold = self.settings.peaking_sensitivity.threshold();
             let soft_last = self.settings.first_pass && self.settings.first_pass_rejects;
@@ -1053,6 +1058,7 @@ impl eframe::App for ImaiApp {
         self.draw_search(&ctx);
         self.draw_finish(&ctx);
         self.draw_how_to_cull(&ctx);
+        self.draw_passed_over(&ctx);
         self.poll_scores(&ctx);
         self.draw_autopick(&ctx);
         if self.show_filters {

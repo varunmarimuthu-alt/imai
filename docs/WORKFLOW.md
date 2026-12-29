@@ -99,13 +99,14 @@ Z 8 files: 1.4 ms per file to open, inspect and make a thumbnail.
   It comes before the question how to cull; nothing is decided while it is open.
 - **With the mouse** (M; off at first; also in the toolbar, Options and Settings): on the photo a left click
   picks and a right click rejects, then the next photo as with the keys. In Compare, Survey and Burst the
-  frame clicked on is decided and nothing moves. The wheel button zooms, dragging pans. A click counts only for
+  frame clicked on is decided and nothing moves. The wheel zooms at the pointer, its button goes to 100 % and back, dragging pans. A click counts only for
   the photo that was on screen when the button went down, not when it closes a menu, brings Imai to the
   front, or while a window is open over the photo; nor in a photo's first 0.15 seconds, so a double click decides one.
 - **All photos, or group by group** (G; asked once, with the first folder; also in Options and Settings).
-  A group is a burst, by the burst gap in Settings, or a single shot. The open group's frames are in the
-  filmstrip, every other group is one stack. A decision goes to the next undecided frame of the group,
-  then to its earlier ones, then to the next group with something undecided, at its starred frame. J
+  A group is a burst, by the burst gap in Settings, or a single shot. Every photo is in the
+  filmstrip, under the heading of its group, the open one lit up. A decision goes to the next undecided frame of the group,
+  then to its earlier ones, then to the next group with something undecided, at its first such frame. At the last photo Imai tells what was
+  passed over and, if wanted, brings it up photo by photo. J
   goes to the star, K keeps it and rejects the rest of the group (one undo; never frames a filter hides), Page Down and Page Up change group.
 - **Undo and redo** (Ctrl+Z; Ctrl+Shift+Z or Ctrl+Y) for single marks and for batches ("mark all
   shown"), up to 1,000 steps. Undo shows the photo it changed.

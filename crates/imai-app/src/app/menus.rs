@@ -10,13 +10,17 @@ use egui::{
 use imai_cull::book::Edit;
 
 use super::{
-    AUTOPICK, CHANGE_OUTPUT, FILTERS, FIRST_PASS, IMPORT, ImaiApp, LAST_PASS, MOTIONS, NAMES,
-    NOTES, OPEN, PREFERENCES, QUIT, SAVE, SEARCH, SHOW_OUTPUT, THEMES, UNDO, grid, shortcut_text,
+    AUTOPICK, CHANGE_OUTPUT, FILTERS, FIRST_PASS, GO_BACK, IMPORT, ImaiApp, LAST_PASS, MOTIONS,
+    NAMES, NOTES, OPEN, PREFERENCES, QUIT, SAVE, SEARCH, SHOW_OUTPUT, THEMES, UNDO, grid,
+    shortcut_text,
 };
 use crate::picker::Purpose;
 use crate::session::{self, Decision, Filter, Label};
 use crate::theme::{self, UNIT, tokens};
 use crate::viewer::{PANELS, Viewer};
+
+/// Its button, at the top.
+const BACK: &str = "← Back to where you were";
 
 impl ImaiApp {
     /// The menu bar: File, Options, Preferences, About.
@@ -47,6 +51,8 @@ impl ImaiApp {
                     ui.menu_button("Options", |ui| self.options_menu(ui, &ctx));
                     ui.menu_button("Preferences", |ui| self.preferences_menu(ui, &ctx));
                     ui.menu_button("About", |ui| self.about_menu(ui));
+                    ui.add_space(3.0 * UNIT);
+                    self.back_button(ui);
                 });
             });
     }
@@ -396,7 +402,7 @@ impl ImaiApp {
                         Self::marks_row(ui, v, &p);
                         ui.separator();
                         // Without the panel and settings buttons on the right.
-                        let right = if tight { 22.0 } else { 32.0 };
+                        let right = if tight { 25.0 } else { 35.0 };
                         let room = ui.available_width() - right * UNIT;
                         Self::filter_row(ui, v, &p, room);
                     }
@@ -427,9 +433,40 @@ impl ImaiApp {
                                 self.toggle_panel(name);
                             }
                         }
+                        let on = self.settings.face_circles;
+                        let words = "Circles around the face and eye in the Close-up (O)";
+                        if Self::icon_button(ui, &self.icons.circles, words, true, on).clicked() {
+                            self.settings.face_circles = !on;
+                        }
                     });
                 });
             });
+    }
+
+    /// Back to the photo being culled, after a look at another one.
+    fn back_button(&mut self, ui: &mut Ui) {
+        let Some(v) = &mut self.viewer else { return };
+        let name = v.back().map(|p| p.name.clone());
+        let words = RichText::new(BACK).strong();
+        let button = if name.is_some() {
+            let p = theme::current(ui.ctx());
+            Button::new(words.color(theme::on_accent(&p)))
+                .fill(p.accent)
+                .min_size(Vec2::new(24.0 * UNIT, 0.0))
+        } else {
+            Button::new(words)
+        };
+        let tip = name.as_ref().map_or_else(
+            || "After you click another photo, this takes you back".to_owned(),
+            |n| {
+                let key = shortcut_text(ui.ctx(), &GO_BACK);
+                format!("Back to {n}, where you were culling ({key})")
+            },
+        );
+        let r = ui.add_enabled(name.is_some(), button);
+        if r.on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
+            v.go_back();
+        }
     }
 
     /// The current photo's stars (click to set, click the same star to clear) and labels.

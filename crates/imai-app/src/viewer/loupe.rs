@@ -3,8 +3,6 @@
 
 //! The photo itself.
 
-use std::time::{Duration, Instant};
-
 use egui::epaint::{CornerRadius, Stroke};
 use egui::{Color32, Pos2, Rect, Sense, Ui, Vec2};
 
@@ -12,6 +10,24 @@ use super::{Viewer, filmstrip::edge_grip, views, zoom::Zoom};
 use crate::decoder::CARD_REMOVED;
 use crate::pipeline::Level;
 use crate::theme::{self, UNIT, tokens};
+
+/// How much one notch of the wheel zooms.
+const ZOOM_STEP: f32 = 1.25;
+/// The most the wheel zooms in.
+const ZOOM_MOST: f32 = 4.0;
+
+/// How many notches the wheel turned, up counted as more. Touchpads send parts of one.
+fn wheel_steps(events: &[egui::Event]) -> f32 {
+    let one = |e: &egui::Event| match e {
+        egui::Event::MouseWheel { unit, delta, .. } => match unit {
+            egui::MouseWheelUnit::Point => delta.y / 50.0,
+            egui::MouseWheelUnit::Line => delta.y,
+            egui::MouseWheelUnit::Page => delta.y * 4.0,
+        },
+        _ => 0.0,
+    };
+    events.iter().map(one).sum::<f32>().clamp(-4.0, 4.0)
+}
 
 impl Viewer {
     /// The loupe: the current photo at fit or zoomed, with the focus box.
@@ -165,37 +181,27 @@ impl Viewer {
                 };
             }
         }
-        // Ctrl + wheel: zoom at the cursor between fit, 100 % and 200 %. egui turns Ctrl +
-        // wheel into a zoom factor, never a scroll, so read the wheel events themselves; one
-        // step per notch (a touchpad sends many small events: at most one step per 200 ms).
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-        let wheel_zoom: f32 = ui.input(|i| {
-            i.events
-                .iter()
-                .filter_map(|e| match e {
-                    egui::Event::MouseWheel {
-                        delta, modifiers, ..
-                    } if modifiers.command => Some(delta.y),
-                    _ => None,
-                })
-                .sum()
-        });
-        let cooled = self
-            .last_wheel_zoom
-            .is_none_or(|t| t.elapsed() > Duration::from_millis(200));
-        if response.hovered() && wheel_zoom.abs() > 0.0 {
-            if cooled && let Some(pos) = response.hover_pos() {
-                self.last_wheel_zoom = Some(Instant::now());
-                let at = (pos - img_rect.min) / scale_pts;
-                let before = self.zoom.scale;
-                self.zoom_step(wheel_zoom > 0.0);
-                if before.is_none() && self.zoom.scale.is_some() {
-                    self.zoom.center = at;
+        // The wheel zooms at the pointer, from the whole photo to 400 %, with Ctrl or without
+        // (egui turns Ctrl + wheel into a zoom factor, so the wheel events themselves are read).
+        // Once zoomed in, dragging moves the photo.
+        if let Some(pos) = response.hover_pos().filter(|_| response.hovered()) {
+            let by = ui.input(|i| wheel_steps(&i.events));
+            if by.abs() > 0.0 {
+                let fit = (view.width() / full.x).min(view.height() / full.y).min(4.0) * ppp;
+                let now = self.zoom.scale.unwrap_or(fit);
+                let to = (now * ZOOM_STEP.powf(by)).min(ZOOM_MOST.max(fit));
+                if to <= fit * 1.02 {
+                    self.zoom.scale = None;
+                } else {
+                    // What is under the pointer stays there.
+                    let at = (pos - img_rect.min) / scale_pts;
+                    self.zoom = Zoom {
+                        scale: Some(to),
+                        center: at - (pos - view.center()) / (to / ppp),
+                    };
                 }
+                ui.ctx().request_repaint();
             }
-        } else if response.hovered() && self.zoom.scale.is_some() && scroll.abs() > 0.0 {
-            let d = ui.input(|i| i.smooth_scroll_delta);
-            self.zoom.center -= d / scale_pts;
         }
         let label = match (peek, self.zoom.scale) {
             (true, _) => Some("100 % (Space)".to_owned()),

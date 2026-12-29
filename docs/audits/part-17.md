@@ -178,6 +178,28 @@ read in parts give the same headers and pictures as read whole (1.2 to 2.1 MB of
 | The keepers folder could be brought up to date before the capture times were read, which is what tells such photos apart | It waits for them | the replay |
 | Tests that count frames failed on a busy Linux machine | They allow for a worker asking for a frame | `ui`, `screenshots` |
 
+### The update after the first real cull (30 December, the owner's list of ten and one more)
+
+Measured on his 629 decisions. Before: the frame called best was one he had rejected in 12 of 23 bursts, and 272 of 454 rejects
+were called sharp. The cause, seen on 74 of his frames: the measure took in the ground around the head, and a small head was judged
+on a picture a quarter of the size.
+
+| Asked | Now | Test |
+| --- | --- | --- |
+| Sharpness and best of burst are wrong; say nothing if unsure | `clarity::head`: full size, the head alone, told from its surroundings by colour. On 17 frames kept aside, the 6 he kept read 0.36 and more, 10 of his 11 rejects 0.32 and less; the other one is sharp. A star needs a sharp face and a lead of 0.03 | `a_soft_head_on_sharp_ground_is_soft`, `every_photo_is_scored_while_culling_and_the_best_in_focus_is_marked` |
+| Close-up on the face; drag; click to zoom there; kept for the burst | Done | `the_close_up_shows_the_face_wherever_the_camera_focused`, `the_close_up_is_moved_by_hand_for_the_whole_burst` |
+| Thin yellow circles, with a switch | Done; not where the finder is unsure and saw no eye | looked at on his burst |
+| Wheel zoom | Done | `the_wheel_zooms_where_the_pointer_is` |
+| A way back; skipped photos | Done | `the_way_back_leads_to_the_photo_being_culled`, `what_was_passed_over_is_told_at_the_end_and_comes_up_on_request` |
+| Clearer bursts; the photo in view bigger | Every photo in the filmstrip, headings, no stacks | `a_group_is_decided_and_the_next_begins_at_its_first`, looked at |
+
+- Decisions learned from before are measured anew: the old numbers mean something else (`taste.rs`, `MEASURE`).
+- "Learned as it goes" for the circles is not there yet. Where the user moves the Close-up is written to the culling log, on his
+  computer only, so the finder can be taught from it.
+- Risks: the limits were set on one eagle and looked at on five other birds (12 photos); other cameras and mammals were not tried.
+  Every photo is now looked at in full size in the background, which takes longer: the burst in view comes first.
+- A photo without a face has no score and no star. Autopick leaves it to the user.
+
 ## Risks
 
 - What is learned rests on what Imai measures. Someone who keeps photos for pose or rarity will see it stay unsure, which it says.

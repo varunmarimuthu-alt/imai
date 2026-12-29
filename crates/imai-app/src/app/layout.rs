@@ -143,7 +143,7 @@ impl ImaiApp {
             .exact_size(height)
             .show(ui, |ui| {
                 if let Some(i) = v.filmstrip(ui, reduced) {
-                    v.go(i);
+                    v.go_aside(i);
                 }
             });
         let r = shown.response.rect;

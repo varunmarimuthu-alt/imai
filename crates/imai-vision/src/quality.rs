@@ -188,6 +188,21 @@ impl Parts {
     }
 }
 
+/// The sharpness part of a face read this clear at full size ([`crate::clarity::head`]): what
+/// can be called sharp starts at 68.
+pub fn face(clear: f32) -> u8 {
+    whole(along(
+        &[
+            (0.10, 0.0),
+            (0.24, 40.0),
+            (0.29, 68.0),
+            (0.36, 88.0),
+            (0.43, 100.0),
+        ],
+        clear,
+    ))
+}
+
 /// How the photographer's picks of one moment differ from its rejects: mean part by mean part,
 /// each -1 to 1. A part that could not be told on both sides counts as alike. `None` without
 /// both picks and rejects.

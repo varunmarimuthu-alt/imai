@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Culling group by group. A group is a burst (photos taken within the burst gap of each other),
-//! or a single shot. The filmstrip shows the frames of the group in hand and one stack for each
-//! other group, so that what comes next is in sight; once every frame of a group is decided, the
-//! next group opens by itself, at its best frame.
+//! or a single shot. The filmstrip shows every photo, the group in hand lit and each group under
+//! its own heading; once every frame of a group is decided, the next group begins, at its first
+//! frame.
 
 use std::ops::Range;
 
@@ -25,15 +25,34 @@ pub struct GroupPlace {
     pub photos: usize,
 }
 
-/// A group that is not open, as the filmstrip shows it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Stack {
-    /// Its photos.
-    pub photos: usize,
-    /// Those without a decision.
+/// A group as the filmstrip heads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Heading {
+    /// Its places in the filmstrip.
+    pub at: Range<usize>,
+    /// Its photos without a decision.
     pub open: usize,
-    /// Those picked.
+    /// Its picked photos.
     pub picked: usize,
+    /// The photo shown is in it.
+    pub here: bool,
+}
+
+impl Heading {
+    /// In words: "Burst of 24 · 5 left".
+    pub fn text(&self) -> String {
+        let n = self.at.len();
+        let what = if n == 1 {
+            "Single".to_owned()
+        } else {
+            format!("Burst of {n}")
+        };
+        match self.open {
+            0 => format!("{what} · {} kept", self.picked),
+            o if o == n => what,
+            o => format!("{what} · {o} left"),
+        }
+    }
 }
 
 impl Viewer {
@@ -76,18 +95,15 @@ impl Viewer {
             })
     }
 
-    /// The photo a group opens at: its best if that is not decided, else the first that is not.
+    /// The photo a group begins with: its first without a decision, so that none is passed over.
     fn entry(&self, frames: &[usize]) -> Option<usize> {
-        let first = *frames.first()?;
-        let star = self.star(first).filter(|s| frames.contains(s));
-        star.filter(|&s| self.is_open(s))
-            .or_else(|| frames.iter().copied().find(|&i| self.is_open(i)))
-            .or(star)
-            .or(Some(first))
+        let open = frames.iter().copied().find(|&i| self.is_open(i));
+        open.or_else(|| frames.first().copied())
     }
 
     /// Where to go once `done` are decided: the next open frame of this group, then its earlier
-    /// ones, then the next group with something open. `None` when everything is decided.
+    /// ones, then the next group with something open. `None` at the end; what was passed over in
+    /// earlier groups is told then ([`Self::onwards`]).
     pub(super) fn after_in_groups(&mut self, done: &[usize]) -> Option<usize> {
         let groups = self.groups();
         let here = self.group_here(&groups);
@@ -99,8 +115,7 @@ impl Viewer {
         if let Some(&i) = after.chain(frames).find(|&&i| open(i)) {
             return Some(i);
         }
-        let others = groups[here + 1..].iter().chain(&groups[..here]);
-        for r in others {
+        for r in &groups[here + 1..] {
             let frames = &order[r.clone()];
             if frames.iter().any(|&i| open(i)) {
                 return self.entry(frames);
@@ -151,45 +166,31 @@ impl Viewer {
         })
     }
 
-    /// What the filmstrip shows: photos, and for each closed group of several one photo with
-    /// what stands behind it. Also which group is open.
-    pub fn strip(&mut self) -> (Vec<(usize, Option<Stack>)>, usize) {
-        let order = self.order().to_vec();
+    /// The groups as the filmstrip heads them; none unless culling group by group.
+    pub fn headings(&mut self) -> Vec<Heading> {
         if !self.by_group {
-            return (order.into_iter().map(|i| (i, None)).collect(), 0);
+            return Vec::new();
         }
         let groups = self.groups();
         let here = self.group_here(&groups);
-        let mut out = Vec::new();
-        for (g, r) in groups.iter().enumerate() {
-            let frames = &order[r.clone()];
-            if g == here || frames.len() < 2 {
-                out.extend(frames.iter().map(|&i| (i, None)));
-                continue;
-            }
-            let mut stack = Stack {
-                photos: frames.len(),
-                ..Stack::default()
+        let order = self.order().to_vec();
+        let mut out = Vec::with_capacity(groups.len());
+        for (g, at) in groups.into_iter().enumerate() {
+            let mut heading = Heading {
+                here: g == here,
+                ..Heading::default()
             };
-            let mut kept = None;
-            for &i in frames {
+            for &i in &order[at.clone()] {
                 let photo = self.lib.photos.get(i);
-                match photo.and_then(|p| self.cull.marks(p).decision) {
-                    Some(Decision::Pick) => {
-                        stack.picked += 1;
-                        kept = kept.or(Some(i));
-                    }
+                match photo.and_then(|p| self.cull.decision(p)) {
+                    Some(Decision::Pick) => heading.picked += 1,
                     Some(Decision::Reject) => {}
-                    None => stack.open += 1,
+                    None => heading.open += 1,
                 }
             }
-            // Once decided, what was kept of it is shown; before that, its best.
-            let front = kept.filter(|_| stack.open == 0);
-            let front = front
-                .or_else(|| self.star(frames[0]).filter(|s| frames.contains(s)))
-                .unwrap_or(frames[0]);
-            out.push((front, Some(stack)));
+            heading.at = at;
+            out.push(heading);
         }
-        (out, here + 1)
+        out
     }
 }

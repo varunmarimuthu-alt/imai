@@ -143,9 +143,12 @@ impl Viewer {
                 "behaviour": a.and_then(|a| a.doing).map(crate::finder::doing_text),
                 "on_face": a.map(|a| a.on_head),
                 "face": a.and_then(|a| a.head).map(|h| h.map(short)),
+                "face_sure": a.map(|a| short(a.head_sure)),
                 "animal": a.and_then(|a| a.animal).map(|b| b.map(short)),
                 "focus": a.and_then(|a| a.focus).map(short),
-                "focus_full_size": a.and_then(|a| a.closer).map(short),
+                "face_clear": a.and_then(|a| a.closer).map(short),
+                // Where the user put the Close-up, to teach Imai where faces are.
+                "centred_at": self.hands.get(&p.id).map(|v| [v.x, v.y].map(short)),
                 "raw_read": a.and_then(|a| a.room).map(|r| r.1),
                 "moment": place.map(|p| p.moment),
                 "rank": place.and_then(|p| p.rank),

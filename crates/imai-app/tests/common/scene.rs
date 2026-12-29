@@ -10,8 +10,8 @@ use imai_raw::fixtures::{Endian, Spec, Val, tiff, with_exif};
 const W: usize = 640;
 const H: usize = 480;
 
-/// Slanted blocks of random grey; the middle half, where the pretend animal is found, smeared
-/// or out of focus.
+/// Slanted blocks of random grey; the middle half, where the pretend animal is found, and a little
+/// more above and to its left, where its pretend head can be, smeared or out of focus.
 pub(crate) fn photo(spoil: &str, seed: u32) -> Vec<u8> {
     let mut s = seed;
     let mut next = || {
@@ -34,7 +34,7 @@ pub(crate) fn photo(spoil: &str, seed: u32) -> Vec<u8> {
     let mut rgb = Vec::with_capacity(W * H * 3);
     for y in 0..H {
         for x in 0..W {
-            let animal = (W / 4..W * 3 / 4).contains(&x) && (H / 4..H * 3 / 4).contains(&y);
+            let animal = (W * 3 / 16..W * 3 / 4).contains(&x) && (H / 8..H * 3 / 4).contains(&y);
             let v = if animal {
                 let sum: f32 = around
                     .iter()

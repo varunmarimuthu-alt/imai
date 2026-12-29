@@ -134,6 +134,7 @@ impl Viewer {
         let place = self.analysis.place(self.cur).cloned().unwrap_or_default();
         let measured = self.analysis.measured(photo.id);
         let sharp = match (place.score, measured) {
+            _ if self.analysis.by_face => self.face_in_words(self.cur).to_owned(),
             (Some(s), Some(Some(mm))) => {
                 let at = if mm.focus.is_some() {
                     "at the focus point"
@@ -178,6 +179,11 @@ impl Viewer {
             let pos = frames.iter().position(|&j| j == self.cur).unwrap_or(0) + 1;
             let n = frames.len();
             let rank = match (place.rank, place.of_best) {
+                _ if self.analysis.by_face && place.clear.is_none() => "comparing…".to_owned(),
+                _ if self.analysis.by_face && place.clear == Some(0.0) => {
+                    "no face to compare".to_owned()
+                }
+                _ if self.analysis.by_face => self.analysis.beside_the_best(self.cur).to_owned(),
                 (Some(1), _) => "the sharpest".to_owned(),
                 (Some(r), Some(b)) => format!("{} sharpest · {b} % of the best", ordinal(r)),
                 (Some(r), None) => format!("{} sharpest", ordinal(r)),
