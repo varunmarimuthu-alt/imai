@@ -74,7 +74,7 @@ fn a_folder_with_no_photos_at_all_says_so() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(tmp.path().join("a/b")).unwrap();
     let mut h = harness(egui::Theme::Dark, Some(tmp.path()), None);
-    pump(&mut h, |h| has(h, "No photos in this folder"));
+    pump(&mut h, |h| has(h, "No RAW files in this folder"));
     click(&mut h, "Choose another folder…");
     assert!(h.state().picker_purpose().is_some());
 }
@@ -357,4 +357,53 @@ fn the_card_is_only_ever_looked_at() {
     assert!(!has(&h, "New folder"));
     assert!(!has(&h, "Rename"));
     drop(f);
+}
+
+/// As Imai starts for the user: no test's own settings.
+fn as_installed(open: &Path) -> Harness<'static, ImaiApp> {
+    let options = imai_app::app::AppOptions {
+        reduced_motion: true,
+        open: Some(open.to_path_buf()),
+        splash: true,
+        ..imai_app::app::AppOptions::default()
+    };
+    Harness::builder()
+        .with_size([1280.0, 800.0])
+        .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()))
+}
+
+/// Imai culls RAW files: a JPEG is never a photo to pick, with a RAW of its name or without.
+#[test]
+fn only_raw_files_are_culled() {
+    let f = make_folder(30);
+    let mut h = as_installed(&f.root);
+    wait_ready(&mut h);
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(v.lib.photos.len(), f.photos - f.pre_capture);
+    let raw = |p: &imai_app::library::Photo| p.kind == imai_app::library::Kind::Raw;
+    assert!(v.lib.photos.iter().all(raw));
+
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("A.JPG"), imai_raw::fixtures::jpeg(64, 48)).unwrap();
+    let mut h = as_installed(tmp.path());
+    pump(&mut h, |h| has(h, "No RAW files in this folder"));
+    assert!(h.state().viewer.as_ref().unwrap().lib.photos.is_empty());
+}
+
+#[test]
+fn the_splash_names_its_maker_and_goes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = as_installed(tmp.path());
+    h.step();
+    assert!(has(&h, "Built for personal use by Varun Marimuthu"));
+    pump(&mut h, |h| {
+        !has(h, "Built for personal use by Varun Marimuthu")
+    });
+    // Or at once, at a key.
+    let mut h = as_installed(tmp.path());
+    h.step();
+    h.key_press(Key::Space);
+    h.step();
+    h.step();
+    assert!(!has(&h, "Built for personal use by Varun Marimuthu"));
 }

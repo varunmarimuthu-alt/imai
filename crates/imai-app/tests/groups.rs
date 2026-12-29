@@ -159,6 +159,7 @@ fn the_first_folder_asks_how_to_cull_once() {
     let tmp = folder();
     for (choice, by) in [("Group by group", CullBy::Groups), ("", CullBy::All)] {
         let options = AppOptions {
+            jpeg_photos: true,
             ask_first: true,
             open: Some(tmp.path().to_path_buf()),
             ..AppOptions::default()

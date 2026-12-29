@@ -147,7 +147,9 @@ impl ImaiApp {
             self.show_cheatsheet = !self.show_cheatsheet;
         }
         // Settings cover the photo and everything about it; while the folder is read there is none.
-        if self.show_settings || self.is_reading() {
+        // A key pressed as the reading ends was not about the photo that comes up.
+        let unseen = std::mem::take(&mut self.reading_shown);
+        if self.show_settings || self.is_reading() || unseen {
             return;
         }
         // Panels: I Info, Shift+H Histogram, / Close-up (Imai 1's keys).

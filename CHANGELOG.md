@@ -64,8 +64,11 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   you can stop at any time. Needs the full package with the species models inside.
 - **A folder with a folder for each day opens with all its photos.** Opening the folder an import had filled showed
   nothing, and called Imai's own two lists "skipped files". Photos in the folders inside are now found by themselves.
-- **Only the RAW file of a pick is copied.** The camera's JPEG of the same photo used to go with it, so the keepers folder
-  held a JPEG beside every NEF. It stays behind now, unless *Copy the camera's JPEG beside each RAW too* is on in Settings.
+- **RAW files only.** A JPEG is never shown as a photo to cull, with a RAW of its name or without one, and only the RAW file
+  of a pick is copied: the camera's JPEG used to go with it, so the keepers folder held a JPEG beside every NEF. JPEGs Imai
+  copied there before are taken out when the folder is opened again, as long as the original is still in the folder you cull
+  and nobody has changed the copy. Pre-capture bursts, which the camera saves as JPEG only, can be shown from Settings.
+- **A splash while Imai starts**, with its maker's name, which is in About too.
 - **No false alarm above the histogram.** For Nikon's High Efficiency files, whose RAW data Imai cannot open, it said
   *Embedded JPEG (RAW could not be read)* in orange, as if a JPEG were being culled. It says now that the photo is the RAW
   file, seen through the preview inside it.

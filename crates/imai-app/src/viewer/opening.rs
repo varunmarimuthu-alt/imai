@@ -58,7 +58,8 @@ fn read_folder(
         })
     };
     let lib = read(recursive)?;
-    if recursive || !lib.photos.is_empty() || !lib.hidden.is_empty() {
+    let raw_only = standalone == StandaloneJpegs::Off;
+    if recursive || !lib.photos.is_empty() || !(raw_only || lib.hidden.is_empty()) {
         return Ok((lib, false));
     }
     let deep = read(true)?;

@@ -313,7 +313,8 @@ impl ImaiApp {
 
     fn photo_settings(ui: &mut Ui, p: &Palette, s: &mut Settings) {
         section(ui, p, "Photos");
-        ui.label("Standalone JPEGs");
+        ui.label("Show JPEGs that have no RAW file")
+            .on_hover_text("Imai culls RAW files. The Z 8 saves pre-capture bursts as JPEG only.");
         ui.horizontal(|ui| {
             for v in [
                 StandaloneJpegs::All,

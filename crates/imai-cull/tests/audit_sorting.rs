@@ -224,7 +224,7 @@ fn with_jpegs() -> imai_cull::ledger::SessionSettings {
 }
 
 /// Imai picks RAW files (29 December 2026): the camera's JPEG of a pick stays where it is, unless
-/// the user asks for it. One copied before stays too.
+/// the user asks for it, and one copied before is taken out again.
 #[test]
 fn only_the_raw_of_a_pick_is_copied() {
     let t = tempfile::tempdir().unwrap();
@@ -259,7 +259,22 @@ fn only_the_raw_of_a_pick_is_copied() {
     assert_eq!(there(), [true; 3]);
     l.set_settings(SessionSettings::default());
     l.reconcile(&w, &src);
-    assert_eq!(there(), [true; 3], "nothing is taken away");
+    assert_eq!(there(), [true, false, true], "the keepers are RAW files");
+    // The user's own work on a copy is never taken away, nor the only copy there is.
+    l.set_settings(with_jpegs());
+    l.reconcile(&w, &src);
+    std::fs::write(t.path().join("out/Picks/A.JPG"), "retouched").unwrap();
+    l.set_settings(SessionSettings::default());
+    l.reconcile(&w, &src);
+    assert_eq!(there(), [true; 3], "retouched");
+    std::fs::remove_file(t.path().join("out/Picks/A.JPG")).unwrap();
+    l.set_settings(with_jpegs());
+    l.reconcile(&w, &src);
+    std::fs::rename(card.join("A.JPG"), card.join("moved")).unwrap();
+    l.set_settings(SessionSettings::default());
+    l.reconcile(&w, &src);
+    assert_eq!(there(), [true; 3], "the original is gone");
+    assert_eq!(std::fs::read(card.join("moved")).unwrap(), b"jpeg");
     l.set_marks(&src, Marks::default());
     l.reconcile(&w, &src);
     assert_eq!(

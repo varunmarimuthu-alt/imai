@@ -148,16 +148,21 @@ This takes back *Import and start culling* and *Open card*, made the same night.
 
 ### "Only the JPEGs are being picked" (29 December, reported by the owner while culling)
 
-His record: 2,870 photos open and 629 decided, every one a NEF; no failed copy in the log. Two things said otherwise: the
-camera's JPEG was copied after each NEF, so its name was the last on the status line and it lay beside the NEF, and the
-histogram said *Embedded JPEG (RAW could not be read)* for every one of his High Efficiency★ files (seen on 12 of his NEFs).
+His keepers folder was read, with his leave: 175 picks, 175 NEFs of the full size, and 175 JPEGs. Every pick was a NEF, but the
+camera's JPEG was copied after each, so its name was the last on the status line, and a viewer of pictures shows only the
+JPEGs. The histogram also said *Embedded JPEG (RAW could not be read)* for every one of his High Efficiency files (seen on
+12 of his NEFs). His decision: RAW files only.
 
 | Now | Test |
 | --- | --- |
-| Only the RAW is copied; the JPEG is a setting, off | `only_the_raw_of_a_pick_is_copied`, the viewer's and the end-to-end test |
+| A JPEG is never a photo to cull, with a RAW or without | `only_raw_files_are_culled` |
+| Only the RAW is copied; Imai's JPEG copies are taken out, never one that was changed or whose original is gone | `only_the_raw_of_a_pick_is_copied`, the viewer's and the end-to-end test |
 | The histogram names the RAW file, in a quiet colour | read, and on his NEFs |
+| A key pressed as the reading of a folder ends decides nothing (found by the Windows build) | `photos_are_shown_once_the_folder_is_read` |
+| Splash and maker's name | `the_splash_names_its_maker_and_goes` |
 
-- JPEGs copied before this stay in the keepers folder: they are the user's to remove.
+- CLAUDE.md rule 4 holds: only `GuardedWriter::remove_own` removes, only what Imai copied, only with the recorded hash.
+- Pre-capture bursts are JPEG only and so are not shown any more unless Settings says so. The owner was told.
 
 ## Risks
 

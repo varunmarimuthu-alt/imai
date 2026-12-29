@@ -54,6 +54,7 @@ fn build(
     settings: Option<&Path>,
 ) -> Harness<'static, ImaiApp> {
     let options = AppOptions {
+        jpeg_photos: true,
         reduced_motion: true,
         settings_dir: settings.map(Path::to_path_buf),
         available_memory: 2 << 30,
@@ -472,6 +473,7 @@ fn screenshots_of_naming() {
         }
         let fake = Arc::new(models::Fake::default());
         let options = AppOptions {
+            jpeg_photos: true,
             reduced_motion: true,
             available_memory: 2 << 30,
             open: Some(root),
@@ -556,6 +558,7 @@ fn showcase() {
         .map_or_else(|| temporary.path().to_path_buf(), PathBuf::from);
     let out = tempfile::tempdir().unwrap();
     let options = AppOptions {
+        jpeg_photos: true,
         reduced_motion: true,
         settings_dir: Some(settings),
         available_memory: 2 << 30,
@@ -689,6 +692,7 @@ fn showcase_groups() {
     };
     let settings = tempfile::tempdir().unwrap();
     let options = AppOptions {
+        jpeg_photos: true,
         reduced_motion: true,
         settings_dir: Some(settings.path().to_path_buf()),
         available_memory: 2 << 30,
@@ -746,6 +750,7 @@ fn showcase_window_sizes() {
     };
     let settings = tempfile::tempdir().unwrap();
     let options = AppOptions {
+        jpeg_photos: true,
         reduced_motion: true,
         settings_dir: Some(settings.path().to_path_buf()),
         available_memory: 2 << 30,
@@ -802,6 +807,7 @@ fn showcase_search() {
     };
     let settings = tempfile::tempdir().unwrap();
     let options = AppOptions {
+        jpeg_photos: true,
         reduced_motion: true,
         settings_dir: Some(settings.path().to_path_buf()),
         available_memory: 2 << 30,
@@ -837,6 +843,7 @@ fn the_question_at_the_end() {
     let settings = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let options = AppOptions {
+        jpeg_photos: true,
         reduced_motion: true,
         settings_dir: Some(settings.path().to_path_buf()),
         available_memory: 2 << 30,

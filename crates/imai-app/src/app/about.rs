@@ -70,6 +70,8 @@ impl ImaiApp {
                     RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION"))).color(p.text2),
                 );
                 ui.label(RichText::new("Cull RAW in the blink of an eye").color(p.text2));
+                ui.add_space(UNIT);
+                ui.label("Built by Varun Marimuthu");
             });
             section(ui, &p, "Licence");
             ui.label(

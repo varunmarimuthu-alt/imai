@@ -7,8 +7,8 @@
 //!   sidecar (copied with it, never shown on its own).
 //! - Every other JPEG is a **standalone** photo, so pre-release capture bursts (which the camera
 //!   saves as JPEG) are always there, in time order with the RAWs, with a JPEG badge and a
-//!   Pre-capture badge when the file says so. The setting [`StandaloneJpegs`] can limit them to
-//!   pre-capture frames or hide them.
+//!   Pre-capture badge when the file says so, if the setting [`StandaloneJpegs`] says so. It is
+//!   off unless changed: Imai culls RAW files.
 //! - Anything else (videos, sidecars, documents) is left out without a word. Only a photo or a
 //!   folder that cannot be read is told of.
 //!
@@ -26,10 +26,10 @@ pub enum StandaloneJpegs {
     /// Every standalone JPEG.
     All,
     /// Only frames the camera marks as pre-release capture (which it saves as JPEG only), and
-    /// all of them in a folder without a single RAW. Imai culls RAW files.
-    #[default]
+    /// all of them in a folder without a single RAW.
     PreCaptureOnly,
-    /// None.
+    /// None: Imai culls RAW files, and a JPEG is never a photo of its own.
+    #[default]
     Off,
 }
 
@@ -37,9 +37,9 @@ impl StandaloneJpegs {
     /// The label in Settings.
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "All",
+            Self::All => "Always",
             Self::PreCaptureOnly => "Pre-capture only",
-            Self::Off => "Off",
+            Self::Off => "Never",
         }
     }
 }

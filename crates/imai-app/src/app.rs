@@ -30,6 +30,7 @@ mod scorecard;
 mod search;
 mod settings;
 mod shortcuts;
+mod splash;
 mod status;
 mod widgets;
 
@@ -44,6 +45,7 @@ use egui::{
     Button, Frame, Image, ImageSource, Key, KeyboardShortcut, Modifiers, RichText, Sense, Ui, Vec2,
 };
 
+use crate::library::StandaloneJpegs;
 use crate::picker::{Picker, Purpose};
 use crate::session::{self, Summary};
 use crate::settings::{Settings, ThemeSetting};
@@ -51,11 +53,13 @@ use crate::storage::Store;
 use crate::theme::{self, UNIT, tokens};
 use crate::viewer::{NotOpened, Opening, PANELS, Viewer};
 use settings::{MOTIONS, THEMES};
+use splash::Splash;
 pub(crate) use widgets::go_button;
 use widgets::{apply, banner, dialog, floating, grid, keycap, panel_header, section, state_dot};
 pub use widgets::{shortcut_text, window_id};
 
 /// Options decided before the window opens.
+#[allow(clippy::struct_excessive_bools)] // independent switches, most of them for tests
 #[derive(Debug, Clone, Default)]
 pub struct AppOptions {
     /// The OS asks for reduced motion.
@@ -73,6 +77,10 @@ pub struct AppOptions {
     /// Show the keys at the start, and ask how to cull with the first folder, unless the settings
     /// say otherwise (not in most tests).
     pub ask_first: bool,
+    /// Greet with the splash while Imai starts (not in most tests).
+    pub splash: bool,
+    /// JPEGs without a RAW are photos too, whatever the settings say (tests cull made-up ones).
+    pub jpeg_photos: bool,
 }
 
 /// Whether animations play.
@@ -201,6 +209,10 @@ pub struct ImaiApp {
     motion_pref: MotionPref,
     os_reduced_motion: bool,
     show_cheatsheet: bool,
+    /// The last frame showed how far the reading is, and no photo.
+    reading_shown: bool,
+    /// The splash, until this long after the first frame.
+    splash: Option<Splash>,
     show_toolbar: bool,
     show_status_bar: bool,
     show_settings: bool,
@@ -323,10 +335,13 @@ impl ImaiApp {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         egui_extras::install_image_loaders(ctx);
         let store = Store::new(options.settings_dir.clone());
-        let settings = store
+        let mut settings = store
             .load(None, crate::settings::FILE)
             .map(|b| Settings::from_json(&b))
             .unwrap_or_default();
+        if options.jpeg_photos && settings.standalone_jpegs == StandaloneJpegs::Off {
+            settings.standalone_jpegs = StandaloneJpegs::PreCaptureOnly;
+        }
         ctx.set_theme(settings.theme.pref());
         let learning = crate::learning::Learning::new(&store);
         let tastes = crate::taste::Tastes::new(&store);
@@ -344,6 +359,8 @@ impl ImaiApp {
             fullscreen: false,
             status: "No folder open".to_owned(),
             settings_saved: settings.clone(),
+            reading_shown: false,
+            splash: options.splash.then(Splash::default),
             show_cheatsheet: options.ask_first && settings.keys_at_start,
             settings,
             store,
@@ -515,7 +532,7 @@ impl ImaiApp {
                         viewer.note = Some("Photos taken from the folders inside".to_owned());
                     }
                     self.status = if viewer.is_empty() && viewer.ready {
-                        "No photos in this folder.".to_owned()
+                        "No RAW files in this folder.".to_owned()
                     } else {
                         String::new()
                     };
@@ -809,6 +826,7 @@ impl ImaiApp {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg))
             .show(ui, |ui| {
+                self.reading_shown = true;
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() * 0.4);
                     ui.label(theme::title("Reading your photos"));
@@ -854,12 +872,17 @@ impl ImaiApp {
                     if v.is_empty() {
                         ui.vertical_centered(|ui| {
                             ui.add_space(ui.available_height() * 0.4);
-                            ui.label(theme::title("No photos in this folder"));
+                            ui.label(theme::title("No RAW files in this folder"));
                             ui.label(
-                                RichText::new(
-                                    "Imai looked in the folders inside it too, and found no RAW \
-                                     files.",
-                                )
+                                RichText::new(if v.lib.hidden.is_empty() {
+                                    "Imai looked in the folders inside it too.".to_owned()
+                                } else {
+                                    format!(
+                                        "It holds {} JPEGs without a RAW file. Imai culls RAW \
+                                         files; Settings can show those JPEGs.",
+                                        session::thousands(v.lib.hidden.len())
+                                    )
+                                })
                                 .color(p.text2),
                             );
                             ui.add_space(UNIT);
@@ -1041,6 +1064,7 @@ impl eframe::App for ImaiApp {
         if self.asking_to_quit {
             self.quit_window(&ctx);
         }
+        self.draw_splash(&ctx);
         self.save_session(false);
         self.save_settings(&ctx);
         if let Some(v) = &mut self.viewer {

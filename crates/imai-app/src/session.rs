@@ -905,7 +905,7 @@ impl Cull {
     }
 
     /// Changes whether a RAW's JPEG is copied too. Turned on in live mode, the picks' are copied
-    /// now; turned off, those copied before stay.
+    /// now; turned off, Imai's copies of them are taken out.
     pub fn set_copy_jpegs(&mut self, on: bool, photos: &[Photo]) {
         if on != self.copy_jpegs {
             self.copy_jpegs = on;

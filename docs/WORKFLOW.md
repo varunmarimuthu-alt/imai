@@ -65,10 +65,9 @@ It is also at File → Import from a card (Ctrl+I) (`imai_cull::import`, reusabl
   cannot be read, or a folder that cannot be looked into, is told, in a box with an OK.
 - **What counts as one photo:**
   - a RAW file; a RAW + JPEG pair with the same name is one photo (the RAW is the original);
-  - a **pre-capture JPEG** (a camera JPEG with no RAW partner, from Nikon Pre-Release Capture
-    and similar) is a photo in its own right, shown in the filmstrip in capture order with the
-    RAWs and culled exactly like them;
-  - a plain JPEG folder is a set of photos.
+  - **a JPEG is never a photo to cull** (the owner, 29 December 2026: Imai culls RAW files). One with the name of a RAW
+    belongs to it; one without is left out, and a folder with nothing else says so. Settings can show those without a RAW:
+    always, or only pre-capture frames, which Nikon's Pre-Release Capture saves as JPEG alone.
 - **The card is not backed up.** Imai is a culling app, not a card-backup tool (that will be a
   separate app, working name Ferry). When the input is a removable card, a quiet banner stays
   up during culling: *This card is not backed up. Imai copies only your keepers.* It can be
@@ -149,8 +148,8 @@ marks and shows a banner until a folder is chosen; Output folder… chooses anot
 - Picks go to `Picks/`, rejects to `Rejects/` if *Copy rejects too* is on, each mirroring the
   opened folder's layout. Keepers are **copied, never moved**, through `GuardedWriter`:
   - a RAW keeper copies the **RAW file**, even when only its JPEG could be shown (HE*, damaged
-    raw data), with any XMP from another program. Its JPEG partner is copied only if Settings says so (off; the owner,
-    29 December 2026);
+    raw data), with any XMP from another program. Its JPEG partner is copied only if Settings says so (off). While it is
+    off, Imai's own unchanged copies of such JPEGs are taken out of the keepers folder, if the original is still there;
   - a pre-capture JPEG keeper copies the JPEG, also when Standalone JPEGs hides it.
 - **XMP sidecars** next to each copy carry the stars (`xmp:Rating`) and label (`xmp:Label`),
   merged into a copied XMP with every other tag kept (keywords, develop settings). Imai's own

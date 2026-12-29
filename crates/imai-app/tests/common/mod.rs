@@ -81,6 +81,8 @@ pub(crate) fn harness_with(
     models: imai_app::naming::ModelsFrom,
 ) -> Harness<'static, ImaiApp> {
     let options = AppOptions {
+        jpeg_photos: true,
+        splash: false,
         reduced_motion: true,
         settings_dir: settings.map(Path::to_path_buf),
         available_memory: 2 << 30,

@@ -46,7 +46,9 @@ impl ImaiApp {
                     )
                 ));
             }
-            if !v.lib.hidden.is_empty() {
+            // With RAW files only, a JPEG is no photo left out.
+            let raw_only = self.settings.standalone_jpegs == crate::library::StandaloneJpegs::Off;
+            if !raw_only && !v.lib.hidden.is_empty() {
                 let n = session::thousands(v.lib.hidden.len());
                 parts.push(format!("{n} JPEGs not shown"));
             }

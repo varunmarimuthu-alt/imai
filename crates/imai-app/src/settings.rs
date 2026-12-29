@@ -75,7 +75,9 @@ pub struct Settings {
     pub cache_mb: u32,
     /// Photos decoded ahead of the current one (the previous one is always kept).
     pub read_ahead: u8,
-    /// Which standalone JPEGs show in the filmstrip.
+    /// Which JPEGs without a RAW are photos of their own. Under a new name in the file since the
+    /// default is none (29 December 2026), so an earlier choice nobody made does not stay.
+    #[serde(rename = "jpegs_without_raw")]
     pub standalone_jpegs: StandaloneJpegs,
     /// Include subfolders when opening a folder.
     pub recursive: bool,

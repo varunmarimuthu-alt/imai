@@ -32,6 +32,8 @@ fn main() -> anyhow::Result<()> {
         models: imai_app::naming::ModelsFrom::default(),
         keys: imai_app::ai::KeysFrom::default(),
         ask_first: true,
+        splash: true,
+        jpeg_photos: false,
     };
 
     let mut viewport = egui::ViewportBuilder::default()

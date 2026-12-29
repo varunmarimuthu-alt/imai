@@ -529,11 +529,7 @@ impl Ledger {
 
     /// Makes the output folder match the photo's recorded marks. Returns what was done.
     pub fn reconcile(&mut self, w: &GuardedWriter, src: &Source) -> Vec<Event> {
-        let mut raw_only = src.clone();
-        if !self.doc.settings.copy_jpegs {
-            // The photo picked is the RAW. An XMP of its goes with it all the same.
-            raw_only.sidecars.retain(|s| is_xmp(s));
-        }
+        let (raw_only, unwanted) = without_jpegs(src, self.doc.settings.copy_jpegs);
         let src = &raw_only;
         let mut events = Vec::new();
         let id = src.id();
@@ -601,8 +597,17 @@ impl Ledger {
         // Those that stay first, so the others can be compared with them.
         files.sort_by_key(|f| !want.as_ref().is_some_and(|at| at.holds(f)));
         for f in files {
-            if want.as_ref().is_some_and(|at| at.holds(&f)) || !placed {
+            let extra = want.is_some()
+                && placed
+                && f.kind == Kind::Sidecar
+                && !f.found
+                && unwanted.contains(&(f.from.clone(), f.bytes));
+            if !extra && want.as_ref().is_some_and(|at| at.holds(&f)) || !placed {
                 kept.push(f);
+            } else if extra {
+                if !remove(w, &f, &mut events) {
+                    self.doc.orphans.push(f);
+                }
             } else if let Some(k) = kept
                 .iter_mut()
                 .find(|k| w.is_same_file(Path::new(&k.dest), Path::new(&f.dest)))
@@ -1228,6 +1233,29 @@ fn write_one(
             });
         }
     }
+}
+
+/// The photo with what is to be copied of it, and the JPEGs that are not: those whose originals
+/// are still where they were (name and size), so that Imai's copies of them can go.
+fn without_jpegs(src: &Source, copy_jpegs: bool) -> (Source, Vec<(String, u64)>) {
+    let mut raw_only = src.clone();
+    if copy_jpegs {
+        return (raw_only, Vec::new());
+    }
+    // The photo picked is the RAW. An XMP of its goes with it all the same.
+    raw_only.sidecars.retain(|s| is_xmp(s));
+    let unwanted = src
+        .sidecars
+        .iter()
+        .filter(|s| !is_xmp(s))
+        .filter_map(|s| {
+            let there = std::fs::metadata(s)
+                .ok()
+                .filter(std::fs::Metadata::is_file)?;
+            Some((file_name(s), there.len()))
+        })
+        .collect();
+    (raw_only, unwanted)
 }
 
 /// Removes one of Imai's files. Returns `true` if it is gone or was never Imai's (nothing left

@@ -17,6 +17,7 @@ fn harness(theme: egui::Theme) -> Harness<'static, ImaiApp> {
             ImaiApp::new(
                 &cc.egui_ctx,
                 AppOptions {
+                    jpeg_photos: true,
                     reduced_motion: true,
                     ..AppOptions::default()
                 },
@@ -368,6 +369,7 @@ fn the_keys_are_shown_at_the_start_until_turned_off_and_are_in_settings() {
     let tmp = tempfile::tempdir().unwrap();
     let start = || {
         let options = AppOptions {
+            jpeg_photos: true,
             ask_first: true,
             settings_dir: Some(tmp.path().to_path_buf()),
             ..AppOptions::default()
