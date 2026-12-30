@@ -30,8 +30,8 @@ Bird identification (models are downloaded separately into Imai's model folder, 
   Both are taken in ONNX form from the SPARROW model zoo (Microsoft), Zenodo record 24790698.
   Bird names: the eBird/Clements taxonomy, Cornell Lab of Ornithology. https://science.ebird.org/
   Species per country and nearby records: GBIF.org occurrence data via the GBIF API (gbif.org); names matched
-    through the GBIF Backbone Taxonomy. Lists are summaries (which species, and in which months birds are away from a
-    region), not the records themselves.
+    through the GBIF Backbone Taxonomy. Lists are summaries (which species, roughly how often, and in which months birds
+    are away from a region), not the records themselves.
   Place names, and the parks and reserves built into Imai (selected and rearranged): GeoNames
   (geonames.org), CC BY 4.0.
   ONNX Runtime — Microsoft. MIT. https://onnxruntime.ai/

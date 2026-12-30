@@ -20,6 +20,7 @@ use super::widgets::{dialog, go_button};
 use super::{ImaiApp, UNIT, state_dot};
 use crate::session::thousands;
 use crate::theme::{self, tokens};
+use crate::viewer::Viewer;
 
 /// How far sorting the keepers is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +165,13 @@ impl ImaiApp {
         let Some(s) = self.sorting() else { return };
         self.finish.asked = true;
         self.clear_the_way();
+        // Closed in the middle of naming, or picked since: Imai has not looked at all of them, so
+        // it goes on with those before it asks the user.
+        let to_look = self.viewer.as_mut().is_some_and(Viewer::has_unlooked);
+        if matches!(s, Sorting::ToName(_)) && to_look {
+            self.begin_sorting(ctx);
+            return;
+        }
         self.finish.step = Some(match s {
             Sorting::NotBegun => Step::Ask,
             Sorting::Naming(..) => {

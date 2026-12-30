@@ -70,8 +70,8 @@ mod tests {
         );
         assert_eq!(away_in(SOME, -0.2, -78.5, 1).len(), 1, "south and west too");
         for bad in [0, 13, u32::MAX] {
-            assert!(away_in(SOME, 10.66, 77.01, bad).is_empty());
+            assert_eq!(away_in(SOME, 10.66, 77.01, bad), Vec::<u64>::new());
         }
-        assert!(away_in(SOME, f64::NAN, 77.01, 6).is_empty());
+        assert_eq!(away_in(SOME, f64::NAN, 77.01, 6), Vec::<u64>::new());
     }
 }

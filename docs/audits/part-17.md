@@ -277,6 +277,23 @@ that fails without its fix unless noted:
 Suspected and cleared, by reading: a folder for sorting that cannot be opened, the face grid when undo leads to another
 burst, a second window, a writer that ends in the middle of a save.
 
+### Season, faces, mammals and regions (31 December, asked for by the owner)
+
+- **Field test** (`crates/imai-id/tests/field.rs`, `.github/workflows/regions.yml`): 252 mammals and 388 birds from
+  iNaturalist, taken in 2026 (after the model was made), with their own place and date. The country's list alone: first
+  guess right 79 % and 86 %, 28 wrong names filed as sure. By region (`regions.csv`): 87 % and 91 %, 20 filed wrong. The
+  numbers were chosen on half of the photos; the other half did as well. Some of the 20 show several species, or are
+  splits of one (giraffes). The photos come from the same source as the records, which favours common species.
+- The season (`seasons.csv`) changed almost nothing on these photos: few were of birds out of season. It once left a
+  Blue-cheeked Bee-eater in January to be checked that was right. It is a guard, not a gain that could be measured.
+- **Indian Flying Fox**: none of six right at first guess. The model hardly knows its present name; place does not help
+  enough. Most go to *check*; one confirmed name teaches it.
+- **Faces shown by the user**: tried on 35 real photos with the real models by "showing" feet as faces 34 times. The
+  pattern was learned, would have spoiled 7 good faces, and so was not used. No real correction by the user exists yet:
+  in 2,870 logged decisions the Close-up was never moved.
+- A told face is trusted without question for its own burst: a wrong one makes the scores of that burst wrong until it
+  is taken back with a double click. After the folder is closed it can only be shown again, not taken back.
+
 ## Risks
 
 - What is learned rests on what Imai measures. Someone who keeps photos for pose or rarity will see it stay unsure, which it says.

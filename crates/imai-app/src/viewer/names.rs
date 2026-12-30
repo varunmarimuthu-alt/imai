@@ -137,6 +137,12 @@ impl Viewer {
         (0..rows.len()).filter(|&i| open(&rows[i])).collect()
     }
 
+    /// Whether there are picks that were never looked at for a name.
+    pub fn has_unlooked(&mut self) -> bool {
+        let rows = self.name_rows();
+        rows.iter().any(|r| self.names.of_moment(&r.ids).is_none())
+    }
+
     /// The row of the photo shown, if it is a pick.
     pub fn name_row_here(&mut self) -> Option<usize> {
         let cur = self.cur;

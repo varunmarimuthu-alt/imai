@@ -198,6 +198,8 @@ impl Locality {
                 .copied()
                 .collect();
             if let Some(mut p) = lists::place_prior(gl.species, list.as_ref(), &near) {
+                let around = crate::regions::around(g.key(), place.lat, place.lon);
+                lists::by_records(&mut p, &around, &gl.gbif_keys);
                 if *g == Group::Birds {
                     let gone = away.iter().filter_map(|k| gl.gbif_keys.get(k)).flatten();
                     lists::without_away(&mut p, gone.copied());

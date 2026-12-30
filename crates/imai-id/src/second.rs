@@ -344,7 +344,7 @@ pub fn weigh(
     let expected = priors
         .get(&group)
         .and_then(|p| p.get(index))
-        .map(|w| *w >= 0.0);
+        .map(|w| crate::lists::expected(*w));
     let guess = |i: usize, probability: f32| {
         eng.group(group)
             .and_then(|m| m.taxonomy.species.get(i))

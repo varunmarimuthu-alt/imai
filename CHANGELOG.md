@@ -115,9 +115,18 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   burst is measured again there, so sharpness and the star are right, and Imai learns where faces are. What it learned
   is used only once it finds more faces than before on photos it had not learned from. A double click takes it back;
   Settings → Learning says how far it is and can forget it.
+- **Names go by where you are, not only by the country.** Imai knows what has been recorded in the field in your part of
+  the country, and how often, for birds, mammals, reptiles, amphibians and butterflies, without the internet. Tried on
+  636 field photos from India and Africa that it had never seen: the first guess was right for 87 % of the mammals
+  (79 % before) and 91 % of the birds (86 % before). A Blackbuck is no longer taken for Eld's Deer, which lives in
+  Manipur. What is rare where you are is left for you to check.
+- **Better names for some mammals.** The wild Gaur is no longer called "Domestic Gaur"; the Nilgiri Tahr and the
+  mongooses have their present scientific names; Rhesus Macaque, Chinkara, Caracal and Binturong go by those names.
 - **The season counts.** With the place and the date known, a bird that is hardly ever recorded there in that month,
   such as a winter visitor in June, is less likely to be suggested, and is left for you to check. Works without the
   internet, from GBIF's records.
+- **Naming goes on where it stopped.** If Imai was closed in the middle of naming, or you picked more photos since,
+  *Sort the keepers* carries on with the rest by itself instead of asking you to name them.
 - **Fixes from a second audit.** A double click in the species review shows the photo large and no longer
   marks it as wrong. A photo you pick after sorting goes to its species folder too when you go on with *Sort the
   keepers*. Sorting a folder you did not cull no longer teaches Imai that you keep everything. If you

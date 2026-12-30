@@ -271,7 +271,7 @@ impl Learned {
         let clear =
             p[first] >= eng.config.sure_probability && p[first] - second >= eng.config.sure_margin;
         let agree = !moved && crate::engine::top(&alone, 1).first() == Some(&first);
-        let expected = prior.map(|w| w[first] >= 0.0);
+        let expected = prior.map(|w| crate::lists::expected(w[first]));
         let compared = known.get(&first).is_some_and(|k| k.1 >= ENOUGH)
             && alone
                 .iter()

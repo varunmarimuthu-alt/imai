@@ -551,3 +551,37 @@ fn a_photo_picked_again_after_sorting_goes_to_its_folder_too() {
     assert_eq!(all.get(ROBIN).map(Vec::len), Some(5), "{all:?}");
     h.state_mut().finish();
 }
+
+#[test]
+fn naming_stopped_half_way_goes_on_by_itself_with_the_rest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = folder(tmp.path(), "Rann");
+    let home = tmp.path().join("Keepers");
+    std::fs::create_dir(&home).unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = app(None, settings.path(), &home);
+    h.state_mut().settings.notes_when_done = false;
+    h.state_mut().sort_folder(root);
+    pump(&mut h, |h| at(h, Step::Ask));
+    // As it was closed after the first moment.
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    v.keep_everything();
+    let first = v.name_rows()[0].ids.clone();
+    v.names
+        .confirm(&first, imai_app::naming::Name::typed("Tree frog"));
+    h.key_press(Key::Escape);
+    two(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().sort_keepers(&ctx);
+    // Nothing is asked: to the end, and only then what Imai could not tell.
+    pump(&mut h, |h| at(h, Step::Sorted));
+    two(&mut h);
+    h.state_mut().wait_writes(Duration::from_mins(1));
+    assert!(h.query_by_label("Name the last one").is_some());
+    let out = std::fs::read_dir(&home).unwrap().next().unwrap().unwrap();
+    let all = sorted(&out.path());
+    assert_eq!(all["Picks/Others/Tree frog"].len(), 3, "{all:?}");
+    assert_eq!(all[ROBIN].len(), 2, "{all:?}");
+    assert_eq!(all["Picks/To name"].len(), 1, "{all:?}");
+    h.state_mut().finish();
+}

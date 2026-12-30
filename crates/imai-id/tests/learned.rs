@@ -138,7 +138,7 @@ fn a_confirmed_look_alike_never_makes_the_wrong_name_sure() {
         l.apply(&e, &guessed, &BTreeMap::new()).status,
         Status::Check
     );
-    let rare = BTreeMap::from([(Group::Birds, vec![0.0, -0.1, -0.1])]);
+    let rare = BTreeMap::from([(Group::Birds, vec![0.0, 0.05f32.ln(), 0.05f32.ln()])]);
     assert_eq!(l.apply(&e, &clear, &rare).status, Status::Check);
 }
 
