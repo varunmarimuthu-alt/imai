@@ -150,6 +150,7 @@ impl Viewer {
                 "focus": a.and_then(|a| a.focus).map(short),
                 "face_clear": a.and_then(|a| a.closer).map(short),
                 // Where the user put the Close-up, to teach Imai where faces are.
+                "face_shown": self.notes.told_face(&super::notes::id(p)).is_some(),
                 "centred_at": self.hands.get(&p.id).map(|v| [v.x, v.y].map(short)),
                 "raw_read": a.and_then(|a| a.room).map(|r| r.1),
                 "moment": place.map(|p| p.moment),

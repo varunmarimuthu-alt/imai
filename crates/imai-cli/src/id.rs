@@ -307,6 +307,7 @@ fn priors_for(
     loc: &Locality,
     o: &Opts,
     gps: Option<(f64, f64)>,
+    month: Option<u32>,
     fetch: Option<&dyn Fetch>,
     cache: &Path,
 ) -> PlacePriors {
@@ -315,7 +316,7 @@ fn priors_for(
         _ => None,
     };
     match loc.place(gps, typed) {
-        Some(p) => loc.priors(&p, fetch.map(|f| (f, cache))),
+        Some(p) => loc.priors(&p, month, fetch.map(|f| (f, cache))),
         None => PlacePriors::default(),
     }
 }
@@ -870,6 +871,7 @@ pub(crate) fn accuracy(args: &[String], out: &mut impl Write) -> anyhow::Result<
                 &loc,
                 &o,
                 photo.gps,
+                photo.month,
                 net.as_ref().map(|n| n as &dyn Fetch),
                 &cache,
             );

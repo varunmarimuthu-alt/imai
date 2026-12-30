@@ -101,8 +101,15 @@ impl ImaiApp {
             let jobs = wanted(v);
             let (bytes, mode) = (Arc::clone(&v.card_bytes), v.mode);
             let repaint = super::repaint_fn(ctx);
-            v.notes
-                .start(jobs, &self.models, bytes, mode, true, repaint);
+            v.notes.start(
+                jobs,
+                self.shown.lessons(),
+                &self.models,
+                bytes,
+                mode,
+                true,
+                repaint,
+            );
         }
         self.finished(ctx);
         let Some(v) = &mut self.viewer else { return };

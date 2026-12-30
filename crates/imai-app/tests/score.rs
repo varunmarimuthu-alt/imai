@@ -240,6 +240,7 @@ fn a_photo_that_cannot_be_read_again_does_not_hold_up_the_scores() {
         moment: 0,
         focus: Some((0.5, 0.5)),
         raw: false,
+        told: None,
         more: None,
     };
     let seen = assess(&bytes, mode, &job, None, None).unwrap();
@@ -253,4 +254,51 @@ fn a_photo_that_cannot_be_read_again_does_not_hold_up_the_scores() {
         job.more = Some((seen, more));
         assert_eq!(assess(&bytes, mode, &job, None, None), None);
     }
+}
+
+#[test]
+fn a_face_shown_by_the_user_is_measured_there_and_can_be_taken_back() {
+    use egui::Vec2;
+    let (_tmp, root) = folder();
+    let card = snapshot(&root);
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = open(&root, settings.path(), |a| a.settings.score = true);
+    scored(&mut h);
+    let heads = |h: &Harness<'_, ImaiApp>| -> Vec<[f32; 3]> {
+        let v = h.state().viewer.as_ref().unwrap();
+        let head = |i| v.assessed(i).unwrap().head.unwrap();
+        (0..12).map(head).collect()
+    };
+    let before = heads(&h);
+    h.state_mut().viewer.as_mut().unwrap().go(1);
+    h.step();
+    h.state_mut()
+        .viewer
+        .as_mut()
+        .unwrap()
+        .put_closeup(Vec2::new(0.6, 0.55));
+    pump(&mut h, |h| h.query_by_label("This is the face").is_some());
+    h.get_by_label("This is the face").click();
+    h.step();
+    h.step();
+    assert!(h.query_by_label("This is the face").is_none());
+    scored(&mut h);
+    let after = heads(&h);
+    let near = |a: [f32; 3], x: f32, y: f32| (a[0] - x).hypot(a[1] - y);
+    assert!(near(after[1], 0.6, 0.55) < 0.01, "{:?}", after[1]);
+    let v = h.state().viewer.as_ref().unwrap();
+    assert!(v.assessed(1).unwrap().face().is_some(), "it is believed");
+    assert_eq!(after[4..], before[4..], "other bursts are left alone");
+    // Kept with what was measured, and taken back by a double click.
+    h.state_mut().viewer.as_mut().unwrap().free_closeup();
+    h.step();
+    scored(&mut h);
+    let again = heads(&h);
+    assert!(
+        near(again[1], before[1][0], before[1][1]) < 0.1,
+        "{again:?}"
+    );
+    h.state_mut().finish();
+    drop(h);
+    assert_eq!(snapshot(&root), card);
 }

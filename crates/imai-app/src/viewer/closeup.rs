@@ -12,6 +12,7 @@ use imai_vision::clarity::Verdict;
 use super::{CLOSEUP_DWELL, Viewer};
 use crate::closeup::Ask;
 use crate::library::Photo;
+use crate::notes::assess::ToldFace;
 use crate::pipeline::Level;
 use crate::theme::{self, UNIT, tokens};
 
@@ -156,7 +157,12 @@ impl Viewer {
             .filter(|f| f.iter().all(|v| (0.0..=1.0).contains(v)));
         let hand = photo
             .and_then(|p| self.hands.get(&p.id))
-            .map(|v| [v.x, v.y]);
+            .map(|v| [v.x, v.y])
+            .or_else(|| {
+                // Shown as the face, and not measured there yet.
+                let told = self.notes.told_face(&super::notes::id(photo?))?;
+                self.assessed(i).is_none().then_some(told.at)
+            });
         let Some(a) = self.assessed(i) else {
             return Known {
                 focus,
@@ -232,10 +238,54 @@ impl Viewer {
         self.closeup_hand = true;
     }
 
-    /// The Close-up finds its place by itself again in this burst.
+    /// The face is where the user put the Close-up: the burst is measured again there, and
+    /// finding faces learns from it. In the other frames it is looked for around the same part of
+    /// the animal.
+    pub fn this_is_the_face(&mut self) {
+        let Some(at) = self.current().and_then(|p| self.hands.get(&p.id)).copied() else {
+            return;
+        };
+        let mut frames = self.analysis.burst_frames(self.cur);
+        if !frames.contains(&self.cur) {
+            frames.push(self.cur);
+        }
+        let animal = |v: &Self, i: usize| {
+            let [x0, y0, x1, y1] = v.assessed(i)?.animal?;
+            let r = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+            (r.width() > 0.0 && r.height() > 0.0).then_some(r)
+        };
+        let here = animal(self, self.cur).filter(|r| r.expand(0.05).contains(at.to_pos2()));
+        let mut told = Vec::new();
+        for i in frames {
+            let Some(p) = self.lib.photos.get(i) else {
+                continue;
+            };
+            let exact = i == self.cur;
+            let place = match (here, animal(self, i)) {
+                (Some(a), Some(b)) if !exact => {
+                    b.min + (at.to_pos2() - a.min) / a.size() * b.size()
+                }
+                _ => at.to_pos2(),
+            };
+            let at = [place.x.clamp(0.0, 1.0), place.y.clamp(0.0, 1.0)];
+            told.push((super::notes::id(p), ToldFace { at, exact }));
+            self.hands.remove(&p.id);
+        }
+        self.notes.tell_faces(told);
+        self.closeup_actual = false;
+        self.closeup_hand = false;
+    }
+
+    /// The Close-up finds its place by itself again in this burst, and a face shown is taken
+    /// back.
     pub fn free_closeup(&mut self) {
         let mut frames = self.analysis.burst_frames(self.cur);
         frames.push(self.cur);
+        let ids: Vec<String> = frames
+            .iter()
+            .filter_map(|&i| self.lib.photos.get(i).map(super::notes::id))
+            .collect();
+        self.notes.untell_faces(&ids);
         for i in frames {
             if let Some(p) = self.lib.photos.get(i) {
                 self.hands.remove(&p.id);
@@ -394,12 +444,42 @@ impl Viewer {
             format!("{}{words} · loading…", look.what)
         };
         let colour = if warn { tokens::SUGGEST } else { p.text2 };
+        let dragged = response.dragged();
         ui.label(theme::fitted(ui, &note, wide, 1, colour));
         response.on_hover_text(if self.closeup_actual {
             "Drag to move. Click to go back. Double-click: find the face again."
         } else {
             "Drag to move. Click a spot to see it at 100 %. Double-click: find the face again."
         });
+        if self.can_be_shown && self.hands.contains_key(&photo.id) && !dragged {
+            self.face_button(ui, rect, img);
+        }
+    }
+
+    /// "This is the face", over the bottom of the panel, and the spot it means.
+    fn face_button(&mut self, ui: &mut Ui, rect: Rect, img: Rect) {
+        if let Some(at) = self.current().and_then(|p| self.hands.get(&p.id)) {
+            let at = img.min + *at * img.size();
+            let line = Stroke::new(1.5, tokens::SUGGEST);
+            let painter = ui.painter_at(rect);
+            for d in [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)] {
+                painter.line_segment([at - d * UNIT, at + d * UNIT], line);
+            }
+        }
+        let size = Vec2::new((19.0 * UNIT).min(rect.width()), 3.5 * UNIT);
+        let middle = rect.center_bottom() - Vec2::new(0.0, size.y / 2.0 + UNIT);
+        let b = ui
+            .put(
+                Rect::from_center_size(middle, size),
+                egui::Button::new("This is the face"),
+            )
+            .on_hover_text(
+                "Imai measures this burst again, there, and learns where faces are. Double-click \
+                 the picture to take it back.",
+            );
+        if b.clicked() {
+            self.this_is_the_face();
+        }
     }
 
     /// A very thin circle around the face and one around the eye.

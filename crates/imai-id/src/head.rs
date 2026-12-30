@@ -15,7 +15,10 @@
 //! 377 of 378 crops. An eye that is closed, turned away or under water scores low and is "not
 //! seen".
 
+use std::sync::Arc;
+
 use crate::IdError;
+use crate::faces::{Correction, Field};
 use crate::image::{Box4, Rgb, clip_input};
 use crate::model::{Model, Tensor};
 use crate::pack::EncoderSpec;
@@ -43,8 +46,35 @@ pub struct Head {
     pub score: f32,
 }
 
+/// A head shown by the user, or one surely found, as fields to learn from ([`crate::faces`]): the
+/// right one, and the one most like a head elsewhere.
+pub type Pair = (Field, Field);
+
+/// Where the user says the head is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Told {
+    /// Its middle, in the photo's pixels.
+    pub x: f64,
+    /// Its middle.
+    pub y: f64,
+    /// It is exactly there, not only near it.
+    pub exact: bool,
+}
+
+/// As sure as a head can be: the user said so.
+pub const TOLD: f32 = 9.0;
+/// A head this sure is noted as well found.
+const SOUND: f32 = 4.5;
+/// How far from where a head was in another frame of the burst it is looked for, in fields.
+const NEAR: f64 = 3.0;
+
 /// The bias and the weights.
 type Weights = (f32, Vec<f32>);
+
+/// The weights a head is found with, as they came.
+pub fn head_weights() -> &'static [f32] {
+    &weights(What::Head).1
+}
 
 fn read(text: &str) -> Weights {
     let mut v = text.lines().filter_map(|l| l.trim().parse().ok());
@@ -71,12 +101,43 @@ fn weights(what: What) -> &'static Weights {
 pub struct HeadFinder {
     model: Box<dyn Model>,
     spec: EncoderSpec,
+    learned: Option<Arc<Correction>>,
+    pair: Option<Pair>,
 }
 
 impl HeadFinder {
     /// With the encoder, which must have the output [`PATCHES`].
     pub fn new(model: Box<dyn Model>, spec: EncoderSpec) -> Self {
-        Self { model, spec }
+        Self {
+            model,
+            spec,
+            learned: None,
+            pair: None,
+        }
+    }
+
+    /// Goes by what was learned from the user from now on.
+    pub fn learn(&mut self, c: Option<Arc<Correction>>) {
+        self.learned = c.filter(|c| c.change.len() == head_weights().len());
+    }
+
+    /// What can be learned from the head last found, if it was shown or surely one.
+    pub fn take_pair(&mut self) -> Option<Pair> {
+        self.pair.take()
+    }
+
+    /// The head in the square where the user says it is.
+    ///
+    /// # Errors
+    /// If the model fails.
+    pub fn find_told(
+        &mut self,
+        img: &Rgb,
+        (x, y): (f64, f64),
+        side: f64,
+        told: Told,
+    ) -> Result<Option<Head>, IdError> {
+        self.look(img, (x, y), side, What::Head, Some(told))
     }
 
     /// The likeliest head in the square with its corner at (`x`, `y`) and `side` pixels wide. It
@@ -90,7 +151,7 @@ impl HeadFinder {
         (x, y): (f64, f64),
         side: f64,
     ) -> Result<Option<Head>, IdError> {
-        self.look(img, (x, y), side, What::Head)
+        self.look(img, (x, y), side, What::Head, None)
     }
 
     /// The surest eye of `head`: its middle and roughly half its size. `None` if none is seen.
@@ -100,7 +161,7 @@ impl HeadFinder {
     pub fn find_eye(&mut self, img: &Rgb, head: Head) -> Result<Option<Head>, IdError> {
         let side = head.r * 2.0 * EYE_ROOM;
         let corner = (head.x - side / 2.0, head.y - side / 2.0);
-        self.look(img, corner, side, What::Eye)
+        self.look(img, corner, side, What::Eye, None)
     }
 
     fn look(
@@ -109,7 +170,11 @@ impl HeadFinder {
         (x, y): (f64, f64),
         side: f64,
         what: What,
+        told: Option<Told>,
     ) -> Result<Option<Head>, IdError> {
+        if what == What::Head {
+            self.pair = None;
+        }
         let Some(crop) = square(img, x, y, side) else {
             return Ok(None);
         };
@@ -122,7 +187,16 @@ impl HeadFinder {
             .iter()
             .find(|(n, _)| n == PATCHES)
             .ok_or_else(|| IdError::Model(format!("the encoder has no output {PATCHES}")))?;
-        Ok(point(&patches.1, what).map(|p| {
+        let learned = self.learned.as_ref().map(|c| c.change.as_slice());
+        let told = told.map(|t| ((t.x - x) / side, (t.y - y) / side, t.exact));
+        let found = point(&patches.1, what, learned, told);
+        if let Some(p) = &found
+            && what == What::Head
+            && (told.is_some_and(|t| t.2) || p.score >= SOUND)
+        {
+            self.pair = pair(&patches.1, p);
+        }
+        Ok(found.map(|p| {
             let field = side / f64::from(p.grid);
             Head {
                 x: x + p.x * field,
@@ -167,11 +241,43 @@ struct Point {
     r: f64,
     score: f32,
     grid: u16,
+    /// The field it was found by.
+    field: usize,
+    /// How much like a head every field is.
+    like: Vec<f32>,
 }
 
-/// Where the head or the eye is in the encoder's fields (`[1, 1 + n × n, features]`).
+/// A field evened out: mean 0, spread 1.
+#[allow(clippy::cast_precision_loss)] // a thousand features
+fn even(f: &[f32]) -> Field {
+    let mean = f.iter().sum::<f32>() / f.len() as f32;
+    let var = f.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / f.len() as f32;
+    let spread = var.sqrt().max(1e-6);
+    f.iter().map(|v| (v - mean) / spread).collect()
+}
+
+/// The field of the head, and the one most like a head that is not beside it.
+fn pair(t: &Tensor, p: &Point) -> Option<Pair> {
+    let features = t.shape.last().copied().filter(|n| *n > 0)?;
+    let n = usize::from(p.grid);
+    let field = |i: usize| t.data.chunks_exact(features).nth(i + 1).map(even);
+    let away = |i: &usize| (i % n).abs_diff(p.field % n) > 2 || (i / n).abs_diff(p.field / n) > 2;
+    let rival = (0..p.like.len())
+        .filter(away)
+        .max_by(|&a, &b| p.like[a].total_cmp(&p.like[b]))?;
+    Some((field(p.field)?, field(rival)?))
+}
+
+/// Where the head or the eye is in the encoder's fields (`[1, 1 + n × n, features]`), going by
+/// what was `learned` too. `told`: where the user says it is, as fractions of the picture, and
+/// whether exactly there.
 #[allow(clippy::cast_precision_loss, clippy::many_single_char_names)] // a few hundred fields
-fn point(t: &Tensor, what: What) -> Option<Point> {
+fn point(
+    t: &Tensor,
+    what: What,
+    learned: Option<&[f32]>,
+    told: Option<(f64, f64, bool)>,
+) -> Option<Point> {
     let (bias, w) = weights(what);
     let features = t.shape.last().copied()?;
     if features != w.len() || features == 0 {
@@ -189,7 +295,13 @@ fn point(t: &Tensor, what: What) -> Option<Point> {
         .map(|f| {
             let mean = f.iter().sum::<f32>() / features as f32;
             let var = f.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / features as f32;
-            let dot: f32 = f.iter().zip(w).map(|(v, w)| (v - mean) * w).sum();
+            let dot: f32 = match learned.filter(|_| what == What::Head) {
+                Some(c) => {
+                    let w = w.iter().zip(c).map(|(w, c)| w + c);
+                    f.iter().zip(w).map(|(v, w)| (v - mean) * w).sum()
+                }
+                None => f.iter().zip(w).map(|(v, w)| (v - mean) * w).sum(),
+            };
             bias + dot / var.sqrt().max(1e-6)
         })
         .collect();
@@ -198,12 +310,70 @@ fn point(t: &Tensor, what: What) -> Option<Point> {
         What::Head => (smoothed(&raw, n), LEAST),
         What::Eye => (raw, LEAST_EYE),
     };
-    let best = (0..fields).max_by(|&a, &b| smooth[a].total_cmp(&smooth[b]))?;
+    let likeliest = |from: &mut dyn Iterator<Item = usize>| {
+        from.max_by(|&a, &b| smooth[a].total_cmp(&smooth[b]))
+    };
+    let best = match told {
+        None => likeliest(&mut (0..fields))?,
+        Some((x, y, exact)) => {
+            let (x, y) = (x * n as f64, y * n as f64);
+            let within = if exact { 0.75 } else { NEAR };
+            let far = |i: usize| (((i % n) as f64 + 0.5 - x), ((i / n) as f64 + 0.5 - y));
+            likeliest(&mut (0..fields).filter(|&i| {
+                let (dx, dy) = far(i);
+                dx.hypot(dy) <= within
+            }))?
+        }
+    };
     let score = smooth[best];
-    if !score.is_finite() || score < least {
+    if !score.is_finite() || (told.is_none() && score < least) {
         return None;
     }
-    // The fields around it that are at least half as sure.
+    let grid = u16::try_from(n).ok()?;
+    if let Some((x, y, exact)) = told
+        && (exact || score < least)
+    {
+        // The user knows best; its size is a guess where the finder sees no head.
+        let r = around_field(&smooth, n, best).filter(|_| score >= least);
+        let (fx, fy) = ((best % n) as f64 + 0.5, (best / n) as f64 + 0.5);
+        let (x, y) = if exact {
+            (x * n as f64, y * n as f64)
+        } else {
+            (fx, fy)
+        };
+        return Some(Point {
+            x,
+            y,
+            r: r.map_or(GUESSED, |r| r.2.clamp(0.8, 4.0)),
+            score: TOLD,
+            grid,
+            field: best,
+            like: smooth,
+        });
+    }
+    let (x, y, r) = around_field(&smooth, n, best)?;
+    Some(Point {
+        x,
+        y,
+        r,
+        score: if told.is_some() { TOLD } else { score },
+        grid,
+        field: best,
+        like: smooth,
+    })
+}
+
+/// Half the size of a head the finder does not see, in fields.
+const GUESSED: f64 = 1.5;
+
+/// The middle and half the size of the fields around `best` that are at least half as sure.
+#[allow(clippy::cast_precision_loss)] // a few hundred fields
+fn around_field(smooth: &[f32], n: usize, best: usize) -> Option<(f64, f64, f64)> {
+    let fields = smooth.len();
+    let score = smooth[best];
+    if score <= 0.0 {
+        return None;
+    }
     let mut seen = vec![false; fields];
     let (mut todo, mut x, mut y, mut count) = (vec![best], 0.0, 0.0, 0.0f64);
     seen[best] = true;
@@ -225,13 +395,7 @@ fn point(t: &Tensor, what: What) -> Option<Point> {
             }
         }
     }
-    Some(Point {
-        x: x / count,
-        y: y / count,
-        r: (count / std::f64::consts::PI).sqrt(),
-        score,
-        grid: u16::try_from(n).ok()?,
-    })
+    Some((x / count, y / count, (count / std::f64::consts::PI).sqrt()))
 }
 
 /// Each field with its neighbours, weighted 1-2-1 both ways, the edge repeated.
@@ -320,8 +484,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_user_knows_better_and_is_learned_from() {
+        // Like a head only in field 6; the user says it is in field 9 (second column, third row).
+        let model = FnModel(|_: &Tensor| vec![(PATCHES.to_owned(), fields(Some(6), 1.0))]);
+        let mut f = HeadFinder::new(Box::new(model), spec());
+        let img = Rgb {
+            width: 160,
+            height: 160,
+            pixels: vec![9; 160 * 160 * 3],
+        };
+        let mut told = Told {
+            x: 62.0,
+            y: 98.0,
+            exact: true,
+        };
+        let h = f.find_told(&img, (0.0, 0.0), 160.0, told).unwrap().unwrap();
+        assert!(
+            (h.x - 62.0).abs() < 0.1 && (h.y - 98.0).abs() < 0.1,
+            "{h:?}"
+        );
+        assert!(h.score >= TOLD && h.r > 30.0, "{h:?}");
+        // On four by four fields nothing is far enough away to be told apart.
+        assert_eq!(f.take_pair(), None);
+        // In another frame it is near there: the likeliest field around is taken.
+        told.exact = false;
+        let h = f.find_told(&img, (0.0, 0.0), 160.0, told).unwrap().unwrap();
+        assert!(
+            (h.x - 100.0).abs() < 1.0 && (h.y - 60.0).abs() < 1.0,
+            "{h:?}"
+        );
+        // Outside of what is looked at there is nothing.
+        told.x = 900.0;
+        assert_eq!(f.find_told(&img, (0.0, 0.0), 160.0, told).unwrap(), None);
+        // What was learned moves the head: field 6 no longer looks like one.
+        let against: Vec<f32> = head_weights().iter().map(|w| -w).collect();
+        f.learn(Some(Arc::new(Correction {
+            change: against,
+            from: 0,
+            before: 0,
+            after: 0,
+            spoiled: 0,
+        })));
+        assert_eq!(f.find(&img, (0.0, 0.0), 160.0).unwrap(), None);
+    }
+
+    #[test]
     fn an_empty_scene_has_no_head_and_a_wrong_model_is_an_error() {
-        assert!(point(&fields(None, 1.0), What::Head).is_none());
+        assert!(point(&fields(None, 1.0), What::Head, None, None).is_none());
         let img = Rgb {
             width: 10,
             height: 10,

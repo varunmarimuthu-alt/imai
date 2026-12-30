@@ -158,6 +158,8 @@ pub struct Viewer {
     pub keeper: Option<imai_vision::keeper::Keeper>,
     /// Hardly anything the user keeps has a less sharp face than this (0 to 100).
     pub usual: Option<u8>,
+    /// The user can show where a face is: photos are measured, and heads can be found.
+    pub can_be_shown: bool,
     /// Where each tile of a moment view was drawn in the last frame, with its photo (tests).
     view_tiles: Vec<(usize, Rect)>,
     /// The face grid ([`faces`]).
@@ -426,6 +428,7 @@ impl Viewer {
             view: views::View::Single,
             keeper: None,
             usual: None,
+            can_be_shown: false,
             view_tiles: Vec::new(),
             faces: faces::Faces::default(),
             face_parts,

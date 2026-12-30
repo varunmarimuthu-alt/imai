@@ -7,9 +7,12 @@
 //! `[1, K, 6]` (x1 y1 x2 y2 score class, suppression done in the model), and `boxes_scores`,
 //! outputs `boxes` `[1, K, 4]` and `scores` `[1, K, C]`, suppressed here.
 
+use std::sync::Arc;
+
 use crate::IdError;
 use crate::engine::ModelLoader;
-use crate::head::{Head, HeadFinder, around};
+use crate::faces::Correction;
+use crate::head::{Head, HeadFinder, Pair, Told, around};
 use crate::image::{Box4, Rgb, letterbox};
 use crate::model::{Model, Tensor, output};
 use crate::pack::{DetectorSpec, Pack};
@@ -200,6 +203,8 @@ pub struct Finder {
 const ROOM: f64 = 1.1;
 /// The same around where the animal was in the photo before.
 const ROOM_AFTER: f64 = 1.6;
+/// Half of what is looked at around a place where no animal was found, as times the short side.
+const WITHOUT: f64 = 0.15;
 /// How sure a head must be to say that the animal is still there…
 const STILL_THERE: f32 = 1.0;
 /// …and when nothing else says there is an animal.
@@ -282,6 +287,51 @@ impl Finder {
         let at = (far.x - near / 2.0, far.y - near / 2.0);
         let head = finder.find(img, at, near)?.filter(sure).or(Some(far));
         Ok(Found { animal: None, head })
+    }
+
+    /// The animal, and its head where the user says it is. `None` for the head where heads cannot
+    /// be looked for.
+    ///
+    /// # Errors
+    /// If a model fails.
+    pub fn look_told(
+        &mut self,
+        img: &Rgb,
+        focus: Option<(f64, f64)>,
+        told: Told,
+    ) -> Result<Found, IdError> {
+        // The animal at the place shown, not the one the camera focused on.
+        #[allow(clippy::cast_precision_loss)] // image sizes
+        let (w, h) = (img.width as f64, img.height as f64);
+        let at = (told.x / w.max(1.0), told.y / h.max(1.0));
+        let has = |b: &Box4| (b.0..=b.2).contains(&told.x) && (b.1..=b.3).contains(&told.y);
+        let animal = self.find(img, Some(at))?;
+        let animal = match animal.filter(has) {
+            Some(b) => Some(b),
+            None => self.find(img, focus)?,
+        };
+        let Some(finder) = &mut self.head else {
+            return Ok(Found { animal, head: None });
+        };
+        let half = w.min(h) * WITHOUT;
+        let there = (told.x - half, told.y - half, told.x + half, told.y + half);
+        let (corner, side) = animal
+            .filter(has)
+            .map_or_else(|| around(there, 1.0), |b| around(b, ROOM));
+        let head = finder.find_told(img, corner, side, told)?;
+        Ok(Found { animal, head })
+    }
+
+    /// Goes by what was learned from the user from now on ([`crate::faces`]).
+    pub fn learn(&mut self, c: Option<Arc<Correction>>) {
+        if let Some(h) = &mut self.head {
+            h.learn(c);
+        }
+    }
+
+    /// What can be learned from the head last found.
+    pub fn take_pair(&mut self) -> Option<Pair> {
+        self.head.as_mut()?.take_pair()
     }
 
     /// The surest eye of a head found by [`Finder::look`], in this or a larger version of the

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use imai_id::detector::{Finder, Found};
-use imai_id::head::{EYE_ROOM, Head};
+use imai_id::head::{EYE_ROOM, Head, Pair, Told};
 use imai_id::image::{Box4, Filter, Rgb, crop, resize, square_around};
 use imai_id::search::SearchModel;
 use imai_raw::{Histogram, RawFile, ReadMode, RgbImage};
@@ -31,8 +31,19 @@ pub struct Job {
     pub focus: Option<(f64, f64)>,
     /// Read the RAW data too, for the highlights: slower, so only for some.
     pub raw: bool,
+    /// Where the user says the face is.
+    pub told: Option<ToldFace>,
     /// What was measured before, and the one thing to add to it.
     pub more: Option<(Assessed, More)>,
+}
+
+/// Where the user says a face is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToldFace {
+    /// As fractions of the frame.
+    pub at: [f32; 2],
+    /// Shown in this photo; else in another frame of its burst, so it is near there.
+    pub exact: bool,
 }
 
 /// Something to add to a photo measured before.
@@ -50,7 +61,14 @@ pub struct Seer {
     /// The moment last looked at, what was found in it, and how often it was followed since the
     /// animal was last looked for anew.
     last: Option<(usize, Found, u8)>,
+    /// What can be learned from the photo just looked at, and whether the user showed it.
+    lesson: Option<(bool, Pair)>,
+    /// Photos looked at.
+    looked: usize,
 }
+
+/// Of faces surely found, one in this many is noted, to compare with.
+const NOTED: usize = 8;
 
 /// Frames an animal is followed before it is looked for anew.
 const FOLLOW: u8 = 7;
@@ -58,10 +76,48 @@ const FOLLOW: u8 = 7;
 impl Seer {
     /// With a finder.
     pub fn new(finder: Finder) -> Self {
-        Self { finder, last: None }
+        Self {
+            finder,
+            last: None,
+            lesson: None,
+            looked: 0,
+        }
+    }
+
+    /// What can be learned from the photo last looked at, and whether the user showed it.
+    pub fn take_lesson(&mut self) -> Option<(bool, Pair)> {
+        self.lesson.take()
     }
 
     fn look(&mut self, img: &Rgb, job: &Job) -> Found {
+        let found = self.found(img, job);
+        self.looked += 1;
+        let shown = job.told.is_some_and(|t| t.exact);
+        let pair = self.finder.take_pair();
+        self.lesson = pair
+            .filter(|_| shown || (job.told.is_none() && self.looked.is_multiple_of(NOTED)))
+            .map(|p| (shown, p));
+        found
+    }
+
+    fn found(&mut self, img: &Rgb, job: &Job) -> Found {
+        if let Some(t) = job.told {
+            #[allow(clippy::cast_precision_loss)] // image sizes
+            let told = Told {
+                x: f64::from(t.at[0]) * img.width as f64,
+                y: f64::from(t.at[1]) * img.height as f64,
+                exact: t.exact,
+            };
+            match self.finder.look_told(img, job.focus, told) {
+                Ok(f) if f.head.is_some() => {
+                    // The frames after it are followed from there.
+                    self.last = Some((job.moment, f, 0));
+                    return f;
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(op = "notes", error = %e, "face not taken over"),
+            }
+        }
         let before = self
             .last
             .filter(|(m, _, n)| *m == job.moment && *n < FOLLOW);

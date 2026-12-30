@@ -19,6 +19,9 @@ pub const UNUSUAL_WEIGHT: f32 = 0.05;
 /// For one not recorded in the country but in one around it: birds on the move do not stop at
 /// borders. Still left to the user to check.
 pub const NEAR_WEIGHT: f32 = 0.25;
+/// For a bird that is elsewhere at this time of the year ([`crate::seasons`]). Some stay behind or
+/// come early, so it is left to the user to check.
+pub const AWAY_WEIGHT: f32 = 0.2;
 /// The opt-in GBIF occurrence search.
 pub const GBIF_SEARCH: &str = "https://api.gbif.org/v1/occurrence/search";
 
@@ -62,6 +65,27 @@ pub fn place_prior(
         }
     }
     Some(prior)
+}
+
+/// Makes those that are `away` at this time of the year less likely. What is unusual anyway stays
+/// as it is.
+pub fn without_away(prior: &mut [f32], away: impl IntoIterator<Item = usize>) {
+    for i in away {
+        if let Some(p) = prior.get_mut(i) {
+            *p = p.min(AWAY_WEIGHT.ln());
+        }
+    }
+}
+
+/// Why a species with this log weight is not expected, in words. `None` if it is.
+pub fn why_not(prior: f32) -> Option<&'static str> {
+    if prior >= 0.0 {
+        None
+    } else if (prior - AWAY_WEIGHT.ln()).abs() < 1e-6 {
+        Some("not usually here at this time of the year")
+    } else {
+        Some("not usually seen here")
+    }
 }
 
 /// Country code → species indices, from the pack's JSON.
@@ -259,6 +283,16 @@ mod tests {
         assert_eq!(p[1], 0.0);
         assert!((p[0] - 0.05f32.ln()).abs() < 1e-6);
         assert!(place_prior(3, None, &BTreeSet::new()).is_none());
+        // Away in this month: to be checked, and no less likely than a stranger.
+        let mut away = p.clone();
+        without_away(&mut away, [0, 1, 99]);
+        assert_eq!(away[0], p[0]);
+        assert_eq!(why_not(away[0]), Some("not usually seen here"));
+        assert_eq!(
+            why_not(away[1]),
+            Some("not usually here at this time of the year")
+        );
+        assert_eq!(why_not(p[1]), None);
         // Of a country around: between the two. What the country itself has stays as it is.
         let near = place_prior(3, Some(&l), &BTreeSet::from([0, 1, 2])).unwrap();
         for i in 0..3 {

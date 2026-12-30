@@ -27,6 +27,7 @@ pub mod pipeline;
 pub mod session;
 pub mod settings;
 pub mod sharpness;
+pub mod shown;
 pub mod storage;
 pub mod taste;
 pub mod theme;

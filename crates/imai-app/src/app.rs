@@ -296,6 +296,8 @@ pub struct ImaiApp {
     learning_settings: learning::LearningSettings,
     /// What the user keeps and rejects, learned from every decision.
     tastes: crate::taste::Tastes,
+    /// The faces the user showed.
+    shown: crate::shown::ShownFaces,
     /// What the decisions were last learned from, and when.
     heard_decisions: ([u64; 5], Instant),
     /// The photo under the mouse button now held, if a click on it may decide it.
@@ -360,6 +362,7 @@ impl ImaiApp {
         ctx.set_theme(settings.theme.pref());
         let learning = crate::learning::Learning::new(&store);
         let tastes = crate::taste::Tastes::new(&store);
+        let shown = crate::shown::ShownFaces::new(&store);
         let mut app = Self {
             icons: Icons::load(),
             motion_pref: MotionPref::System,
@@ -411,6 +414,7 @@ impl ImaiApp {
             learning,
             learning_settings: learning::LearningSettings::default(),
             tastes,
+            shown,
             heard_decisions: ([0; 5], Instant::now()),
             mouse: mouse::Mouse::default(),
             fit: layout::Fit::default(),
@@ -583,6 +587,7 @@ impl ImaiApp {
             v.mouse_culls = self.settings.mouse_cull;
             v.circles = self.settings.face_circles;
             v.face_grid = self.settings.face_grid && !asks;
+            v.can_be_shown = self.settings.score && v.notes.no_finder.is_none();
             let learned = self.tastes.keeper().filter(|_| self.settings.learn_culling);
             v.usual = learned.and_then(|k| k.usual);
             v.keeper = learned
@@ -689,6 +694,20 @@ impl ImaiApp {
         }
     }
 
+    /// Takes in the faces the user showed and what was learned from them.
+    fn hear_faces(&mut self) {
+        self.shown.poll(&self.store);
+        let Some(v) = &mut self.viewer else { return };
+        for h in v.notes.faces.drain(..) {
+            self.shown.hear(h);
+        }
+    }
+
+    /// The faces the user showed (tests).
+    pub fn shown_faces(&self) -> &crate::shown::ShownFaces {
+        &self.shown
+    }
+
     /// Learns from the user's picks and rejects, if that is on: while they cull, in a moment
     /// of rest, and when the folder closes.
     fn hear_decisions(&mut self, now: bool) {
@@ -732,6 +751,8 @@ impl ImaiApp {
     fn save_session(&mut self, now: bool) {
         self.hear_names();
         self.hear_decisions(now);
+        self.hear_faces();
+        self.shown.save(&self.store, now);
         self.tastes.save(&self.store, now);
         self.learning.save(&self.store, now);
         let Some(v) = &mut self.viewer else { return };

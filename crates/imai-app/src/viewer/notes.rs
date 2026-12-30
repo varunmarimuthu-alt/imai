@@ -128,8 +128,10 @@ impl Viewer {
             .and_then(|m| m.inspection.as_ref())
             .and_then(|m| m.metadata.focus.as_ref())
             .map(|f| (f.x, f.y));
+        let id = id(p);
         Some(Job {
-            id: id(p),
+            told: self.notes.told_face(&id),
+            id,
             path: p.path.clone(),
             moment: self.analysis.place(i).map_or(usize::MAX - i, |a| a.moment),
             focus,
@@ -278,7 +280,7 @@ impl Viewer {
     }
 
     /// All that was measured in photo `i`.
-    pub(super) fn assessed(&self, i: usize) -> Option<Assessed> {
+    pub fn assessed(&self, i: usize) -> Option<Assessed> {
         self.notes.get(&id(self.lib.photos.get(i)?)).copied()
     }
 

@@ -111,6 +111,13 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   accepts them. Click a wrong one and say what it is: that file alone moves to the right folder,
   whatever burst it is from, and Imai learns from it. *I do not know* leaves it to be named later;
   it never goes back to the wrong species by itself.
+- **Show Imai the face.** When the Close-up misses a face, drag it there and press *This is the face*: the whole
+  burst is measured again there, so sharpness and the star are right, and Imai learns where faces are. What it learned
+  is used only once it finds more faces than before on photos it had not learned from. A double click takes it back;
+  Settings → Learning says how far it is and can forget it.
+- **The season counts.** With the place and the date known, a bird that is hardly ever recorded there in that month,
+  such as a winter visitor in June, is less likely to be suggested, and is left for you to check. Works without the
+  internet, from GBIF's records.
 - **Fixes from a second audit.** A double click in the species review shows the photo large and no longer
   marks it as wrong. A photo you pick after sorting goes to its species folder too when you go on with *Sort the
   keepers*. Sorting a folder you did not cull no longer teaches Imai that you keep everything. If you

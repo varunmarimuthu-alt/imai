@@ -6,10 +6,12 @@
 
 use egui::{RichText, Ui};
 
+use imai_id::faces::ENOUGH;
 use imai_vision::keeper::{Keeper, MOMENTS};
 
 use super::{UNIT, section};
 use crate::learning::Learning;
+use crate::shown::ShownFaces;
 use crate::taste::Tastes;
 use crate::theme;
 
@@ -20,6 +22,8 @@ pub(super) struct LearningSettings {
     sure: bool,
     /// The same for the decisions.
     sure_culling: bool,
+    /// The same for the faces shown.
+    sure_faces: bool,
 }
 
 impl LearningSettings {
@@ -41,6 +45,29 @@ impl LearningSettings {
             ask_twice(ui, &mut self.sure_culling, "Forget my decisions", || {
                 tastes.forget();
             });
+        }
+    }
+
+    /// Learning where faces are.
+    pub(super) fn faces(&mut self, ui: &mut Ui, shown: &mut ShownFaces) {
+        let p = theme::current(ui.ctx());
+        ui.label(
+            RichText::new(format!(
+                "Faces: {} It stays on this computer.",
+                faces_known(shown)
+            ))
+            .small()
+            .color(p.text2),
+        );
+        if shown.count() > 0 {
+            ask_twice(
+                ui,
+                &mut self.sure_faces,
+                "Forget the faces I showed",
+                || {
+                    shown.forget();
+                },
+            );
         }
     }
 
@@ -120,6 +147,30 @@ fn star_knows(k: Option<&Keeper>) -> String {
             "The star goes by the sharpest face until there are {MOMENTS} moments in which you \
              kept some frames and rejected others."
         ),
+    }
+}
+
+/// How far learning where faces are is, in words.
+fn faces_known(s: &ShownFaces) -> String {
+    match (&s.learned, s.count()) {
+        (_, 0) => "when the Close-up misses a face, drag it there and press \"This is the face\". \
+                   Imai measures that burst again and learns from it."
+            .into(),
+        (_, n) if n < ENOUGH => format!(
+            "you have shown {n}. Imai learns from {ENOUGH} on; each burst you show is measured \
+             again at once."
+        ),
+        (Some(c), _) if c.is_better() => format!(
+            "learned from {} you showed. Tested on faces it had not learned from, it finds {} of \
+             them ({} before).",
+            c.from, c.after, c.before
+        ),
+        (Some(c), _) => format!(
+            "you have shown {}. Tested on them, a change would not find faces better yet, so \
+             Imai goes on as before.",
+            c.from
+        ),
+        (None, n) => format!("you have shown {n}. Imai learns from them with the next photos."),
     }
 }
 

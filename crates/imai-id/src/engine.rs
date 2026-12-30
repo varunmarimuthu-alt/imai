@@ -865,17 +865,18 @@ impl Engine {
                 probability: own[i],
             })
             .collect();
-        let expected = priors
+        let why_not = priors
             .get(&group)
             .filter(|w| w.len() == taxonomy.len())
-            .map(|w| w[first - start] >= 0.0);
+            .map(|w| crate::lists::why_not(w[first - start]));
+        let expected = why_not.map(|w| w.is_none());
         Some(Scored {
             subject: Subject::Species(group),
             guesses,
             score: p[first],
             sure: expected != Some(false),
             expected,
-            note: "not usually seen here".into(),
+            note: why_not.flatten().unwrap_or_default().into(),
         })
     }
 
@@ -920,14 +921,16 @@ impl Engine {
                     .collect();
                 let p1 = guesses.first().map_or(0.0, |g| g.probability);
                 let p2 = guesses.get(1).map_or(0.0, |g| g.probability);
-                let expected = prior.zip(guesses.first()).map(|(pr, g)| pr[g.index] >= 0.0);
+                let why_not = prior
+                    .zip(guesses.first())
+                    .map(|(pr, g)| crate::lists::why_not(pr[g.index]));
+                let expected = why_not.map(|w| w.is_none());
                 let sure_species = p1 >= cfg.sure_probability && p1 - p2 >= cfg.sure_margin;
                 let sure = sure_species && router_sure && expected != Some(false);
-                let note = if expected == Some(false) {
-                    "not usually seen here".into()
-                } else {
-                    unsure_note(!sure_species || router_sure).into()
-                };
+                let note = why_not
+                    .flatten()
+                    .unwrap_or_else(|| unsure_note(!sure_species || router_sure))
+                    .into();
                 Scored {
                     subject: Subject::Species(g),
                     guesses,

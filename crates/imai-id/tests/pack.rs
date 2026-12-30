@@ -187,7 +187,7 @@ fn reports_each_group_and_loads_the_ready_ones() {
     let loc = imai_id::locality::Locality::load(&pack).unwrap();
     let place = loc.place(Some((10.33, 76.96)), None).unwrap();
     assert_eq!(place.name, "Valparai");
-    let pp = loc.priors(&place, None);
+    let pp = loc.priors(&place, None, None);
     assert_eq!(pp.lists[&Group::Birds], "Recorded in India (GBIF)");
     assert_eq!(pp.priors[&Group::Birds][0], 0.0);
 }

@@ -22,7 +22,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use assess::Job;
+use assess::{Job, ToldFace};
+use imai_id::faces::{Lesson, Lessons};
 use imai_id::image::Rgb;
 use imai_raw::ReadMode;
 use report::{Assessed, Summary};
@@ -30,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::decoder::CardBytes;
 use crate::naming::ModelsFrom;
+use crate::shown::Heard;
 use crate::storage::Store;
 
 /// Photos measured at most: enough for every lesson, and done while the kettle boils.
@@ -57,14 +59,16 @@ struct Record {
 enum Msg {
     /// The animal cannot be looked for: why.
     NoFinder(String),
-    One(String, Option<Assessed>),
+    One(String, Option<Assessed>, Option<ToldFace>),
+    Face(Heard),
 }
 
 /// A photo, and what is measured in it: one photo can come more than once, for different things.
-type Kind = (String, Option<assess::More>, bool);
+type Kind = (String, Option<assess::More>, bool, Option<[u32; 2]>);
 
 fn kind(j: &Job) -> Kind {
-    (j.id.clone(), j.more.map(|m| m.1), j.raw)
+    let told = j.told.map(|t| t.at.map(f32::to_bits));
+    (j.id.clone(), j.more.map(|m| m.1), j.raw, told)
 }
 
 /// What the window and the worker share.
@@ -141,6 +145,10 @@ pub struct Notes {
     /// Could not be read, so not tried again while the folder is open.
     unreadable: std::collections::BTreeSet<String>,
     auto: BTreeMap<String, bool>,
+    /// Where the user said a face is, while the folder is open; what was measured keeps it.
+    told: HashMap<String, ToldFace>,
+    /// Heard about faces, for the app to take.
+    pub faces: Vec<Heard>,
     reading: Option<Receiver<Option<Vec<u8>>>>,
     running: Option<Running>,
     /// Counts changes, to work the report out again.
@@ -182,6 +190,41 @@ impl Notes {
             Some(a) => job.raw && !a.room_tried && !self.unreadable.contains(&job.id),
             None => !self.unreadable.contains(&job.id),
         }
+    }
+
+    /// The user says where the face is in these photos: they are measured again, there.
+    pub fn tell_faces(&mut self, faces: Vec<(String, ToldFace)>) {
+        for (id, told) in faces {
+            self.photos.remove(&id);
+            self.told.insert(id, told);
+        }
+        self.dirty = true;
+        self.generation += 1;
+    }
+
+    /// Imai finds the face in these photos by itself again. Whether it had been told.
+    pub fn untell_faces<'a>(&mut self, ids: impl IntoIterator<Item = &'a String>) -> bool {
+        let mut any = false;
+        for id in ids {
+            if self.told.remove(id).is_some() {
+                self.photos.remove(id);
+                self.faces.push(Heard::TakenBack(self.lesson_key(id)));
+                any = true;
+            }
+        }
+        self.dirty |= any;
+        self.generation += u64::from(any);
+        any
+    }
+
+    /// Where the user said the face is in a photo.
+    pub fn told_face(&self, id: &str) -> Option<ToldFace> {
+        self.told.get(id).copied()
+    }
+
+    /// A photo of this folder as a number.
+    fn lesson_key(&self, id: &str) -> String {
+        key_of(&self.root, id)
     }
 
     /// Whether a photo was tried and could not be read.
@@ -233,11 +276,14 @@ impl Notes {
         }
     }
 
-    /// Measures `jobs` on a worker thread, and what it is told later. With `animals_only`,
-    /// not at all when animals cannot be looked for.
+    /// Measures `jobs` on a worker thread, and what it is told later, finding faces as the
+    /// user has shown (`lessons`). With `animals_only`, not at all when animals cannot be looked
+    /// for.
+    #[allow(clippy::too_many_arguments)] // one place starts it
     pub fn start(
         &mut self,
         jobs: Vec<Job>,
+        lessons: Arc<Lessons>,
         models: &ModelsFrom,
         bytes: Arc<CardBytes>,
         mode: ReadMode,
@@ -251,6 +297,7 @@ impl Notes {
         let shared = Arc::new(Shared::default());
         let (s, m, total) = (Arc::clone(&shared), Arc::clone(&models.0), jobs.len());
         shared.put(jobs);
+        let root = self.root.clone();
         let spawned = std::thread::Builder::new()
             .name("imai-notes".into())
             .spawn(move || {
@@ -263,7 +310,15 @@ impl Notes {
                     if needs_finder && !asked {
                         asked = true;
                         match m.finder() {
-                            Ok(f) => finds = Some(assess::Seer::new(f)),
+                            Ok(mut f) => {
+                                let learned = lessons.learn(imai_id::head::head_weights());
+                                if let Some(c) = learned {
+                                    let use_it = c.is_better().then(|| Arc::new(c.clone()));
+                                    f.learn(use_it);
+                                    let _ = tx.send(Msg::Face(Heard::Learned(c)));
+                                }
+                                finds = Some(assess::Seer::new(f));
+                            }
                             Err(e) => {
                                 let _ = tx.send(Msg::NoFinder(e));
                                 if animals_only {
@@ -290,7 +345,14 @@ impl Notes {
                         photos += 1;
                         took += begun.elapsed();
                     }
-                    if tx.send(Msg::One(job.id, seen)).is_err() {
+                    if let Some((shown, (right, rival))) =
+                        finds.as_mut().and_then(assess::Seer::take_lesson)
+                    {
+                        let l = Lesson::new(key_of(&root, &job.id), &right, &rival);
+                        let heard = if shown { Heard::Shown(l) } else { Heard::Sound(l) };
+                        let _ = tx.send(Msg::Face(heard));
+                    }
+                    if tx.send(Msg::One(job.id, seen, job.told)).is_err() {
                         return;
                     }
                     repaint();
@@ -346,7 +408,12 @@ impl Notes {
             loop {
                 match r.rx.try_recv() {
                     Ok(Msg::NoFinder(why)) => self.no_finder = Some(why),
-                    Ok(Msg::One(id, seen)) => {
+                    Ok(Msg::Face(h)) => self.faces.push(h),
+                    // Measured before the user showed, or took back, where the face is.
+                    Ok(Msg::One(id, _, told)) if self.told.get(&id).copied() != told => {
+                        self.generation += 1;
+                    }
+                    Ok(Msg::One(id, seen, _)) => {
                         r.done += 1;
                         self.generation += 1;
                         match seen {
@@ -467,15 +534,24 @@ impl Notes {
                 Err(TryRecvError::Empty) => {
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                Ok(Msg::One(id, Some(a))) => {
+                Ok(Msg::One(id, Some(a), told)) if self.told.get(&id).copied() == told => {
                     self.photos.insert(id, a);
                     self.dirty = true;
                 }
                 Ok(Msg::NoFinder(why)) => self.no_finder = Some(why),
-                Ok(Msg::One(_, None)) => {}
+                Ok(Msg::Face(h)) => self.faces.push(h),
+                Ok(Msg::One(..)) => {}
             }
         }
     }
+}
+
+/// A photo as a number that does not tell its name.
+fn key_of(root: &str, id: &str) -> String {
+    format!(
+        "{:016x}",
+        xxhash_rust::xxh3::xxh3_64(format!("{root}|{id}").as_bytes())
+    )
 }
 
 /// Every session's summary, by its folder's hash and its day.
@@ -564,6 +640,7 @@ mod tests {
             moment: 0,
             focus: None,
             raw: false,
+            told: None,
             more: None,
         };
         let seen: Assessed = serde_json::from_value(serde_json::json!({

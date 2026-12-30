@@ -140,16 +140,22 @@ struct Waiting {
 /// A tenth of a degree each way, and the country.
 type Cell = (i64, i64, String);
 
-/// Priors are the same for a whole outing, so they are worked out once per place.
+/// Priors are the same for a whole outing, so they are worked out once per place and month.
 #[derive(Default)]
 struct Places {
     /// The place typed, once it was looked up.
     typed: std::cell::OnceCell<Option<Place>>,
-    known: Vec<(Option<Cell>, PlacePriors)>,
+    known: Vec<(Option<Cell>, Option<u32>, PlacePriors)>,
 }
 
 impl Places {
-    fn at(&mut self, loc: &Locality, gps: Option<(f64, f64)>, o: &Options<'_>) -> usize {
+    fn at(
+        &mut self,
+        loc: &Locality,
+        gps: Option<(f64, f64)>,
+        month: Option<u32>,
+        o: &Options<'_>,
+    ) -> usize {
         // What was typed is looked up once, not for every moment.
         let place = match gps {
             Some(_) => loc.place(gps, None),
@@ -166,16 +172,16 @@ impl Places {
                 p.country.clone(),
             )
         });
-        if let Some(i) = self.known.iter().position(|k| k.0 == key) {
+        if let Some(i) = self.known.iter().position(|k| k.0 == key && k.1 == month) {
             return i;
         }
-        let priors = place.map_or_else(PlacePriors::default, |p| loc.priors(&p, o.nearby));
-        self.known.push((key, priors));
+        let priors = place.map_or_else(PlacePriors::default, |p| loc.priors(&p, month, o.nearby));
+        self.known.push((key, month, priors));
         self.known.len() - 1
     }
 
     fn priors(&self, i: usize) -> &BTreeMap<Group, Vec<f32>> {
-        &self.known[i].1.priors
+        &self.known[i].2.priors
     }
 }
 
@@ -293,7 +299,7 @@ fn one_moment(
                 continue;
             }
         };
-        let pi = *at.get_or_insert_with(|| places.at(loc, photo.gps, o));
+        let pi = *at.get_or_insert_with(|| places.at(loc, photo.gps, photo.month, o));
         let id = eng.identify(&photo.pixels, photo.focus, places.priors(pi))?;
         let settled =
             id.status == Status::Identified && id.best().is_none_or(|g| g.probability >= SETTLED);
@@ -308,7 +314,7 @@ fn one_moment(
             break;
         }
     }
-    let pi = at.unwrap_or_else(|| places.at(loc, None, o));
+    let pi = at.unwrap_or_else(|| places.at(loc, None, None, o));
     let id = eng
         .together(&looks, places.priors(pi))
         .unwrap_or_else(|| Identification::nothing("the photo could not be read"));
@@ -316,7 +322,7 @@ fn one_moment(
         Some(l) => l.apply(eng, &id, places.priors(pi)),
         None => id,
     };
-    let place = places.known[pi].1.place.clone();
+    let place = places.known[pi].2.place.clone();
     let question = match (&o.second, &best) {
         (Some((_, make)), Some((photo, shown))) if worth_asking(&id) => {
             make(photo, shown).map(|jpeg| {

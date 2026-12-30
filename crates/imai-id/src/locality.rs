@@ -139,9 +139,15 @@ impl Locality {
         words
     }
 
-    /// Priors for every ready group at `place`. With `online` (opt-in), GBIF records within
-    /// 100 km come first, cached in the given folder.
-    pub fn priors(&self, place: &Place, online: Option<(&dyn Fetch, &Path)>) -> PlacePriors {
+    /// Priors for every ready group at `place`, in `month` if it is known. With `online`
+    /// (opt-in), GBIF records within 100 km come first, cached in the given folder.
+    pub fn priors(
+        &self,
+        place: &Place,
+        month: Option<u32>,
+        online: Option<(&dyn Fetch, &Path)>,
+    ) -> PlacePriors {
+        let away = month.map_or_else(Vec::new, |m| crate::seasons::away(place.lat, place.lon, m));
         let mut out = PlacePriors {
             place: Some(place.clone()),
             ..PlacePriors::default()
@@ -176,7 +182,11 @@ impl Locality {
                 .flatten()
                 .copied()
                 .collect();
-            if let Some(p) = lists::place_prior(gl.species, list.as_ref(), &near) {
+            if let Some(mut p) = lists::place_prior(gl.species, list.as_ref(), &near) {
+                if *g == Group::Birds {
+                    let gone = away.iter().filter_map(|k| gl.gbif_keys.get(k)).flatten();
+                    lists::without_away(&mut p, gone.copied());
+                }
                 out.priors.insert(*g, p);
             }
             if let Some(l) = list {

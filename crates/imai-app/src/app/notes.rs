@@ -89,8 +89,15 @@ impl ImaiApp {
             }
             if !jobs.is_empty() {
                 let repaint = super::repaint_fn(ctx);
-                v.notes
-                    .start(jobs.to_vec(), &self.models, bytes, mode, false, repaint);
+                v.notes.start(
+                    jobs.to_vec(),
+                    self.shown.lessons(),
+                    &self.models,
+                    bytes,
+                    mode,
+                    false,
+                    repaint,
+                );
                 return;
             }
         }

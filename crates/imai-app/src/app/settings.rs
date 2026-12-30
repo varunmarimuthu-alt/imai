@@ -283,6 +283,7 @@ impl ImaiApp {
                     Group::Learning => {
                         self.learning_settings
                             .culling(ui, &mut s.learn_culling, &mut self.tastes);
+                        self.learning_settings.faces(ui, &mut self.shown);
                         self.learning_settings
                             .ui(ui, &mut s.learn, &mut self.learning);
                     }
