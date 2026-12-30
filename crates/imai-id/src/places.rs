@@ -602,4 +602,92 @@ mod tests {
         assert_eq!(g.countries_near(&valparai, 1000.0), ["LK"]);
         assert_eq!(g.countries_near(&valparai, 100.0), Vec::<String>::new());
     }
+
+    #[test]
+    fn whatever_is_typed_or_dictated_is_answered_soon() {
+        let real = std::env::var("IMAI_PLACES").ok();
+        let g = match real {
+            Some(p) => Gazetteer::from_csv(&std::fs::read_to_string(p).unwrap()).unwrap(),
+            None => Gazetteer::from_csv(CSV).unwrap(),
+        };
+        let names: Countries = [("IN", "India"), ("KE", "Kenya"), ("LK", "Sri Lanka")]
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .into();
+        let bits = [
+            "",
+            " ",
+            ",",
+            ", ,",
+            "-",
+            "near",
+            "the",
+            "forest",
+            "park",
+            "sanctuary",
+            "lake",
+            "of",
+            "மு",
+            "து",
+            "ನಾಗರ",
+            "हॉल",
+            "東京",
+            "é",
+            "e\u{301}",
+            "ß",
+            "İ",
+            "🦜",
+            "\u{200d}",
+            "\u{0}",
+            "'",
+            "\"",
+            "12.5",
+            "-91",
+            "999,999",
+            "NaN",
+            "1e999",
+            "inf",
+            "11.6 76.1",
+            "11.6N, 76.1E",
+            "Kenya",
+            "India",
+            "IN",
+            "Rann",
+            "Kutch",
+            "Masai",
+            "Mara",
+            "a",
+            "xx",
+            "Pollachi",
+            "Tamil Nadu",
+            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        ];
+        let mut s = 9u32;
+        let mut roll = |n: usize| {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (s >> 16) as usize % n
+        };
+        let mut slowest = (std::time::Duration::ZERO, String::new());
+        for _ in 0..80 {
+            let n = 1 + roll(6);
+            let mut text = String::new();
+            for _ in 0..n {
+                text.push_str(bits[roll(bits.len())]);
+                text.push_str(["", " ", ", "][roll(3)]);
+            }
+            // The box takes eighty.
+            let text: String = text.chars().take(80).collect();
+            let t = std::time::Instant::now();
+            let one = g.meant(&text, &names);
+            for p in g.others(&text, one.as_ref(), &names, 4).iter().chain(&one) {
+                assert!(
+                    p.lat.abs() <= 90.0 && p.lon.abs() <= 180.0,
+                    "{text:?}: {p:?}"
+                );
+            }
+            if t.elapsed() > slowest.0 {
+                slowest = (t.elapsed(), text);
+            }
+        }
+        println!("slowest: {slowest:?}");
+    }
 }

@@ -464,14 +464,27 @@ fn species_folder(s: &Species) -> Option<String> {
 }
 
 /// Letters, digits, spaces and `'()-` of a name; anything a file system may refuse is dropped.
+/// The signs that belong to the letters of Indian and South-East Asian scripts stay, such as the
+/// pulli in "காட்டுப்பூனை".
 pub fn safe_name(name: &str) -> Option<String> {
     let kept: String = name
         .chars()
         .map(|c| if c == '/' || c == '\\' { ' ' } else { c })
-        .filter(|c| c.is_alphanumeric() || " '()-".contains(*c))
+        .filter(|c| {
+            c.is_alphanumeric() || " '()-".contains(*c) || ('\u{900}'..='\u{fff}').contains(c)
+        })
         .collect();
     let s = kept.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!s.is_empty()).then_some(s)
+    // Windows keeps these names for itself.
+    let kept_back = ["con", "prn", "aux", "nul"].contains(&s.to_lowercase().as_str())
+        || s.len() == 4
+            && ["com", "lpt"].contains(&s.to_lowercase().get(..3).unwrap_or_default())
+            && s.ends_with(|c: char| c.is_ascii_digit());
+    match s {
+        s if s.is_empty() => None,
+        s if kept_back => Some(format!("{s} (name)")),
+        s => Some(s),
+    }
 }
 
 #[cfg(test)]
@@ -486,5 +499,11 @@ mod tests {
         );
         assert_eq!(safe_name("a/b: c*?.").as_deref(), Some("a b c"));
         assert_eq!(safe_name("../.."), None);
+        assert_eq!(safe_name("காட்டுப்பூனை").as_deref(), Some("காட்டுப்பூனை"));
+        assert_eq!(safe_name("ಹುಲಿ ಮತ್ತು").as_deref(), Some("ಹುಲಿ ಮತ್ತು"));
+        assert_eq!(safe_name("Con").as_deref(), Some("Con (name)"));
+        assert_eq!(safe_name("LPT1").as_deref(), Some("LPT1 (name)"));
+        assert_eq!(safe_name("Aux.").as_deref(), Some("Aux (name)"));
+        assert_eq!(safe_name("Condor").as_deref(), Some("Condor"));
     }
 }

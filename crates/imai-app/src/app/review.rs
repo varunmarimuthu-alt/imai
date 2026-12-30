@@ -239,9 +239,12 @@ impl ImaiApp {
                 let rect = ui.available_rect_before_wrap();
                 let id = egui::Id::unique(&kind.name.common).value();
                 match v.draw_kind(ui, rect, &kind.frames, &r.marked, r.faces, id) {
-                    Some(Tile::Mark(i)) => {
+                    Some(t @ (Tile::Mark(i) | Tile::Twice(i))) => {
                         if !r.marked.remove(&i) {
                             r.marked.insert(i);
+                        }
+                        if matches!(t, Tile::Twice(_)) {
+                            act = Some(Act::Large(Some(i)));
                         }
                     }
                     Some(Tile::Enlarge(i)) => act = Some(Act::Large(Some(i))),

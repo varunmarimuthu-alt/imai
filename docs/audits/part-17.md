@@ -250,6 +250,30 @@ folders as listed in SECURITY.md, and tests; no new network call; no file access
 - The countries around count for a quarter. They are those with a town within 800 km of the place; for places
   known only by their country, of its middle.
 
+### A hostile audit of the whole (30 December, evening, asked for by the owner)
+
+Read again with the aim of breaking it: the end of the cull, sorting, review, names, learning, the session, the
+ledger and its writer thread, the face grid, the Close-up's workers, places, storage. `random_use.rs` now also
+plays with sorting, the review and the face grid, in a folder that was culled and in one that is only sorted; it
+checks besides that no decision changes while species are looked over, and that every copy is in the folder Imai
+believes it is in. Random text in many scripts is thrown at the place look-up. Found and fixed, each with a test
+that fails without its fix unless noted:
+
+- **A photo no longer picked kept its copy in Picks** when saving is set to *When I save* (not the default).
+  The save left out photos without marks, though they had copies. The writer now decides from its own record.
+- **Sorting a folder without a cull taught Imai that the user keeps everything.** The photos were noted under another
+  id than the one learning looks for. The old test looked before anything was measured, so it could not see it.
+- **A save stopped while sorting** left the wish to name, so the next plain save went on to name by itself.
+- **A double click in the review**, to see a photo large, also marked it as wrong.
+- **Folder names of species typed in Tamil, Kannada and other Indian scripts** lost the pulli or virama, so they were
+  misspelt. "Con", "Aux" and the like, which Windows refuses, get "(name)" after them. "???" is no name.
+- **Looking at photos again to learn from them** replaced what had been found with the place known by guesses made
+  without it. They showed only if the user took a name back. (By reading; no test.)
+- A Mac's `._DSC_0001.NEF` files were listed as photos that could not be read.
+
+Suspected and cleared, by reading: a folder for sorting that cannot be opened, the face grid when undo leads to another
+burst, a second window, a writer that ends in the middle of a save.
+
 ## Risks
 
 - What is learned rests on what Imai measures. Someone who keeps photos for pose or rarity will see it stay unsure, which it says.

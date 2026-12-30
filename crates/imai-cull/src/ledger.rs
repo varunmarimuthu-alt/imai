@@ -471,6 +471,11 @@ impl Ledger {
         &self.doc
     }
 
+    /// Whether there is anything to do for a photo: it has marks, or copies, or had them.
+    pub fn knows(&self, src: &Source) -> bool {
+        self.doc.photos.contains_key(&src.id())
+    }
+
     /// Changes the settings (applied at the next reconcile of each photo).
     pub fn set_settings(&mut self, s: SessionSettings) {
         self.doc.settings = s;

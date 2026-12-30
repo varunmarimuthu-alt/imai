@@ -298,7 +298,7 @@ fn page(ui: &mut Ui, v: &Viewer, r: &Report, sessions: &[&Summary], act: &mut Op
     let auto = v.autopicked();
     if auto > 0 {
         let text = format!(
-            "{} of these photos were decided by Autopick, not by you.",
+            "{} of these photos were decided by Imai, not by you.",
             thousands(auto)
         );
         ui.label(RichText::new(text).small().color(p.text2));

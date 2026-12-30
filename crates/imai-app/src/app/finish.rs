@@ -299,7 +299,10 @@ impl ImaiApp {
     pub(super) fn after_saving(&mut self) {
         let Some(s) = self.summary.take() else { return };
         if s.stopped {
+            // Nothing goes on by itself after that, now or with a later save.
             self.finish.step = None;
+            self.finish.then_name = false;
+            self.finish.again = false;
             return;
         }
         let kept = self
@@ -331,6 +334,8 @@ impl ImaiApp {
     pub(super) fn stop_here(&mut self) {
         self.finish.asked = true;
         self.finish.step = None;
+        self.finish.again = false;
+        self.finish.save_first = false;
         let whole = std::mem::take(&mut self.finish.whole_folder);
         if let Some(v) = &mut self.viewer
             && !whole

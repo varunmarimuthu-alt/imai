@@ -218,7 +218,7 @@ fn the_notes_only_adds_what_the_scores_left_out() {
         let v = h.state_mut().viewer.as_mut().unwrap();
         v.notes_jobs().0.is_empty() && !v.notes.is_running()
     });
-    h.get_by_label_contains("decided by Autopick, not by you");
+    h.get_by_label_contains("decided by Imai, not by you");
     h.key_press(Key::Escape);
     scored(&mut h);
     let v = h.state().viewer.as_ref().unwrap();

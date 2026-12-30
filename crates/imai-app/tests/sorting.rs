@@ -135,6 +135,9 @@ fn a_folder_nobody_culled_is_sorted_looked_over_and_taken_up_again() {
     pump(&mut h, |h| at(h, Step::Sorted));
     two(&mut h);
     assert!(!h.state().is_notes_open(), "it was no cull");
+    pump(&mut h, |h| {
+        h.state().viewer.as_ref().unwrap().scores_complete()
+    });
     let v = h.state_mut().viewer.as_mut().unwrap();
     assert!(v.decisions().is_empty(), "no choice of the user's to learn");
     let out = std::fs::read_dir(&home).unwrap().next().unwrap().unwrap();
@@ -387,5 +390,127 @@ fn sorting_goes_on_whatever_stopped_it() {
     h.get_by_label("Resume sorting: 1 to name").click();
     two(&mut h);
     assert!(at(&h, Step::Sorted));
+    h.state_mut().finish();
+}
+
+#[test]
+fn a_double_click_enlarges_a_photo_and_does_not_call_it_wrong() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = folder(tmp.path(), "Rann");
+    let home = tmp.path().join("Keepers");
+    std::fs::create_dir(&home).unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = app(None, settings.path(), &home);
+    h.state_mut().sort_folder(root);
+    pump(&mut h, |h| at(h, Step::Ask));
+    two(&mut h);
+    h.get_by_label("Start sorting").click();
+    pump(&mut h, |h| at(h, Step::Sorted));
+    two(&mut h);
+    h.get_by_label("Look over the species first").click();
+    two(&mut h);
+    let tile = "Wrong name: DSC_0001.JPG";
+    pump(&mut h, |h| h.query_by_label(tile).is_some());
+    let on = h.get_by_label(tile).rect().center();
+    // Frames are far apart here.
+    h.ctx
+        .options_mut(|o| o.input_options.max_double_click_delay = 1.0);
+    for _ in 0..8 {
+        h.step();
+    }
+    h.hover_at(on);
+    h.step();
+    for pressed in [true, false, true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: on,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    two(&mut h);
+    assert!(h.query_by_label("Back to all  (Space)").is_some(), "large");
+    assert_eq!(h.state().review_at().unwrap().1, 0, "not marked as wrong");
+    h.state_mut().finish();
+}
+
+#[test]
+fn a_save_stopped_while_sorting_names_nothing_later() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Rann");
+    std::fs::create_dir(&root).unwrap();
+    for i in 0..400u32 {
+        let bytes = taken_at(
+            &imai_raw::fixtures::plain_jpeg(96, 96, [230; 3]),
+            i * 10_000,
+        );
+        std::fs::write(root.join(format!("DSC_{i:04}.JPG")), bytes).unwrap();
+    }
+    let home = tmp.path().join("Keepers");
+    std::fs::create_dir(&home).unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = app(None, settings.path(), &home);
+    h.state_mut().settings.notes_when_done = false;
+    h.state_mut().sort_folder(root);
+    pump(&mut h, |h| at(h, Step::Ask));
+    two(&mut h);
+    h.get_by_label("Start sorting").click();
+    pump(&mut h, |h| h.state().finish_step() == Some(Step::Saving));
+    h.state().viewer.as_ref().unwrap().cull.stop_save();
+    pump(&mut h, |h| !h.state().is_saving());
+    h.key_press(Key::Escape);
+    pump(&mut h, |h| h.state().finish_step().is_none());
+    // Only a save is asked for now.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::S);
+    pump(&mut h, |h| h.state().is_saving());
+    pump(&mut h, |h| !h.state().is_saving());
+    for _ in 0..20 {
+        h.step();
+        assert_ne!(h.state().finish_step(), Some(Step::Naming));
+        assert!(!h.state().viewer.as_ref().unwrap().names.is_running());
+    }
+    h.state_mut().finish();
+}
+
+#[test]
+fn a_photo_no_longer_picked_leaves_the_output_even_after_a_stopped_save() {
+    use imai_app::session::{Cull, Pointer, SaveMode, key};
+    use imai_cull::book::Edit;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = folder(tmp.path(), "Rann");
+    let out = tmp.path().join("Out");
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = app(Some(&root), settings.path(), tmp.path());
+    wait_ready(&mut h);
+    let photos = h.state().viewer.as_ref().unwrap().lib.photos.clone();
+    let wait = Duration::from_mins(1);
+    let mut c = Cull::new(Pointer::parse(&root, None), SaveMode::Batch, false);
+    c.attach(&root, &out, false, Arc::new(|| ())).unwrap();
+    c.wait_idle_for(&photos, wait);
+    let decide = |c: &mut Cull, d| {
+        let all = photos.iter().map(|p| (key(p), Edit::Decide(d))).collect();
+        c.apply(all, &photos);
+    };
+    let count = || sorted(&out).values().map(Vec::len).sum::<usize>();
+    let save = |c: &mut Cull| {
+        c.save_all(&photos, false);
+        c.wait_idle(wait);
+    };
+    decide(&mut c, Some(Decision::Pick));
+    save(&mut c);
+    assert_eq!(count(), 6);
+    decide(&mut c, None);
+    save(&mut c);
+    assert_eq!(count(), 0, "none is picked now");
+    // The same when the save that would take them out is stopped.
+    decide(&mut c, Some(Decision::Pick));
+    save(&mut c);
+    decide(&mut c, None);
+    c.save_all(&photos, false);
+    c.stop_save();
+    c.wait_idle(wait);
+    save(&mut c);
+    assert_eq!(count(), 0, "the save was stopped, then done");
     h.state_mut().finish();
 }

@@ -74,7 +74,8 @@ impl Name {
     /// A name the user typed that is in no list. `None` if there is nothing in it.
     pub fn typed(text: &str) -> Option<Self> {
         let common = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        (!common.is_empty()).then(|| Self {
+        // "???" is no name, and no folder could be called that.
+        workflow::safe_name(&common).map(|_| Self {
             common: common.chars().take(80).collect(),
             ..Self::default()
         })
@@ -1153,7 +1154,10 @@ impl Names {
 
     /// Takes in one moment's result.
     fn found(&mut self, i: usize, entry: &Entry) {
-        let Some(r) = &self.running else { return };
+        // Only looked at to learn from, without the place: what was found before is better.
+        let Some(r) = self.running.as_ref().filter(|r| !r.quiet) else {
+            return;
+        };
         // A photo the user took out of a species does not go back to it, or anywhere, unasked.
         let unasked = entry.outcome == Outcome::Sure;
         for id in r.ids.get(i).into_iter().flatten() {
@@ -1493,6 +1497,7 @@ mod tests {
             "Common Frog"
         );
         assert_eq!(Name::typed("   "), None);
+        assert_eq!(Name::typed("???"), None, "no folder can be called that");
     }
 
     #[test]

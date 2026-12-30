@@ -9,7 +9,9 @@
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
+    clippy::print_stdout,
     clippy::too_many_lines,
+    clippy::unnecessary_debug_formatting,
     missing_docs
 )]
 
@@ -73,7 +75,12 @@ fn choose_output(h: &mut Harness<'_, ImaiApp>, out: &Path) {
     });
 }
 
-const PLAIN: [Key; 38] = [
+const PLAIN: [Key; 43] = [
+    Key::T,
+    Key::T,
+    Key::D,
+    Key::Space,
+    Key::ArrowDown,
     Key::P,
     Key::P,
     Key::P,
@@ -131,6 +138,26 @@ const COMMAND: [Key; 14] = [
     Key::Comma,
 ];
 const SHIFT: [Key; 4] = [Key::C, Key::P, Key::X, Key::H];
+/// The steps of sorting: when one of these is there it is pressed more often than not.
+const SORTING: [&str; 17] = [
+    "Start sorting",
+    "Stop here",
+    "Name the",
+    "Look over",
+    "Look over",
+    "Accept all as they are",
+    "Change the place",
+    "Try again",
+    "Go on later",
+    "All Or",
+    "Give ",
+    "I do not know",
+    "Magpie",
+    "Clear",
+    "Back to all",
+    "Close  (Esc)",
+    "Finish",
+];
 /// Buttons pressed when they are there.
 const BUTTONS: [&str; 8] = [
     "Pick and reject",
@@ -143,8 +170,25 @@ const BUTTONS: [&str; 8] = [
     "Go on",
 ];
 
+fn button<'a>(h: &'a Harness<'_, ImaiApp>, b: &'a str) -> Option<egui_kittest::Node<'a>> {
+    h.query_all_by_label_contains(b).find(|n| {
+        let n = n.accesskit_node();
+        n.role() == Role::Button && !n.is_disabled() && n.label().is_some_and(|l| l.starts_with(b))
+    })
+}
+
 #[test]
 fn random_use_never_harms_the_card_or_loses_a_pick() {
+    play(false);
+}
+
+#[test]
+fn random_sorting_never_harms_the_card_or_loses_a_photo() {
+    play(true);
+}
+
+/// With `sort`, a folder that is only to be sorted, and most of the clicks go there.
+fn play(sort: bool) {
     let number = |name: &str, usual: u64| std::env::var(name).map_or(usual, |s| s.parse().unwrap());
     let (seed, steps) = (number("IMAI_SEED", 1), number("IMAI_STEPS", 500));
     let f = make_folder(24);
@@ -185,7 +229,37 @@ fn random_use_never_harms_the_card_or_loses_a_pick() {
         usize::try_from((s >> 16) % n as u64).unwrap()
     };
     let mut did = Vec::new();
+    if sort {
+        // Undecided again, so all of it is to be sorted.
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.step();
+        h.state_mut().sort_folder(f.root.clone());
+    }
     for _ in 0..steps {
+        let reviewing = h.state().is_reviewing().then(|| marks(&h));
+        if roll(if sort { 2 } else { 6 }) == 0 {
+            // A photo in the review or the face grid, or a step of sorting.
+            let tiles: Vec<_> = h
+                .query_all_by_role(Role::CheckBox)
+                .filter(|n| {
+                    let l = n.accesskit_node().label().unwrap_or_default();
+                    l.starts_with("Wrong name: ") || l.contains("eep")
+                })
+                .collect();
+            let there: Vec<&str> = SORTING
+                .into_iter()
+                .filter(|b| button(&h, b).is_some())
+                .collect();
+            if !tiles.is_empty() && (there.is_empty() || roll(2) == 0) {
+                tiles[roll(tiles.len())].click_accesskit();
+                did.push("[tile]".into());
+            } else if !there.is_empty() {
+                let b = there[roll(there.len())];
+                button(&h, b).unwrap().click_accesskit();
+                did.push(format!("[{b}]"));
+            }
+            h.step();
+        }
         match roll(20) {
             0..14 => {
                 let k = PLAIN[roll(PLAIN.len())];
@@ -223,6 +297,13 @@ fn random_use_never_harms_the_card_or_loses_a_pick() {
             h.key_press(Key::Escape);
             h.step();
         }
+        if let Some(before) = reviewing.filter(|_| h.state().is_reviewing()) {
+            assert_eq!(
+                marks(&h),
+                before,
+                "seed {seed}: decided while looking species over"
+            );
+        }
         // Sometimes the workers get a moment, sometimes not.
         if roll(4) == 0 {
             std::thread::sleep(std::time::Duration::from_millis(3));
@@ -238,14 +319,19 @@ fn random_use_never_harms_the_card_or_loses_a_pick() {
         let all = v.lib.photos.iter().filter(picked);
         all.map(|p| p.name.clone()).collect()
     };
+    let kept_in = h.state().viewer.as_ref().unwrap().cull.output();
+    let kept_in = kept_in.map_or_else(|| out.clone(), Path::to_path_buf);
     h.state_mut().finish();
+    // Where Imai believes each copy is.
+    let folders = h.state().viewer.as_ref().unwrap().cull.folders.clone();
     drop(h);
     assert_eq!(snapshot(&f.root), card, "seed {seed}: {tail}");
 
     let wrote = snapshot(&out);
-    let deep = wrote
-        .keys()
-        .filter(|p| p.strip_prefix(&out).unwrap().components().count() > 2);
+    let deep = wrote.keys().filter(|p| {
+        p.strip_prefix(&kept_in)
+            .is_ok_and(|p| p.components().count() > 2)
+    });
     println!(
         "{} picks, {} files in species folders",
         picks.len(),
@@ -262,6 +348,17 @@ fn random_use_never_harms_the_card_or_loses_a_pick() {
             usize::from(picks.contains(name)),
             "seed {seed}, {name}: {there:?}\n{tail}"
         );
+    }
+    for (id, folder) in &folders {
+        let name = id.split('|').next().unwrap();
+        if picks.contains(name) {
+            let at = kept_in.join("Picks").join(folder).join(name);
+            let there: Vec<_> = wrote.keys().filter(|p| p.ends_with(name)).collect();
+            assert!(
+                at.is_file(),
+                "seed {seed}: {name} is not in {folder} but {there:?}\n{tail}"
+            );
+        }
     }
     for (p, (bytes, _)) in &wrote {
         let name = p.file_name().unwrap();

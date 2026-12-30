@@ -248,6 +248,10 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
         let Some(name) = e.rel.last().cloned() else {
             continue;
         };
+        // A Mac leaves "._DSC_1.NEF" beside "DSC_1.NEF" on a card: no photo.
+        if name.starts_with("._") {
+            continue;
+        }
         let folder = e.rel[..e.rel.len() - 1].join("/");
         let (stem, ext) = match name.rsplit_once('.') {
             Some((s, x)) => (s.to_ascii_lowercase(), x.to_ascii_lowercase()),
@@ -538,6 +542,8 @@ mod tests {
                 e("clip.MOV"),
                 e("DSC_0002.xmp"),
                 e(".DS_Store"),
+                e("._DSC_0002.NEF"),
+                e("._PRE_0001.JPG"),
                 e("sub/DSC_0002.JPG"),
             ],
             StandaloneJpegs::All,

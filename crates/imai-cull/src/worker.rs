@@ -246,7 +246,9 @@ fn run(
                     progress.done.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            Command::SaveAll(sources) => {
+            Command::SaveAll(mut sources) => {
+                // Those with marks, and those that lost theirs but still have a copy.
+                sources.retain(|s| ledger.knows(s));
                 save_many(
                     w,
                     &mut ledger,

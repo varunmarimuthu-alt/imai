@@ -37,7 +37,7 @@ pub struct Kind {
 impl Kind {
     /// Whether that name is this species: one folder is one species, however the name came.
     pub fn is(&self, name: &Name) -> bool {
-        self.name == *name || self.name.folder() == name.folder()
+        self.name == *name || self.name.folder().is_some_and(|f| Some(f) == name.folder())
     }
 
     /// Every photo was looked over.
@@ -56,6 +56,8 @@ pub enum Tile {
     Mark(usize),
     /// See it large.
     Enlarge(usize),
+    /// See it large, by a double click, whose first click has just marked it.
+    Twice(usize),
 }
 
 impl Viewer {
@@ -140,7 +142,7 @@ impl Viewer {
             .collect();
         let ids = self.lib.photos.iter();
         let ids = ids.filter(|p| self.cull.decision(p).is_none());
-        let ids: Vec<_> = ids.map(|p| (session::photo_id(p), true)).collect();
+        let ids: Vec<_> = ids.map(|p| (super::notes::id(p), true)).collect();
         self.notes.set_auto(ids);
         let n = edits.len();
         let all = self.all_photos();
@@ -326,7 +328,10 @@ impl Viewer {
         let at = Pos2::new(t.min.x + 2.0, y);
         tp.with_clip_rect(t)
             .text(at, Align2::LEFT_CENTER, short, font, ink);
-        if r.secondary_clicked() || r.double_clicked() {
+        if r.double_clicked() {
+            return Some(Tile::Twice(i));
+        }
+        if r.secondary_clicked() {
             return Some(Tile::Enlarge(i));
         }
         r.clicked().then_some(Tile::Mark(i))

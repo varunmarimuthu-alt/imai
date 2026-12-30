@@ -798,18 +798,15 @@ impl Cull {
         }
     }
 
-    /// Saves now (batch mode's Save): every marked photo, hidden ones included.
+    /// Saves now (batch mode's Save): every marked photo, hidden ones included, and every one
+    /// that is not marked any more but still has its copy.
     pub fn save_all(&mut self, photos: &[Photo], card: bool) {
         let Some(w) = &self.worker else {
             self.needs_output = true;
             return;
         };
-        let pending: std::collections::HashSet<&String> = self.unsent.iter().collect();
-        let sources: Vec<Source> = photos
-            .iter()
-            .filter(|p| !self.marks(p).is_empty() || pending.contains(&photo_id(p)))
-            .map(source)
-            .collect();
+        // The writer knows which of them have marks or copies.
+        let sources: Vec<Source> = photos.iter().map(source).collect();
         let listed: std::collections::HashSet<String> = photos.iter().map(photo_id).collect();
         // Sent now; ids of photos not in this folder stay for later.
         self.unsent.retain(|id| !listed.contains(id));
