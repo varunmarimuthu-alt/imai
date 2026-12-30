@@ -196,7 +196,7 @@ impl Gazetteer {
             .map(normalise)
             .filter(|p| !p.is_empty())
             .collect();
-        let first = parts.first()?;
+        let first = parts.first().filter(|f| !reserves::is_general(f))?;
         // "Kandy, Central Province, Sri Lanka": the state is enough to tell the town.
         let town = parts.get(..2).map_or(text.to_owned(), |p| p.join(", "));
         let found = self.search(&town, 1).into_iter().next();
@@ -273,8 +273,6 @@ impl Gazetteer {
         let same = reserves::called(first).into_iter().map(|r| r.place(first));
         let towns = self.search(text, 3).into_iter();
         let towns = towns.filter(|p| p.population >= TOWN);
-        let begin = reserves::beginning(first, 4 * limit).into_iter();
-        let begin = begin.map(|(k, r)| r.place(k));
         // Only what is not spelled like any place may be a slip.
         let sure = but.is_some_and(|p| {
             let name = normalise(&p.name);
@@ -285,12 +283,16 @@ impl Gazetteer {
         } else {
             self.nearly(&parts, countries)
         };
+        let begin = reserves::beginning(first, sure, 4 * limit).into_iter();
+        let begin = begin.map(|(k, r)| r.place(k));
         let mut out: Vec<Place> = Vec::new();
         for p in same.chain(nearly).chain(begin).chain(towns).filter(fits) {
             // Two entries of one place are near each other and called alike.
             let alike = |q: &Place| {
                 let name = |p: &Place| reserves::bare(&normalise(&p.name)).to_owned();
-                q.country == p.country && q.admin1 == p.admin1 && name(q) == name(&p)
+                // One list has the state, the other may not.
+                let state = q.admin1 == p.admin1 || q.admin1.is_empty() || p.admin1.is_empty();
+                q.country == p.country && state && name(q) == name(&p)
             };
             if !but.is_some_and(alike) && !out.iter().any(alike) {
                 out.push(p);
@@ -320,8 +322,8 @@ impl Gazetteer {
 
     /// A country, state, known reserve or larger town named within a longer text.
     fn named(&self, run: &str, countries: &Countries) -> Option<Place> {
-        // Short words are more often words than places.
-        let long = run.len() >= 4;
+        // Short words are more often words than places; so are "lake" and "forest".
+        let long = run.len() >= 4 && !reserves::is_general(run);
         let reserve = || {
             let sure = reserves::is_known(run) || reserves::says_so(run);
             let r = (long && sure).then(|| reserves::called(run))?;
@@ -390,6 +392,9 @@ impl Gazetteer {
 
     /// A country or a state by its full name, at its largest town.
     fn region(&self, name: &str, countries: &Countries) -> Option<Place> {
+        if reserves::is_general(name) {
+            return None;
+        }
         // "Tamilnadu" is Tamil Nadu.
         let close = |a: &str| a.replace(' ', "") == name.replace(' ', "");
         let short = SHORT.iter().find(|(s, _)| *s == name).map(|s| s.1);
@@ -566,6 +571,11 @@ mod tests {
         assert_eq!(at("Ambosali"), of("Amboseli", "KE"));
         assert_eq!(at("Little Run of Kutch"), of("Little Rann of Kutch", "IN"));
         assert_eq!(at("Masai Mara"), of("Masai Mara", "KE"));
+        // "Forest" is a parish in Guernsey. It is not what anyone means by the word.
+        assert_eq!(at("Sathyamangalam forest"), of("Sathyamangalam", "IN"));
+        assert_eq!(at("forest"), None);
+        // Of the full list.
+        assert_eq!(at("Yuraygir"), of("Yuraygir National Park", "AU"));
         assert_eq!(
             at("Wild Ass Sanctuary, Little Run of Kutch"),
             of("Wild Ass Sanctuary", "IN")

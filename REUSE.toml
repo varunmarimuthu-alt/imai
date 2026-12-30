@@ -42,3 +42,10 @@ path = ["THIRD-PARTY-NOTICES.txt"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Varun Marimuthu"
 SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# Parks and reserves selected from GeoNames by tools/build_protected_places.py.
+[[annotations]]
+path = ["crates/imai-id/src/protected_places.csv", "LICENSES/CC-BY-4.0.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "GeoNames (https://www.geonames.org)"
+SPDX-License-Identifier = "CC-BY-4.0"

@@ -241,9 +241,11 @@ folders as listed in SECURITY.md, and tests; no new network call; no file access
 - `wild_places.csv`: some 2,000 parks, sanctuaries and birding places by the names people use, put together by
   hand. Only the country (in India also the state) is taken from it. A mistake in it would weigh names by the
   wrong country, which is why the place understood is always shown.
-- `protected_places.csv` is for every protected area `GeoNames` knows. `tools/build_protected_places.py` and its
-  workflow made the list; it is not in yet, only its heading, because it could not be fetched from
-  where the code is written. Everything works without it.
+- `protected_places.csv`: 39,344 protected areas from `GeoNames` (CC BY 4.0, credited in NOTICE.txt and
+  REUSE.toml), made by `tools/build_protected_places.py` in its workflow and brought in by the owner. A look-up in
+  all of it takes under 0.1 s, on a worker.
+- Found while trying 60 names against the real lists: "Sathyamangalam forest" was taken for Forest, a parish in
+  Guernsey. Words that only say what a place is (forest, lake, national park) are never taken for one.
 - A name nearly like a place is only taken when nothing is called just so, and never for four letters or fewer.
 - The countries around count for a quarter. They are those with a town within 800 km of the place; for places
   known only by their country, of its middle.

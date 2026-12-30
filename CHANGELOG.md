@@ -97,8 +97,9 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
 - **It can be left and taken up at any step**, also when Imai was closed or the drive was away: *Resume
   sorting* in the status bar shows what is done and what comes next.
 - **First, where were they taken?** Say it as you would to a friend: *Wild Ass Sanctuary, Little Rann of
-  Kutch*, *Masai Mara*, *Kabini backwaters*, *my farm in Pollachi*. Imai knows more than 2,000 national
-  parks, sanctuaries and birding places in India and abroad, every state and country, and 150,000 towns.
+  Kutch*, *Masai Mara*, *Kabini backwaters*, *my farm in Pollachi*. Imai knows more than 2,000 birding
+  and safari places by the names people use, 39,000 national parks, sanctuaries and reserves in 192
+  countries (9,800 in India), every state and country, and 150,000 towns, all without the internet.
   Misspelt and misheard names are understood too (*Ambosali* is Amboseli). It says which place it
   understood, and offers others with a click. Before, only towns were known, and with any other place the
   names were not checked against what lives there.

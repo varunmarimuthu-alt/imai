@@ -15,12 +15,22 @@ use crate::taxonomy::normalise;
 /// By the names people use. The position is that of the row's first name: near enough to say
 /// which country and state it is, which is what it is for.
 const KNOWN: &str = include_str!("wild_places.csv");
-/// `GeoNames` (CC BY 4.0), national parks first. Only its heading until the list is made and
-/// committed.
+/// `GeoNames` (CC BY 4.0), national parks first.
 const ALL: &str = include_str!("protected_places.csv");
 
 /// What such a place is, before or after its name: "Gir National Park" is "Gir".
-const KINDS: [&str; 34] = [
+const KINDS: [&str; 45] = [
+    "national park of canada",
+    "wildlife management area",
+    "wildlife area",
+    "conservation park",
+    "provincial park",
+    "state park",
+    "reserved forest",
+    "protected forest",
+    "state forest",
+    "forests",
+    "forest",
     "wildlife sanctuary and national park",
     "national park and wildlife sanctuary",
     "national park and preserve",
@@ -112,6 +122,39 @@ pub fn says_so(name: &str) -> bool {
     bare(name) != name
 }
 
+/// Words that say what a place is and not which: somewhere there is a town, or a district, of
+/// each of them ("Forest" is one in Guernsey).
+pub fn is_general(name: &str) -> bool {
+    const WORDS: [&str; 24] = [
+        "lake",
+        "river",
+        "hills",
+        "hill",
+        "island",
+        "beach",
+        "valley",
+        "wetland",
+        "wetlands",
+        "grassland",
+        "grasslands",
+        "backwaters",
+        "zone",
+        "range",
+        "buffer",
+        "core",
+        "safari",
+        "national",
+        "wildlife",
+        "tiger",
+        "bird",
+        "nature",
+        "near",
+        "central",
+    ];
+    let mut words = name.split(' ');
+    KINDS.contains(&name) || words.all(|w| WORDS.contains(&w) || KINDS.contains(&w))
+}
+
 /// All of them, and where each name is.
 struct Reserves {
     all: Vec<Reserve>,
@@ -177,14 +220,11 @@ fn reserves() -> &'static Reserves {
 /// it is on either side.
 pub fn called(name: &str) -> Vec<&'static Reserve> {
     let r = reserves();
-    let mut at: Vec<usize> = [name, bare(name)]
-        .iter()
-        .filter_map(|n| r.by_key.get(*n))
-        .flatten()
-        .copied()
-        .collect();
-    // The full name before the bare one, but a well-known place before all.
-    at.sort_by_key(|i| *i >= r.known);
+    let of = |n: &str| r.by_key.get(n).cloned().unwrap_or_default();
+    // Just that name before one that only shares it without its kind; of each the well-known
+    // ones first, as they stand in the lists.
+    let mut at = of(name);
+    at.extend(of(bare(name)));
     let mut seen = std::collections::HashSet::new();
     at.retain(|i| seen.insert(*i));
     at.into_iter().map(|i| &r.all[i]).collect()
@@ -228,13 +268,23 @@ pub fn nearly(name: &str, limit: usize) -> Vec<(usize, &'static str, &'static Re
         .collect()
 }
 
-/// Those whose name begins with this, the best known first.
-pub fn beginning(name: &str, limit: usize) -> Vec<(&'static str, &'static Reserve)> {
+/// Those whose name begins with this, the best known first; with `whole_word` only where a word
+/// ends there.
+pub fn beginning(
+    name: &str,
+    whole_word: bool,
+    limit: usize,
+) -> Vec<(&'static str, &'static Reserve)> {
     reserves()
         .all
         .iter()
         .filter_map(|r| {
-            let k = r.keys.iter().find(|k| k.starts_with(name))?;
+            // "Goa" begins "Goa Forest", not "Goat Island"; "Kanh" has yet to be finished.
+            let is = |k: &&String| {
+                let rest = k.strip_prefix(name);
+                rest.is_some_and(|r| !whole_word || r.is_empty() || r.starts_with(' '))
+            };
+            let k = r.keys.iter().find(is)?;
             Some((k.as_str(), r))
         })
         .take(limit)
@@ -298,6 +348,8 @@ mod tests {
         assert!(called("no such place").is_empty());
         assert_eq!(bare("national park"), "national park");
         assert!(says_so("gir np") && !says_so("gir"));
+        assert!(is_general("forest") && is_general("national park") && is_general("tiger reserve"));
+        assert!(!is_general("sathyamangalam forest") && !is_general("gir"));
     }
 
     #[test]
@@ -320,7 +372,7 @@ mod tests {
     #[test]
     fn every_place_is_somewhere_and_the_known_ones_are_named_once() {
         let r = reserves();
-        assert!(r.known > 200 && r.all.len() >= r.known);
+        assert!(r.known > 200 && r.all.len() > 39_000);
         let mut seen = std::collections::BTreeSet::new();
         for (i, x) in r.all.iter().enumerate() {
             assert!((-90.0..=90.0).contains(&x.lat) && (-180.0..=180.0).contains(&x.lon));
