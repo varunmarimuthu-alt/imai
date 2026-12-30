@@ -1,5 +1,5 @@
 {
- "_comment": "Test photos for identification, from Wikimedia Commons. 'parity' photos are the four bird photos Imai 1.x was checked on (freely licensed); every other photo must be public domain or CC0, which tools/fetch_test_photos.py checks against the Commons API before using it. Each group lists candidates in order; 'search' is used only when no candidate passes, and the file it finds is logged so it can be pinned here. 'extra' photos test the router on more than one photo per group: Commons 'quality images' found by name, free to pass on with credit, up to two for each name. 'mammals' are for .github/workflows/mammals.yml: mammals of India and East Africa, fetched, named and thrown away.",
+ "_comment": "Test photos for identification, from Wikimedia Commons. 'parity' photos are the four bird photos Imai 1.x was checked on (freely licensed); every other photo must be public domain or CC0, which tools/fetch_test_photos.py checks against the Commons API before using it. Each group lists candidates in order; 'search' is used only when no candidate passes, and the file it finds is logged so it can be pinned here. 'extra' photos test the router on more than one photo per group: Commons 'quality images' found by name, free to pass on with credit, up to two for each name.",
  "parity": [
   {
    "file": "Eopsaltria_australis_-_Mogo_Campground.jpg",
@@ -150,49 +150,5 @@
    "Helix pomatia",
    "Argiope bruennichi"
   ]
- },
- "mammals": [
-  "Panthera tigris",
-  "Panthera pardus",
-  "Panthera leo",
-  "Felis chaus",
-  "Cuon alpinus",
-  "Canis aureus",
-  "Vulpes bengalensis",
-  "Canis lupus",
-  "Hyaena hyaena",
-  "Melursus ursinus",
-  "Elephas maximus",
-  "Rhinoceros unicornis",
-  "Bos gaurus",
-  "Axis axis",
-  "Rusa unicolor",
-  "Rucervus duvaucelii",
-  "Muntiacus muntjak",
-  "Boselaphus tragocamelus",
-  "Antilope cervicapra",
-  "Gazella bennettii",
-  "Tetracerus quadricornis",
-  "Nilgiritragus hylocrius",
-  "Sus scrofa",
-  "Equus hemionus",
-  "Macaca radiata",
-  "Macaca mulatta",
-  "Macaca silenus",
-  "Semnopithecus entellus",
-  "Semnopithecus priam",
-  "Semnopithecus johnii",
-  "Ratufa indica",
-  "Funambulus palmarum",
-  "Funambulus pennantii",
-  "Urva smithii",
-  "Urva edwardsii",
-  "Lutrogale perspicillata",
-  "Pteropus medius",
-  "Lepus nigricollis",
-  "Equus quagga",
-  "Giraffa camelopardalis",
-  "Acinonyx jubatus",
-  "Crocuta crocuta"
- ]
+ }
 }
