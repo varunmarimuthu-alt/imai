@@ -158,7 +158,10 @@ It follows a cull (Field Notes → *Continue to sorting*), or stands by itself: 
 page takes any folder, and one Imai put keepers in leads back to its shoot. A folder nobody culled is
 copied whole to the keepers folder, once the user says so; the folder itself is only read.
 
-1. **Where were they taken?** The answer is shown as Imai understood it, before anything is named.
+1. **Where were they taken?** A park, sanctuary, town, state or country, spelled as well as one can
+   (`imai_id::reserves`, `imai_id::places`). The answer is shown as Imai understood it, with others it may be,
+   before anything is named. It decides how much each species counts: 1 if recorded in the country, ¼ if
+   in a country within 800 km, 1/20 otherwise.
 2. **Naming.** The sure ones go to their species folders, the others to `To name`.
 3. **The ones left**, by the user or an AI.
 4. **Each species looked over**, all its photos beside each other. Right: accepted together (Enter). Wrong

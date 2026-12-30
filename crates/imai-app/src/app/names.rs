@@ -337,7 +337,7 @@ fn run_section(
         let label = ui.label("Place");
         ui.add(
             egui::TextEdit::singleline(place)
-                .hint_text("Town, or empty to use the photos' GPS")
+                .hint_text("Park, town, state or country; empty: the photos' GPS")
                 .char_limit(80)
                 .desired_width(f32::INFINITY),
         )

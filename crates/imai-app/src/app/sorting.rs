@@ -39,15 +39,18 @@ pub enum Sorting {
 /// The place typed is looked up once the user pauses.
 const PAUSE: Duration = Duration::from_millis(250);
 
+/// So many other places are offered below the one understood.
+const OTHERS: usize = 4;
+
 type Lists = Arc<OnceLock<Option<Locality>>>;
 
 /// What a place typed turned out to be.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Answer {
-    /// This place, in words.
-    Place(String),
-    /// None that Imai knows.
-    Unknown,
+    /// This place, in words, and others it may be.
+    Place(String, Vec<String>),
+    /// None that Imai knows, but perhaps one of these.
+    Unknown(Vec<String>),
     /// There are no lists to look in.
     NoLists,
 }
@@ -101,8 +104,13 @@ impl PlaceLook {
                 let known = lists.get_or_init(|| models.places().ok());
                 let known = known.as_ref().filter(|l| l.has_gazetteer());
                 let found = known.map_or(Answer::NoLists, |l| {
-                    l.place(None, Some(&text))
-                        .map_or(Answer::Unknown, |p| Answer::Place(l.in_words(&p)))
+                    let one = l.place(None, Some(&text));
+                    let others = l.others(&text, one.as_ref(), OTHERS);
+                    let others = others.iter().map(|p| l.in_words(p)).collect();
+                    match one {
+                        Some(p) => Answer::Place(l.in_words(&p), others),
+                        None => Answer::Unknown(others),
+                    }
                 });
                 let _ = tx.send((text, found));
                 repaint();
@@ -369,7 +377,9 @@ impl ImaiApp {
                     .desired_width(56.0 * UNIT),
             )
             .labelled_by(label.id);
-            place_found(ui, look, &place);
+            if let Some(other) = place_found(ui, look, &place) {
+                place = other;
+            }
             ui.add_space(2.0 * UNIT);
             ui.horizontal(|ui| {
                 sort = ui.add(go_button(&p, "Start sorting")).clicked();
@@ -568,34 +578,44 @@ fn small(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).small().color(p.text2));
 }
 
-/// Under the place typed: which one is meant, or how to say it better.
-fn place_found(ui: &mut Ui, look: &PlaceLook, typed: &str) {
+/// Under the place typed: which one is meant, or how to say it better, and others it may be.
+/// Returns another one if it was clicked.
+fn place_found(ui: &mut Ui, look: &PlaceLook, typed: &str) -> Option<String> {
     if typed.trim().is_empty() {
         small(
             ui,
             "Photos with GPS need none. Without a place Imai cannot tell which species live there, \
              and is wrong more often.",
         );
-        return;
+        return None;
     }
-    match look.answer(typed) {
-        Some(Answer::Place(place)) => {
-            ui.horizontal(|ui| {
-                state_dot(ui, Some(tokens::PICK));
-                ui.label(RichText::new(place).small());
-            });
+    let (colour, words, others) = match look.answer(typed) {
+        Some(Answer::Place(place, others)) => (tokens::PICK, place.as_str(), others),
+        Some(Answer::Unknown(others)) => (
+            tokens::SUGGEST,
+            "Not found. Add the state or country: “my lake, Gujarat, India”.",
+            others,
+        ),
+        Some(Answer::NoLists) | None => {
+            small(ui, " ");
+            return None;
         }
-        Some(Answer::Unknown) => {
-            ui.horizontal_wrapped(|ui| {
-                state_dot(ui, Some(tokens::SUGGEST));
-                ui.label(
-                    RichText::new(
-                        "Not found. Add the state or country: “my lake, Gujarat, India”.",
-                    )
-                    .small(),
-                );
-            });
-        }
-        Some(Answer::NoLists) | None => small(ui, " "),
+    };
+    ui.horizontal_wrapped(|ui| {
+        state_dot(ui, Some(colour));
+        ui.label(RichText::new(words).small());
+    });
+    if others.is_empty() {
+        return None;
     }
+    let mut chosen = None;
+    ui.horizontal_wrapped(|ui| {
+        small(ui, "Or did you mean");
+        for o in others {
+            if ui.small_button(o).clicked() {
+                chosen = Some(o.clone());
+            }
+        }
+    });
+    chosen
 }

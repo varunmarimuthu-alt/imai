@@ -13,6 +13,9 @@ use crate::lists::{self, Fetch, SpeciesList};
 use crate::pack::{Group, GroupState, Pack};
 use crate::places::{Gazetteer, Place};
 
+/// Species of countries this near count for more than those of the rest of the world: migrants
+/// and strays come from there.
+const AROUND_KM: f64 = 800.0;
 /// Radius for nearby records.
 pub const NEARBY_KM: u32 = 100;
 
@@ -115,6 +118,13 @@ impl Locality {
         g.meant(typed?, &self.country_names)
     }
 
+    /// Other places the text may mean ([`Gazetteer::others`]).
+    pub fn others(&self, typed: &str, but: Option<&Place>, limit: usize) -> Vec<Place> {
+        let g = self.gazetteer.as_ref();
+        g.map(|g| g.others(typed, but, &self.country_names, limit))
+            .unwrap_or_default()
+    }
+
     /// A place in words: "Little Rann of Kutch, Gujarat, India".
     pub fn in_words(&self, p: &Place) -> String {
         let country = self.country_name(&p.country).unwrap_or(&p.country);
@@ -140,6 +150,11 @@ impl Locality {
             .country_names
             .get(&place.country.to_uppercase())
             .map(String::as_str);
+        let around = self
+            .gazetteer
+            .as_ref()
+            .map(|g| g.countries_near(place, AROUND_KM))
+            .unwrap_or_default();
         for (g, gl) in &self.groups {
             let nearby: Option<SpeciesList> = match online {
                 Some((fetch, cache)) if !gl.gbif_keys.is_empty() && !gl.taxa.is_empty() => {
@@ -155,7 +170,13 @@ impl Locality {
                 _ => None,
             };
             let list = nearby.or_else(|| lists::country_list(&gl.countries, &place.country, cname));
-            if let Some(p) = lists::place_prior(gl.species, list.as_ref()) {
+            let near = around
+                .iter()
+                .filter_map(|c| gl.countries.get(c))
+                .flatten()
+                .copied()
+                .collect();
+            if let Some(p) = lists::place_prior(gl.species, list.as_ref(), &near) {
                 out.priors.insert(*g, p);
             }
             if let Some(l) = list {

@@ -96,9 +96,15 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   (Ctrl+Shift+N) does it for the open folder, and Field Notes have a *Continue to sorting* button.
 - **It can be left and taken up at any step**, also when Imai was closed or the drive was away: *Resume
   sorting* in the status bar shows what is done and what comes next.
-- **First, where were they taken?** Imai says which place it understood. It now knows some 480 names of
-  parks and reserves (*Little Rann of Kutch*, *Kabini*, *Masai Mara*) and every state and country; before,
-  only towns, and a place it did not know left the names unchecked against what lives there.
+- **First, where were they taken?** Say it as you would to a friend: *Wild Ass Sanctuary, Little Rann of
+  Kutch*, *Masai Mara*, *Kabini backwaters*, *my farm in Pollachi*. Imai knows more than 2,000 national
+  parks, sanctuaries and birding places in India and abroad, every state and country, and 150,000 towns.
+  Misspelt and misheard names are understood too (*Ambosali* is Amboseli). It says which place it
+  understood, and offers others with a click. Before, only towns were known, and with any other place the
+  names were not checked against what lives there.
+- **Birds do not stop at borders.** Species recorded in the country count first, then those of the
+  countries around it (migrants and strays), then the rest of the world. None is ruled out; one that is not
+  known from the country is always left for you to check.
 - **Then the ones left to name**, by yourself or with an AI, each going to its folder by itself.
 - **Then species by species.** All photos of a species beside each other. When they are right, Enter
   accepts them. Click a wrong one and say what it is: that file alone moves to the right folder,

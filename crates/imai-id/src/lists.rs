@@ -16,6 +16,9 @@ use crate::IdError;
 
 /// A species off the list counts as this many times as likely (as a log prior).
 pub const UNUSUAL_WEIGHT: f32 = 0.05;
+/// For one not recorded in the country but in one around it: birds on the move do not stop at
+/// borders. Still left to the user to check.
+pub const NEAR_WEIGHT: f32 = 0.25;
 /// The opt-in GBIF occurrence search.
 pub const GBIF_SEARCH: &str = "https://api.gbif.org/v1/occurrence/search";
 
@@ -39,11 +42,20 @@ pub enum ListSource {
     Nearby,
 }
 
-/// Log weights: 0 for listed species, `ln(UNUSUAL_WEIGHT)` for the rest. `None` without a
-/// usable list.
-pub fn place_prior(n_species: usize, list: Option<&SpeciesList>) -> Option<Vec<f32>> {
+/// Log weights: 0 for listed species, `ln(NEAR_WEIGHT)` for those of the countries around
+/// (`near`), `ln(UNUSUAL_WEIGHT)` for the rest. `None` without a usable list.
+pub fn place_prior(
+    n_species: usize,
+    list: Option<&SpeciesList>,
+    near: &BTreeSet<usize>,
+) -> Option<Vec<f32>> {
     let list = list.filter(|l| !l.species.is_empty())?;
     let mut prior = vec![UNUSUAL_WEIGHT.ln(); n_species];
+    for &i in near {
+        if let Some(p) = prior.get_mut(i) {
+            *p = NEAR_WEIGHT.ln();
+        }
+    }
     for &i in &list.species {
         if let Some(p) = prior.get_mut(i) {
             *p = 0.0;
@@ -243,10 +255,19 @@ mod tests {
             species: [1, 9].into(),
             source: ListSource::Country,
         };
-        let p = place_prior(3, Some(&l)).unwrap();
+        let p = place_prior(3, Some(&l), &BTreeSet::new()).unwrap();
         assert_eq!(p[1], 0.0);
         assert!((p[0] - 0.05f32.ln()).abs() < 1e-6);
-        assert!(place_prior(3, None).is_none());
+        assert!(place_prior(3, None, &BTreeSet::new()).is_none());
+        // Of a country around: between the two. What the country itself has stays as it is.
+        let near = place_prior(3, Some(&l), &BTreeSet::from([0, 1, 2])).unwrap();
+        for i in 0..3 {
+            assert!(if p[i] < 0.0 {
+                near[i] > p[i] && near[i] < 0.0
+            } else {
+                near[i] == 0.0
+            });
+        }
     }
 
     #[test]

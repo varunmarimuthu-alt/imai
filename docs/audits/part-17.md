@@ -236,6 +236,18 @@ Whole code: no write to photos outside `GuardedWriter`; the other places that wr
 folders as listed in SECURITY.md, and tests; no new network call; no file access on the window's thread;
 `unsafe` only in `imai-raw::mmap`. RUSTSEC-2026-0740 and -0741 (zbus, zvariant; Linux only): updated.
 
+### Sanctuaries, misheard names and migrants (30 December, asked for by the owner)
+
+- `wild_places.csv`: some 2,000 parks, sanctuaries and birding places by the names people use, put together by
+  hand. Only the country (in India also the state) is taken from it. A mistake in it would weigh names by the
+  wrong country, which is why the place understood is always shown.
+- `protected_places.csv` is for every protected area `GeoNames` knows. `tools/build_protected_places.py` and its
+  workflow made the list; it is not in yet, only its heading, because it could not be fetched from
+  where the code is written. Everything works without it.
+- A name nearly like a place is only taken when nothing is called just so, and never for four letters or fewer.
+- The countries around count for a quarter. They are those with a town within 800 km of the place; for places
+  known only by their country, of its middle.
+
 ## Risks
 
 - What is learned rests on what Imai measures. Someone who keeps photos for pose or rarity will see it stay unsure, which it says.
