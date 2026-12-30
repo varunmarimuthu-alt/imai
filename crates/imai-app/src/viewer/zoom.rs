@@ -101,6 +101,34 @@ impl Viewer {
         self.zoom.scale = Some(scale);
     }
 
+    /// D: the face fills the photo area, and does so in the next photos too; again, back to fit.
+    pub fn toggle_face_zoom(&mut self) {
+        self.face_zoom = !self.face_zoom;
+        self.face_zoomed = None;
+        self.zoom.scale = None;
+        if self.face_zoom && self.view != super::views::View::Single {
+            self.view = super::views::View::Single;
+        }
+    }
+
+    /// Puts the zoom on the face of photo `id`, of size `full`, in a view of `screen` pixels.
+    /// Once for each photo, and again when its face is found; what the user does then stays.
+    pub(super) fn zoom_to_face(&mut self, id: usize, full: Vec2, screen: Vec2) {
+        // A small face is shown at up to 200 %.
+        let look = self.face_look(full, screen / 2.0);
+        let to = (id, look.at, look.high);
+        if self.face_zoomed == Some(to) {
+            return;
+        }
+        self.face_zoomed = Some(to);
+        let fit = (screen.x / full.x).min(screen.y / full.y);
+        let scale = screen.y / look.high.max(1.0);
+        self.zoom = Zoom {
+            scale: (scale > fit * 1.02).then_some(scale),
+            center: look.at,
+        };
+    }
+
     /// Back to fit.
     pub fn fit(&mut self) {
         self.zoom.scale = None;

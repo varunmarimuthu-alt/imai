@@ -75,8 +75,8 @@ pub struct Settings {
     pub cache_mb: u32,
     /// Photos decoded ahead of the current one (the previous one is always kept).
     pub read_ahead: u8,
-    /// Which JPEGs without a RAW are photos of their own. Under a new name in the file since the
-    /// default is none (29 December 2026), so an earlier choice nobody made does not stay.
+    /// Which JPEGs without a RAW are photos of their own: by default those of a pre-capture
+    /// burst, which exist only as JPEG. Under a new name in the file since 29 December 2026.
     #[serde(rename = "jpegs_without_raw")]
     pub standalone_jpegs: StandaloneJpegs,
     /// Include subfolders when opening a folder.
@@ -147,6 +147,8 @@ pub struct Settings {
     pub autopick_mine: bool,
     /// Cull with the mouse: on the photo, a left click picks and a right click rejects.
     pub mouse_cull: bool,
+    /// Each burst opens as a grid of faces, to click those to keep.
+    pub face_grid: bool,
     /// Thin circles around the face and the eye in the Close-up.
     pub face_circles: bool,
     /// Score every photo in the background.
@@ -274,6 +276,7 @@ impl Default for Settings {
             score: true,
             notes_when_done: true,
             finish_by_itself: true,
+            face_grid: false,
             face_circles: true,
             score_learns: false,
             graphics_card: true,

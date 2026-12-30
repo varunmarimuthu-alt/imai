@@ -8,7 +8,7 @@
 //! Only the last request counts, and the last preview is kept, so looking elsewhere in the
 //! same photo costs a few milliseconds.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -61,6 +61,8 @@ impl Held {
 #[derive(Default)]
 struct State {
     next: Option<Ask>,
+    /// Asked for all together ([`CloseUp::ask_all`]), the first first.
+    later: VecDeque<Ask>,
     /// Photos being decoded: another part of one waits for it rather than decoding it again.
     decoding: HashSet<usize>,
     done: Vec<Part>,
@@ -92,7 +94,7 @@ impl Shared {
 pub struct CloseUp(Arc<Shared>);
 
 /// Two, so moving on does not wait for the photo left behind.
-const WORKERS: usize = 2;
+pub const WORKERS: usize = 2;
 
 impl CloseUp {
     /// Starts them; `repaint` is called when a part is ready.
@@ -100,6 +102,7 @@ impl CloseUp {
         bytes: Arc<CardBytes>,
         mode: ReadMode,
         repaint: Arc<dyn Fn() + Send + Sync>,
+        workers: usize,
     ) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::default(),
@@ -109,7 +112,7 @@ impl CloseUp {
             mode,
             repaint,
         });
-        for n in 0..WORKERS {
+        for n in 0..workers {
             let s = Arc::clone(&shared);
             if let Err(e) = std::thread::Builder::new()
                 .name(format!("imai-closeup-{n}"))
@@ -138,6 +141,19 @@ impl CloseUp {
         self.0.wake.notify_all();
     }
 
+    /// Asks for these parts, of different photos, instead of those still waiting.
+    pub fn ask_all(&self, asks: Vec<Ask>) {
+        let mut s = self.0.lock();
+        let failed = std::mem::take(&mut s.failed);
+        s.later = asks
+            .into_iter()
+            .filter(|a| !failed.contains(&a.id))
+            .collect();
+        s.failed = failed;
+        drop(s);
+        self.0.wake.notify_all();
+    }
+
     /// Lets go of a request nobody has begun: the user has moved on.
     pub fn never_mind(&self) {
         self.0.lock().next = None;
@@ -157,6 +173,7 @@ impl CloseUp {
     pub fn forget(&self) {
         let mut s = self.0.lock();
         s.next = None;
+        s.later.clear();
         s.latest = None;
         s.done.clear();
         s.failed.clear();
@@ -186,6 +203,11 @@ fn work(shared: &Shared) {
                         break (a, s.round);
                     }
                     s.next = Some(a);
+                }
+                let free = s.later.iter().position(|a| !s.decoding.contains(&a.id));
+                if let Some(a) = free.and_then(|i| s.later.remove(i)) {
+                    s.decoding.insert(a.id);
+                    break (a, s.round);
                 }
                 s = shared.wake.wait(s).unwrap_or_else(PoisonError::into_inner);
             }
@@ -278,6 +300,7 @@ mod tests {
             Arc::new(CardBytes::new(1 << 20)),
             ReadMode::Mapped,
             Arc::new(|| {}),
+            WORKERS,
         )
     }
 

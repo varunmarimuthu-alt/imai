@@ -126,6 +126,21 @@ camera focused elsewhere, it shows both: the circle is the eye or face, the squa
 Imai only warns and scores lower; it never suggests a reject for it. A folder with RAW files
 shows those only; JPEGs without one are counted in the status bar and shown if Settings says so.
 
+### A burst as faces (T; an option)
+
+Every frame of a burst beside the others, cut to the animal's face. A click (or P) marks a frame to
+keep, and Enter decides the burst: the marked are kept, the rest rejected, as one undoable step. With
+nothing marked, Enter asks once more before it rejects them all. With the option on, the grid opens at
+every burst that is not decided yet; T leaves it for that burst. D fills the window with the face
+instead, from photo to photo.
+
+### What is learned from the bursts
+
+Every kept frame is compared with the rejected ones beside it (`imai_vision::keeper`): the sharpness
+of the face, whether the eye is seen and how sharp it is, light, framing, size and behaviour. On
+moments held back from learning it has to choose a kept frame more often than the sharpest face does,
+by more than luck; until then the star stays with the sharpest face.
+
 ## 3b. Name the picks (Part 7)
 
 Ctrl+N opens the Names window. **Name my picks** names them on this computer, one name for the

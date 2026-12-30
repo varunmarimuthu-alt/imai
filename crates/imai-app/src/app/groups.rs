@@ -10,6 +10,12 @@ use super::{ImaiApp, UNIT};
 use crate::settings::CullBy;
 use crate::theme;
 
+/// The face grid, as the settings and menus call it.
+pub(super) const FACES: &str = "Open each burst as a grid of faces  (T: this burst)";
+pub(super) const FACES_ABOUT: &str = "All frames of a burst beside each other, each cut to the \
+     animal's face. Click those to keep, then Enter: the rest are rejected, and the next burst \
+     opens.";
+
 /// Both ways, with what they mean.
 pub(super) const WAYS: [(CullBy, &str, &str); 2] = [
     (
@@ -69,6 +75,7 @@ impl ImaiApp {
         let icon = self.icons.pick.clone();
         let mut chosen = None;
         let mut mouse = self.settings.mouse_cull;
+        let mut faces = self.settings.face_grid;
         let open = dialog(ctx, "How do you want to cull?", &icon, |ui| {
             let wide = ui.available_width();
             for (by, name, about) in WAYS {
@@ -79,6 +86,7 @@ impl ImaiApp {
                 ui.label(RichText::new(about).small().color(p.text2));
                 ui.add_space(UNIT);
             }
+            ui.checkbox(&mut faces, FACES).on_hover_text(FACES_ABOUT);
             ui.checkbox(&mut mouse, super::mouse::WORDS)
                 .on_hover_text(super::mouse::ABOUT);
             ui.add_space(UNIT);
@@ -88,7 +96,7 @@ impl ImaiApp {
                     .color(p.text2),
             );
         });
-        self.settings.mouse_cull = mouse;
+        (self.settings.mouse_cull, self.settings.face_grid) = (mouse, faces);
         // Closing it is no choice against anything: Imai stays as it was.
         if let Some(by) = chosen.or((!open).then_some(CullBy::All)) {
             self.set_cull_by(by);

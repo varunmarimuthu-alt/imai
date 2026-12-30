@@ -12,6 +12,7 @@ pub mod assist;
 pub mod autopick;
 pub mod bursts;
 pub mod clarity;
+pub mod keeper;
 pub mod overlay;
 pub mod quality;
 pub mod sharpness;

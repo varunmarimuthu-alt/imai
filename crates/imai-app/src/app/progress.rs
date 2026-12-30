@@ -28,7 +28,7 @@ impl ImaiApp {
     }
 
     pub(super) fn draw_progress(&mut self, ctx: &egui::Context) {
-        if !self.progress_open {
+        if !self.progress_open || self.show_settings {
             return;
         }
         self.history.poll();

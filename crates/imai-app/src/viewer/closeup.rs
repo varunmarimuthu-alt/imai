@@ -124,17 +124,37 @@ impl Known {
 }
 
 impl Viewer {
-    #[allow(clippy::cast_possible_truncation)] // fractions
     fn known(&self) -> Known {
-        let focus = self
-            .focus()
+        self.known_of(self.cur)
+    }
+
+    /// Where to look in photo `i` of size `full`, in a box of `shape` screen pixels, and the part
+    /// of it to cut out.
+    pub(super) fn face_part(&self, i: usize, full: Vec2, shape: Vec2) -> Option<Ask> {
+        let mut known = self.known_of(i);
+        known.hand = None;
+        let (corner, size) = cut_out(full, shape, known.look(full, shape));
+        Some(part_of(self.lib.photos.get(i)?, full, corner, size, shape))
+    }
+
+    /// Where the face of the photo in hand is, whatever the Close-up panel shows.
+    pub(super) fn face_look(&self, full: Vec2, shape: Vec2) -> Look {
+        let mut known = self.known();
+        known.hand = None;
+        known.look(full, shape)
+    }
+
+    #[allow(clippy::cast_possible_truncation)] // fractions
+    fn known_of(&self, i: usize) -> Known {
+        let photo = self.lib.photos.get(i);
+        let focus = photo
+            .and_then(focus_of)
             .map(|f| [f.x, f.y, f.width, f.height].map(|v| v as f32))
             .filter(|f| f.iter().all(|v| (0.0..=1.0).contains(v)));
-        let hand = self
-            .current()
+        let hand = photo
             .and_then(|p| self.hands.get(&p.id))
             .map(|v| [v.x, v.y]);
-        let Some(a) = self.assessed(self.cur) else {
+        let Some(a) = self.assessed(i) else {
             return Known {
                 focus,
                 hand,
@@ -414,6 +434,10 @@ impl Viewer {
             }
         }
     }
+}
+
+fn focus_of(p: &Photo) -> Option<imai_raw::FocusArea> {
+    p.meta.as_ref()?.inspection.as_ref()?.metadata.focus.clone()
 }
 
 /// The part of the photo in view, as asked of the worker.

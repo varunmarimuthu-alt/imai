@@ -342,8 +342,8 @@ impl ImaiApp {
             .load(None, crate::settings::FILE)
             .map(|b| Settings::from_json(&b))
             .unwrap_or_default();
-        if options.jpeg_photos && settings.standalone_jpegs == StandaloneJpegs::Off {
-            settings.standalone_jpegs = StandaloneJpegs::PreCaptureOnly;
+        if options.jpeg_photos {
+            settings.standalone_jpegs = StandaloneJpegs::All;
         }
         ctx.set_theme(settings.theme.pref());
         let learning = crate::learning::Learning::new(&store);
@@ -564,6 +564,12 @@ impl ImaiApp {
         if let Some(v) = &mut self.viewer {
             v.mouse_culls = self.settings.mouse_cull;
             v.circles = self.settings.face_circles;
+            v.face_grid = self.settings.face_grid && !asks;
+            let learned = self.tastes.keeper().filter(|_| self.settings.learn_culling);
+            v.usual = learned.and_then(|k| k.usual);
+            v.keeper = learned
+                .copied()
+                .filter(imai_vision::keeper::Keeper::is_ready);
             v.by_group = self.settings.cull_by == Some(crate::settings::CullBy::Groups);
             v.burst_gap = self.settings.burst_gap.clamp(
                 *imai_vision::bursts::BURST_GAP_RANGE.start(),
@@ -899,6 +905,7 @@ impl ImaiApp {
                         });
                     } else {
                         v.loupe(ui);
+                        v.draw_flash(ui);
                     }
                 }
                 self.mouse_cull(ctx);
@@ -1048,7 +1055,8 @@ impl eframe::App for ImaiApp {
         } else if self.scorecard.is_some() {
             self.scorecard_window(&ctx);
         }
-        if self.last_pass.is_some() {
+        // Settings are a page of their own: what is open waits behind them.
+        if self.last_pass.is_some() && !self.show_settings {
             self.last_pass_window(&ctx);
         }
         self.draw_names_window(&ctx);
@@ -1061,7 +1069,7 @@ impl eframe::App for ImaiApp {
         self.draw_passed_over(&ctx);
         self.poll_scores(&ctx);
         self.draw_autopick(&ctx);
-        if self.show_filters {
+        if self.show_filters && !self.show_settings {
             self.filters_window(&ctx);
         }
         if self.show_status_log {

@@ -16,8 +16,8 @@ use crate::autopick::Choice;
 /// What is known about a frame, each 0 to 100.
 pub const FEATURES: usize = 11;
 /// One frame's [`FEATURES`]: sharpness, light, framing, size, its place in its moment by focus
-/// (100 the best), the best in focus, sharp, the eye (0 soft, 50 not known, 100 sharp), in
-/// flight, doing something else, alone in its moment.
+/// (100 the best), the best in focus, sharp, the eye (0 soft, 50 not seen, 60 seen but no telling
+/// how sharp, 100 sharp), in flight, doing something else, alone in its moment.
 pub type Look = [u8; FEATURES];
 
 /// A decision to learn from.

@@ -747,6 +747,77 @@ fn showcase_groups() {
     save(&mut h, "showcase-8-groups.png");
 }
 
+/// The face grid with a real burst, some faces marked, and the zoom to a face.
+/// `IMAI_SHOWCASE_BURSTS` is the folder. Finding the faces takes minutes without a release build.
+#[test]
+#[ignore = "needs a folder of bursts and the models"]
+fn showcase_faces() {
+    let Some(root) = std::env::var_os("IMAI_SHOWCASE_BURSTS").map(PathBuf::from) else {
+        println!("skipped: IMAI_SHOWCASE_BURSTS is not set");
+        return;
+    };
+    let settings = tempfile::tempdir().unwrap();
+    let options = AppOptions {
+        jpeg_photos: true,
+        reduced_motion: true,
+        settings_dir: Some(settings.path().to_path_buf()),
+        available_memory: 2 << 30,
+        open: Some(root),
+        ..AppOptions::default()
+    };
+    let mut h = Harness::builder()
+        // A worker may ask for a frame at any time.
+        .with_max_steps(20)
+        .with_size([1360.0, 860.0])
+        .with_pixels_per_point(1.5)
+        .with_theme(egui::Theme::Dark)
+        .wgpu()
+        .build_eframe(move |cc| {
+            imai_app::gpu::install(cc);
+            ImaiApp::new(&cc.egui_ctx, options.clone())
+        });
+    h.input_mut().max_texture_side = Some(8192);
+    let s = &mut h.state_mut().settings;
+    s.keepers_home = Some(settings.path().to_string_lossy().into());
+    s.cull_by = Some(imai_app::settings::CullBy::Groups);
+    s.burst_gap = *imai_vision::bursts::BURST_GAP_RANGE.end();
+    s.face_grid = true;
+    let until = |h: &mut Harness<'_, ImaiApp>, done: &dyn Fn(&ImaiApp) -> bool| {
+        let t = Instant::now();
+        while !done(h.state()) && t.elapsed().as_secs() < 550 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    until(&mut h, &|a| {
+        let v = a.viewer.as_ref();
+        v.is_some_and(|v| v.ready && v.scores_complete())
+    });
+    for n in 1..=4 {
+        until(&mut h, &|a| {
+            let v = a.viewer.as_ref().unwrap();
+            v.faces_ready() || !v.shows_faces()
+        });
+        h.step();
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        if v.shows_faces() {
+            if let Some(i) = v.star(v.cur) {
+                v.choose_face(i, Some(true));
+            }
+            h.step();
+            h.step();
+            save(&mut h, &format!("showcase-11-faces-{n}.png"));
+            let v = h.state_mut().viewer.as_mut().unwrap();
+            v.finish_faces();
+            v.finish_faces();
+        } else {
+            v.step_group(true);
+        }
+        h.step();
+        h.step();
+    }
+}
+
 /// The panels at three window sizes, with mouse culling on: everything in them is shown.
 /// `IMAI_SHOWCASE_BURSTS` is the folder.
 #[test]

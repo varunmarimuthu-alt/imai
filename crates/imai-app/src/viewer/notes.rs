@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use imai_cull::book::{Decision, Edit, PhotoKey};
 use imai_vision::autopick::{self, Choice, Frame, Rules};
 use imai_vision::clarity::Verdict;
+use imai_vision::keeper::Keeper;
 use imai_vision::quality::Parts;
 use imai_vision::taste::{Example, Look, Taste};
 
@@ -49,6 +50,35 @@ pub(super) fn choose(mut ids: Vec<(usize, String)>, most: usize) -> Vec<usize> {
     ids.sort_by_cached_key(|(_, id)| draw(id));
     ids.truncate(most);
     ids.into_iter().map(|(i, _)| i).collect()
+}
+
+/// So much less sharp ([`crate::analysis::Place::clear`]) hardly shows.
+const NEARLY_AS_SHARP: f64 = 0.06;
+
+/// What the learner is told about a photo by itself; its place in the moment is left out.
+fn look(a: &Assessed) -> Look {
+    let parts = a.parts();
+    let yes = |b: bool| if b { 100 } else { 0 };
+    let doing = a.doing.unwrap_or(0);
+    let flight = imai_id::search::Doing::Flight.bit();
+    let eye = match (a.eye_sharp(), a.eye.at()) {
+        (Some(sharp), _) => yes(sharp),
+        (None, Some(_)) => 60,
+        (None, None) => 50,
+    };
+    [
+        parts.sharpness.unwrap_or(0),
+        parts.light,
+        parts.framing.unwrap_or(50),
+        parts.size.unwrap_or(0),
+        0,
+        0,
+        yes(a.verdict == Verdict::Sharp),
+        eye,
+        yes(doing & flight != 0),
+        yes(doing & !flight != 0),
+        0,
+    ]
 }
 
 impl Viewer {
@@ -273,6 +303,9 @@ impl Viewer {
             _ if a.animal.is_none() => "no animal found",
             _ if !a.closer_tried => "measuring…",
             (None, _) => "no face to judge",
+            (Some(_), Verdict::Sharp) if self.is_below_usual(&a) => {
+                "the face is sharp, but less than you usually keep"
+            }
             (Some(_), Verdict::Sharp) => "the face is sharp",
             (Some(_), Verdict::Unknown) => "not sure, look at the Close-up",
             (Some(_), Verdict::SubjectMoved) => "the face is soft: the animal moved",
@@ -280,6 +313,11 @@ impl Viewer {
             (Some(_), Verdict::FocusMiss) => "the face is soft: the focus is elsewhere",
             (Some(_), Verdict::Soft) => "the face is soft",
         }
+    }
+
+    fn is_below_usual(&self, a: &Assessed) -> bool {
+        let sharp = a.parts().sharpness;
+        sharp.zip(self.usual).is_some_and(|(s, u)| s < u)
     }
 
     /// Whether photo `i`'s sharpness was measured on the head.
@@ -314,12 +352,44 @@ impl Viewer {
             }
         }
         self.cull.apply(edits, all);
+        let decided = self.decided().1;
+        self.tempo.note(Instant::now(), decided);
     }
 
-    /// The frame of photo `i`'s burst with the sharpest face, if one clearly is
-    /// ([`crate::analysis::clear_best`]).
+    /// Photos were decided or taken back in another way: not the user's pace.
+    pub(super) fn skip_tempo(&mut self) {
+        let decided = self.decided().1;
+        self.tempo.skip(Instant::now(), decided);
+    }
+
+    /// The frame of photo `i`'s burst to look at first, if one stands out: the one the user
+    /// would most likely keep, once that is learned ([`Keeper`]), else the one with the
+    /// sharpest face.
     pub fn best_of_burst(&self, i: usize) -> Option<usize> {
         let frames = self.analysis.burst_frames(i);
+        match &self.keeper {
+            Some(k) => self
+                .likely_kept(k, &frames)
+                .or_else(|| self.sharpest_of(&frames)),
+            None => self.sharpest_of(&frames),
+        }
+    }
+
+    /// The frame of `frames` the user would most likely keep. Only among sharp faces hardly less
+    /// sharp than the sharpest: what they like never makes up for a softer photo.
+    fn likely_kept(&self, k: &Keeper, frames: &[usize]) -> Option<usize> {
+        let seen: Option<Vec<(usize, Assessed, f64)>> = frames
+            .iter()
+            .map(|&j| Some((j, self.assessed(j)?, self.analysis.clear(j)?)))
+            .collect();
+        let mut seen = seen?;
+        let sharpest = seen.iter().map(|s| s.2).fold(0.0, f64::max);
+        seen.retain(|s| s.1.verdict == Verdict::Sharp && sharpest - s.2 <= NEARLY_AS_SHARP);
+        let looks: Vec<Look> = seen.iter().map(|s| look(&s.1)).collect();
+        seen.get(k.choose(&looks)?).map(|s| s.0)
+    }
+
+    fn sharpest_of(&self, frames: &[usize]) -> Option<usize> {
         let clear: Option<Vec<f64>> = frames.iter().map(|&j| self.analysis.clear(j)).collect();
         let best = crate::analysis::clear_best(&clear?)?;
         frames.get(best).copied()
@@ -363,27 +433,15 @@ impl Viewer {
             seen.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
             let last = seen.len() - 1;
             for (place, (i, a, _)) in seen.iter().enumerate() {
-                let parts = a.parts();
-                let yes = |b: bool| if b { 100 } else { 0 };
-                let doing = a.doing.unwrap_or(0);
-                let flight = imai_id::search::Doing::Flight.bit();
                 let rank = ((last - place) * 100)
                     .checked_div(last)
                     .and_then(|r| u8::try_from(r).ok())
                     .unwrap_or(100);
-                out[*i] = Some([
-                    parts.sharpness.unwrap_or(0),
-                    parts.light,
-                    parts.framing.unwrap_or(50),
-                    parts.size.unwrap_or(0),
-                    rank,
-                    yes(place == 0),
-                    yes(a.verdict == Verdict::Sharp),
-                    a.eye_sharp().map_or(50, yes),
-                    yes(doing & flight != 0),
-                    yes(doing & !flight != 0),
-                    yes(last == 0),
-                ]);
+                let mut look = look(a);
+                look[4] = rank;
+                look[5] = if place == 0 { 100 } else { 0 };
+                look[10] = if last == 0 { 100 } else { 0 };
+                out[*i] = Some(look);
             }
         }
         out
@@ -473,6 +531,7 @@ impl Viewer {
         self.notes.set_auto(auto);
         let all = self.all_photos();
         self.cull.apply(edits, &all);
+        self.skip_tempo();
         counts
     }
 

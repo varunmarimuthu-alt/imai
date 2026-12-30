@@ -38,6 +38,11 @@ pub enum View {
         /// Any frame of the burst (index), to find it again.
         burst: usize,
     },
+    /// The face grid (T): the animal's face in every frame of a burst, to click those to keep.
+    Faces {
+        /// Any frame of the burst (index), to find it again.
+        burst: usize,
+    },
 }
 
 /// How tiles are zoomed.
@@ -74,12 +79,14 @@ impl Viewer {
             View::Compare { moment: m, .. } | View::Survey { moment: m } => {
                 moment.is_some_and(|x| x != m)
             }
-            View::Burst { burst: b } => {
+            View::Burst { burst: b } | View::Faces { burst: b } => {
                 burst.is_none() || self.analysis.place(b).and_then(|p| p.burst) != burst
             }
             View::Single => false,
         };
-        if left {
+        if left && self.shows_faces() {
+            self.view = View::Single;
+        } else if left {
             self.note = Some(match self.view {
                 View::Burst { .. } => "Burst view closed: the burst ended".to_owned(),
                 View::Survey { .. } => "Survey closed: the moment ended".to_owned(),
@@ -182,6 +189,7 @@ impl Viewer {
         if let Some(next) = next {
             self.go(next);
         }
+        self.flash(true, note.clone());
         self.note = Some(note);
     }
 
@@ -274,8 +282,10 @@ impl Viewer {
         };
         let k = session::key(p);
         self.remember(i, if self.by_mouse { "mouse" } else { "key" });
+        let name = self.name_of(i);
         let all = self.all_photos();
         self.apply_edits(vec![(k, Edit::Decide(Some(d)))], &all);
+        self.flash_decision(d, &name);
     }
 
     /// The frames shown by the current view, in order (empty for a single photo). Only frames
@@ -302,7 +312,7 @@ impl Viewer {
                 return set;
             }
             View::Survey { .. } => self.analysis.moment_frames(self.cur),
-            View::Burst { .. } => self.analysis.burst_frames(self.cur),
+            View::Burst { .. } | View::Faces { .. } => self.analysis.burst_frames(self.cur),
         };
         frames.into_iter().filter(|j| shown.contains(j)).collect()
     }
@@ -319,7 +329,8 @@ impl Viewer {
         }
         let set = self.view_set();
         let level = match set.len() {
-            0..=9 => Level::Screen,
+            // The faces are cut out by themselves.
+            0..=9 if !self.shows_faces() => Level::Screen,
             _ => Level::Thumb,
         };
         let full = self.zoom.scale.is_some() && set.len() <= COMPARE_MAX;
@@ -592,7 +603,7 @@ fn grid_for(n: usize, area: Vec2) -> (usize, usize) {
 }
 
 /// A photo's upright preview size, when known.
-fn upright_size(p: &crate::library::Photo) -> Option<Vec2> {
+pub(super) fn upright_size(p: &crate::library::Photo) -> Option<Vec2> {
     let i = p.meta.as_ref()?.inspection.as_ref()?;
     let (w, h) = i.preview.as_ref()?.upright_size(i.metadata.orientation);
     #[allow(clippy::cast_precision_loss)] // image sizes are far below 2^24

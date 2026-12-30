@@ -224,6 +224,8 @@ impl ImaiApp {
                 self.set_cull_by(by);
             }
         }
+        ui.checkbox(&mut self.settings.face_grid, super::groups::FACES)
+            .on_hover_text(super::groups::FACES_ABOUT);
         let mut mouse = self.settings.mouse_cull;
         if ui
             .checkbox(&mut mouse, "Mouse culling  (M)")

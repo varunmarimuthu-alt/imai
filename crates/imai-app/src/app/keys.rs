@@ -15,7 +15,15 @@ use crate::picker::Purpose;
 use crate::session::{self, Decision, Filter};
 
 /// The keys that decide about a photo.
-const DECIDING: [Key; 5] = [Key::P, Key::X, Key::Delete, Key::K, Key::U];
+const DECIDING: [Key; 7] = [
+    Key::P,
+    Key::X,
+    Key::Delete,
+    Key::K,
+    Key::U,
+    Key::Enter,
+    Key::T,
+];
 
 impl ImaiApp {
     #[allow(clippy::too_many_lines)] // one flat list of shortcuts reads best
@@ -273,6 +281,22 @@ impl ImaiApp {
         }
         if shift(Key::X) {
             v.decide_pinned(Decision::Reject);
+        }
+        if k(Key::T) {
+            v.toggle_faces();
+        }
+        if k(Key::D) {
+            v.toggle_face_zoom();
+        }
+        // In the face grid the photo in hand is marked; Enter decides the burst.
+        if v.shows_faces() {
+            let (cur, on) = (v.cur, k(Key::P));
+            if on || k(Key::X) || k(Key::Delete) || k(Key::U) {
+                v.choose_face(cur, Some(on));
+            }
+            if k(Key::Enter) {
+                v.finish_faces();
+            }
         }
         if k(Key::P) {
             v.decide(Some(Decision::Pick), advance);

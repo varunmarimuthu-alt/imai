@@ -89,7 +89,7 @@ impl ImaiApp {
             || self.viewer.as_ref().is_some_and(|v| v.names.is_running());
         self.search.library.hold(busy, self.search.open);
         self.search.library.poll(ctx, &self.store);
-        if !self.search.open {
+        if !self.search.open || self.show_settings {
             return;
         }
         let w = &mut self.search;

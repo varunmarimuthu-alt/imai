@@ -25,7 +25,9 @@ use crate::session::{self, Cull, Decision, Filter};
 mod closeup;
 mod cull_log;
 mod develop;
+mod faces;
 mod filmstrip;
+mod flash;
 pub mod groups;
 mod info;
 mod loupe;
@@ -35,6 +37,7 @@ mod opening;
 mod overlays;
 mod panels;
 pub mod passes;
+mod tempo;
 mod textures;
 pub mod views;
 mod way;
@@ -150,8 +153,26 @@ pub struct Viewer {
     facet_ranges: Option<(passes::Ranges, Vec<String>)>,
     /// Single photo, or one of the moment views (compare, survey, burst).
     pub view: views::View,
+    /// Which frame the user keeps, once that is learned well enough to go by.
+    pub keeper: Option<imai_vision::keeper::Keeper>,
+    /// Hardly anything the user keeps has a less sharp face than this (0 to 100).
+    pub usual: Option<u8>,
     /// Where each tile of a moment view was drawn in the last frame, with its photo (tests).
     view_tiles: Vec<(usize, Rect)>,
+    /// The face grid ([`faces`]).
+    faces: faces::Faces,
+    /// Makes its pictures.
+    face_parts: crate::closeup::CloseUp,
+    /// The face grid opens by itself at each burst not decided yet (a setting).
+    pub face_grid: bool,
+    /// The face fills the photo area, from photo to photo (D).
+    pub face_zoom: bool,
+    /// The photo (id) and the place the zoom was last put at for that.
+    face_zoomed: Option<(usize, Vec2, f32)>,
+    /// What was just decided.
+    flash: Option<flash::Flash>,
+    /// How fast the user culls.
+    tempo: tempo::Tempo,
     /// Show the focus box on the loupe.
     pub show_focus: bool,
     /// Metadata read for every photo, and the library sorted by time.
@@ -263,8 +284,12 @@ impl Viewer {
         };
         let repaint_ctx = ctx.clone();
         let on_ready: Arc<dyn Fn() + Send + Sync> = Arc::new(move || repaint_ctx.request_repaint());
-        let closeup =
-            crate::closeup::CloseUp::start(Arc::clone(&card_bytes), mode, Arc::clone(&on_ready));
+        let part_makers = |workers: usize| {
+            let (bytes, ready) = (Arc::clone(&card_bytes), Arc::clone(&on_ready));
+            crate::closeup::CloseUp::start(bytes, mode, ready, workers)
+        };
+        let closeup = part_makers(crate::closeup::WORKERS);
+        let face_parts = part_makers(faces::WORKERS);
         let decoder: Arc<dyn Decode> = Arc::new(
             RawDecoder::new(
                 Arc::clone(&paths),
@@ -393,7 +418,16 @@ impl Viewer {
             sort_generation: 0,
             facet_ranges: None,
             view: views::View::Single,
+            keeper: None,
+            usual: None,
             view_tiles: Vec::new(),
+            faces: faces::Faces::default(),
+            face_parts,
+            face_grid: false,
+            face_zoom: false,
+            face_zoomed: None,
+            flash: None,
+            tempo: tempo::Tempo::default(),
             analysis: crate::analysis::Analysis::new(scorer, saved_analysis.as_deref()),
             names,
             rows: None,
@@ -481,6 +515,7 @@ impl Viewer {
             self.waits.taken = false;
             self.note = None;
             self.moved = true;
+            self.face_zoomed = None;
             if self.zoom.scale.is_some() && !self.zoom_lock {
                 self.zoom.scale = None;
             } else if self.zoom.scale.is_some() {
@@ -707,11 +742,34 @@ impl Viewer {
                 .is_some_and(|p| self.cull.decision(p).is_none());
             self.note_decision(first);
         }
+        let name = self.name_of(cur);
         let all = self.all_photos();
         self.apply_edits(vec![(k, edit)], &all);
+        if let Edit::Decide(Some(d)) = edit {
+            self.flash_decision(d, &name);
+        }
         if advance && let Some(i) = next {
             self.go(i);
         }
+    }
+
+    fn name_of(&self, i: usize) -> String {
+        let photo = self.lib.photos.get(i);
+        photo.map(|p| p.name.clone()).unwrap_or_default()
+    }
+
+    fn flash_decision(&mut self, d: Decision, name: &str) {
+        let what = match d {
+            Decision::Pick => "Kept",
+            Decision::Reject => "Rejected",
+        };
+        self.flash(d == Decision::Pick, format!("{what} {name}"));
+    }
+
+    /// Photos without a decision, and about how long they take at the user's pace.
+    pub fn left(&mut self) -> (usize, Option<String>) {
+        let left = self.counts().unmarked;
+        (left, self.tempo.time_for(left).map(tempo::about))
     }
 
     /// Applies an edit to every photo the filter shows, as one undoable step.
@@ -752,6 +810,7 @@ impl Viewer {
         let all = self.all_photos();
         if let Some(rel) = self.cull.undo(&all) {
             self.undone += 1;
+            self.skip_tempo();
             self.show_rel(&rel);
         }
     }
@@ -760,6 +819,7 @@ impl Viewer {
     pub fn redo(&mut self) {
         let all = self.all_photos();
         if let Some(rel) = self.cull.redo(&all) {
+            self.skip_tempo();
             self.show_rel(&rel);
         }
     }
@@ -990,6 +1050,10 @@ impl Viewer {
 
         self.render_tick(ctx);
         self.analysis_tick(ctx);
+        self.faces_tick();
+        if !self.shows_faces() {
+            self.forget_faces();
+        }
         // What to decode, most urgent first (pipeline keys are photo ids).
         let order = self.order().to_vec();
         let full = self.zoom.scale.is_some() || self.peeking;

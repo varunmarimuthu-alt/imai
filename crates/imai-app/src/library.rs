@@ -25,11 +25,11 @@ use serde::{Deserialize, Serialize};
 pub enum StandaloneJpegs {
     /// Every standalone JPEG.
     All,
-    /// Only frames the camera marks as pre-release capture (which it saves as JPEG only), and
-    /// all of them in a folder without a single RAW.
-    PreCaptureOnly,
-    /// None: Imai culls RAW files, and a JPEG is never a photo of its own.
+    /// Only frames the camera marks as pre-release capture, which it saves as JPEG only: there
+    /// is no RAW of them.
     #[default]
+    PreCaptureOnly,
+    /// None: a JPEG is never a photo of its own.
     Off,
 }
 
@@ -389,13 +389,12 @@ impl Library {
     pub fn apply_standalone(&mut self, standalone: StandaloneJpegs) {
         let mut all: Vec<Photo> = std::mem::take(&mut self.photos);
         all.append(&mut self.hidden);
-        let raws = all.iter().any(|p| p.kind == Kind::Raw);
         for p in all {
             let show = match (p.kind, standalone) {
                 (Kind::Raw, _) | (Kind::Jpeg, StandaloneJpegs::All) => true,
                 (Kind::Jpeg, StandaloneJpegs::Off) => false,
                 (Kind::Jpeg, StandaloneJpegs::PreCaptureOnly) => {
-                    !raws || p.meta.as_ref().is_some_and(|m| m.pre_capture)
+                    p.meta.as_ref().is_some_and(|m| m.pre_capture)
                 }
             };
             if show {

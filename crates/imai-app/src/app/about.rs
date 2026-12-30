@@ -8,9 +8,13 @@ use egui::{Align2, Frame, Image, RichText, Ui, Vec2};
 
 use super::widgets::{dialog, dialog_size, go_button};
 use super::{ABOUT_TITLE, ImaiApp, floating, grid, section};
+
 use crate::licences;
 use crate::session::{self};
 use crate::theme::{self, UNIT, tokens};
+
+/// Where Imai's code is, opened in the browser when it is clicked.
+const GITHUB: &str = env!("CARGO_PKG_REPOSITORY");
 
 impl ImaiApp {
     /// The skipped-files pop-up.
@@ -72,6 +76,8 @@ impl ImaiApp {
                 ui.label(RichText::new("Cull RAW in the blink of an eye").color(p.text2));
                 ui.add_space(UNIT);
                 ui.label("Built by Varun Marimuthu");
+                ui.hyperlink_to("github.com/varunmarimuthu-alt/imai", GITHUB)
+                    .on_hover_text(GITHUB);
             });
             section(ui, &p, "Licence");
             ui.label(

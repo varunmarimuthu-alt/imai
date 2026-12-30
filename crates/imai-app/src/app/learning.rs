@@ -6,6 +6,8 @@
 
 use egui::{RichText, Ui};
 
+use imai_vision::keeper::{Keeper, MOMENTS};
+
 use super::{UNIT, section};
 use crate::learning::Learning;
 use crate::taste::Tastes;
@@ -25,12 +27,15 @@ impl LearningSettings {
     pub(super) fn culling(&mut self, ui: &mut Ui, on: &mut bool, tastes: &mut Tastes) {
         let p = theme::current(ui.ctx());
         section(ui, &p, "Learning");
-        ui.checkbox(on, "Learn from my picks and rejects, for Autopick");
+        ui.checkbox(on, "Learn from my picks and rejects");
         let text = super::score::what_it_knows(tastes.taste(), tastes.known());
+        let star = star_knows(tastes.keeper());
         ui.label(
-            RichText::new(format!("{text} It stays on this computer."))
-                .small()
-                .color(p.text2),
+            RichText::new(format!(
+                "{star} For Autopick: {text} It stays on this computer."
+            ))
+            .small()
+            .color(p.text2),
         );
         if tastes.known().1 > 0 {
             ask_twice(ui, &mut self.sure_culling, "Forget my decisions", || {
@@ -92,6 +97,29 @@ impl LearningSettings {
         ask_twice(ui, &mut self.sure, "Forget everything", || {
             learning.forget(None);
         });
+    }
+}
+
+/// How far learning which frame the user keeps is, in words.
+fn star_knows(k: Option<&Keeper>) -> String {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 100
+    let percent = |v: f32| (v * 100.0).round() as u32;
+    match k {
+        Some(k) if k.is_ready() => format!(
+            "The star goes by you now: in {} % of the moments it was tested on, it marked a frame \
+             you kept (the sharpest face: {} %).",
+            percent(k.right),
+            percent(k.sharpest_right)
+        ),
+        Some(k) => format!(
+            "The star goes by the sharpest face. Learned from {} moments, your choice is not \
+             clearer than that yet.",
+            k.moments
+        ),
+        None => format!(
+            "The star goes by the sharpest face until there are {MOMENTS} moments in which you \
+             kept some frames and rejected others."
+        ),
     }
 }
 

@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the user keeps and rejects, for Autopick ([`imai_vision::taste`]). Every decision they
+//! What the user keeps and rejects, for Autopick ([`imai_vision::taste`]) and for the star
+//! ([`imai_vision::keeper`]). Every decision they
 //! make is learned from, in every folder, while they cull. Kept in Imai's settings folder
 //! (`learned/culling.json`, through [`crate::storage`]): measurements and decisions, no
 //! pictures, file names, places or paths. Nothing leaves the computer.
@@ -9,6 +10,7 @@
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+use imai_vision::keeper::Keeper;
 use imai_vision::taste::{Example, Taste};
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +23,7 @@ const DAMAGED: &str = "culling-damaged.json";
 const MOST: usize = 12_000;
 const SAVE_EVERY: Duration = Duration::from_secs(20);
 /// Changed when the measurements behind the examples change.
-const MEASURE: u32 = 2;
+const MEASURE: u32 = 3;
 
 /// A folder's decisions.
 #[derive(Clone, Serialize, Deserialize)]
@@ -43,8 +45,9 @@ struct Record {
 pub struct Tastes {
     shoots: Vec<Shoot>,
     taste: Option<Taste>,
+    keeper: Option<Keeper>,
     reading: Option<Receiver<Option<Vec<u8>>>>,
-    learning: Option<Receiver<Option<Taste>>>,
+    learning: Option<Receiver<(Option<Taste>, Option<Keeper>)>>,
     /// Changed since it was last learned from.
     stale: bool,
     dirty: bool,
@@ -61,6 +64,7 @@ impl Tastes {
         Self {
             shoots: Vec::new(),
             taste: None,
+            keeper: None,
             reading: Some(store.read_later(Some(FOLDER), FILE)),
             learning: None,
             stale: false,
@@ -74,6 +78,11 @@ impl Tastes {
     /// What was learned, once there is enough.
     pub fn taste(&self) -> Option<&Taste> {
         self.taste.as_ref()
+    }
+
+    /// Which frame of a moment the user keeps, once there is enough to learn it from.
+    pub fn keeper(&self) -> Option<&Keeper> {
+        self.keeper.as_ref()
     }
 
     /// Decisions known: kept, and all.
@@ -115,13 +124,19 @@ impl Tastes {
         }
         if let Some(rx) = &self.learning {
             match rx.try_recv() {
-                Ok(t) => {
+                Ok((t, k)) => {
                     if let Some(t) = &t {
                         let line = serde_json::json!({"op": "learning", "decisions": t.from,
                             "covers": t.covers, "right": t.right, "ready": t.is_ready()});
                         tracing::info!(target: crate::logging::CULL_TARGET, "{line}");
                     }
-                    self.taste = t;
+                    if let Some(k) = &k {
+                        let line = serde_json::json!({"op": "learning_the_star",
+                            "moments": k.moments, "right": k.right, "ready": k.is_ready(),
+                            "sharpest_right": k.sharpest_right, "usual": k.usual});
+                        tracing::info!(target: crate::logging::CULL_TARGET, "{line}");
+                    }
+                    (self.taste, self.keeper) = (t, k);
                     self.generation += 1;
                 }
                 Err(TryRecvError::Empty) => return,
@@ -143,7 +158,7 @@ impl Tastes {
         let spawned = std::thread::Builder::new()
             .name("imai-taste".into())
             .spawn(move || {
-                let _ = tx.send(Taste::learn(&all));
+                let _ = tx.send((Taste::learn(&all), Keeper::learn(&all)));
                 repaint();
             });
         if spawned.is_ok() {
@@ -187,7 +202,7 @@ impl Tastes {
             .last()
             .map(|s| (s.key.clone(), s.examples.clone()));
         self.shoots.clear();
-        self.taste = None;
+        (self.taste, self.keeper) = (None, None);
         self.learning = None;
         self.generation += 1;
         (self.stale, self.dirty) = (false, true);

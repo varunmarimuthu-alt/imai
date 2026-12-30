@@ -38,6 +38,19 @@ pub enum Step {
     Checking,
 }
 
+/// How far sorting the keepers is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sorting {
+    /// Nothing was named yet.
+    NotBegun,
+    /// So many moments of so many are named.
+    Naming(usize, usize),
+    /// So many moments wait for the user to say what is in them.
+    ToName(usize),
+    /// Every pick has a name.
+    Named,
+}
+
 /// What the app remembers about the end of the cull of the open folder.
 #[derive(Debug, Default)]
 #[allow(clippy::struct_excessive_bools)] // each is a fact of its own
@@ -279,6 +292,48 @@ impl ImaiApp {
         }
     }
 
+    /// How far sorting is; `None` without picks.
+    pub fn sorting(&mut self) -> Option<Sorting> {
+        let v = self.viewer.as_mut().filter(|v| v.ready)?;
+        if let Some((done, total, _)) = v.names.progress() {
+            return Some(Sorting::Naming(done, total));
+        }
+        let rows = v.name_rows();
+        if rows.is_empty() {
+            return None;
+        }
+        let known = rows.iter().any(|r| v.names.of_moment(&r.ids).is_some());
+        Some(match v.unnamed_rows().len() {
+            _ if !known => Sorting::NotBegun,
+            0 => Sorting::Named,
+            n => Sorting::ToName(n),
+        })
+    }
+
+    /// Begins to sort, or goes on where it was left: what was never named is named, then the
+    /// user is at the first moment that waits for them.
+    pub fn go_on_sorting(&mut self, ctx: &egui::Context) {
+        if self.sorting().is_none() {
+            return;
+        }
+        (self.finish.asked, self.finish.away) = (true, false);
+        (self.notes_open, self.show_settings) = (false, false);
+        self.open_names(ctx);
+        let Some(v) = &mut self.viewer else { return };
+        if v.names.is_running() {
+            self.finish.step = Some(Step::Naming);
+        } else if !v.name_tasks(false).is_empty() {
+            self.name_picks(ctx, false);
+            self.finish.step = Some(Step::Naming);
+        } else {
+            if let Some(&row) = v.unnamed_rows().first() {
+                v.go_to_name_row(row);
+            }
+            // What is named now follows into its folder when the window is closed.
+            self.finish.step = Some(Step::Checking);
+        }
+    }
+
     /// The question at the end.
     pub(super) fn draw_finish(&mut self, ctx: &egui::Context) {
         if self.finish.step != Some(Step::Ask) || self.is_page_open() {
@@ -308,10 +363,7 @@ impl ImaiApp {
             });
         });
         if sort {
-            self.finish.asked = true;
-            self.open_names(ctx);
-            self.name_picks(ctx, false);
-            self.finish.step = Some(Step::Naming);
+            self.go_on_sorting(ctx);
         } else if stop || !open {
             self.stop_here();
         }

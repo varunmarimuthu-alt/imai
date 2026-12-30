@@ -52,6 +52,8 @@ fn columns(ctx: &egui::Context) -> [Vec<(&'static str, Vec<Row>)>; 3] {
                     t("Shift+P  Shift+X", "Pick, reject the pinned frame"),
                     t("V", "The whole moment"),
                     t("B", "The whole burst"),
+                    t("T", "Its faces: click those to keep"),
+                    t("Enter", "In the faces: keep, reject the rest"),
                 ],
             ),
         ],
@@ -69,6 +71,7 @@ fn columns(ctx: &egui::Context) -> [Vec<(&'static str, Vec<Row>)>; 3] {
                 "Zoom",
                 vec![
                     t("Z", "Fit ↔ 100 % at the focus point"),
+                    t("D", "The face, from photo to photo"),
                     t("Double-click", "Fit ↔ 100 % at the cursor"),
                     s(&[ZOOM_100, ZOOM_200, ZOOM_50], "100, 200, 50 %"),
                     t("F", "Fit"),

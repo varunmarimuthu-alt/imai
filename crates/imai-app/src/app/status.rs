@@ -6,10 +6,48 @@
 use egui::epaint::Margin;
 use egui::{Align, Align2, Frame, Layout, RichText, Ui, Vec2};
 
+use super::finish::Sorting;
 use super::{CARD_BANNER, ImaiApp, banner, floating, grid};
 use crate::picker::Purpose;
 use crate::session::{self, SaveMode};
 use crate::theme::{self, UNIT, tokens};
+
+/// Words in the bar that open something; whether they were clicked.
+fn link(ui: &mut Ui, text: String, ink: egui::Color32, hint: &str) -> bool {
+    ui.separator();
+    let label = egui::Label::new(RichText::new(text).small().color(ink));
+    let r = ui.add(label.sense(egui::Sense::click()).selectable(false));
+    r.on_hover_text(hint).clicked()
+}
+
+/// How far the culling is: a thin bar, the photos left and about how long they take.
+fn how_far(ui: &mut Ui, v: &mut crate::viewer::Viewer) {
+    let all = v.counts().total;
+    if all == 0 || !v.ready {
+        return;
+    }
+    let p = theme::current(ui.ctx());
+    let (left, time) = v.left();
+    let words = match (left, time) {
+        (0, _) => "All decided".to_owned(),
+        (n, Some(t)) => format!("{} left, {t}", session::thousands(n)),
+        (n, None) => format!("{} left", session::thousands(n)),
+    };
+    ui.separator();
+    let label = egui::Label::new(RichText::new(words).small().color(p.text)).selectable(false);
+    ui.add(label).on_hover_text(
+        "Photos without a decision. The time goes by your pace; breaks do not count.",
+    );
+    let (r, _) = ui.allocate_exact_size(Vec2::new(14.0 * UNIT, UNIT / 2.0), egui::Sense::hover());
+    let round = egui::CornerRadius::same(2);
+    ui.painter()
+        .rect_filled(r, round, p.text2.gamma_multiply(0.3));
+    #[allow(clippy::cast_precision_loss)] // thousands of photos
+    let done = (all - left.min(all)) as f32 / all as f32;
+    let size = Vec2::new(r.width() * done, r.height());
+    let part = egui::Rect::from_min_size(r.min, size);
+    ui.painter().rect_filled(part, round, p.accent);
+}
 
 /// The status bar's height has room for this many lines.
 const LINES: usize = 2;
@@ -46,12 +84,6 @@ impl ImaiApp {
                     )
                 ));
             }
-            // With RAW files only, a JPEG is no photo left out.
-            let raw_only = self.settings.standalone_jpegs == crate::library::StandaloneJpegs::Off;
-            if !raw_only && !v.lib.hidden.is_empty() {
-                let n = session::thousands(v.lib.hidden.len());
-                parts.push(format!("{n} JPEGs not shown"));
-            }
             if !v.lib.skipped.is_empty() {
                 parts.push(format!("{} skipped", v.lib.skipped.len()));
             }
@@ -79,6 +111,18 @@ impl ImaiApp {
         }
     }
 
+    /// What is left of the sorting, while its window is closed.
+    fn sorting_in_short(&mut self) -> Option<String> {
+        if self.names_window.is_some() {
+            return None;
+        }
+        match self.sorting()? {
+            Sorting::Naming(done, all) => Some(format!("Naming {done} of {all}")),
+            Sorting::ToName(n) => Some(format!("Resume sorting: {n} to name")),
+            Sorting::NotBegun | Sorting::Named => None,
+        }
+    }
+
     pub(super) fn status_bar(&mut self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
         let frame = Frame::new()
@@ -99,6 +143,8 @@ impl ImaiApp {
                 let waiting = self.card_new && self.import.is_none();
                 waiting.then(|| ("Card found: import it".to_owned(), false))
             });
+        let sorting = self.sorting_in_short();
+        let mut go_on = false;
         let (mut open_log, mut open_notes, mut open_import) = (false, false, false);
         egui::Panel::bottom("status-bar")
             .frame(frame)
@@ -114,26 +160,16 @@ impl ImaiApp {
                         );
                         // Quiet, and to one side: culling comes first.
                         if let Some((text, ready)) = notes {
-                            ui.separator();
                             let ink = if ready { p.accent } else { p.text2 };
-                            let r = ui.add(
-                                egui::Label::new(RichText::new(text).small().color(ink))
-                                    .sense(egui::Sense::click())
-                                    .selectable(false),
-                            );
-                            open_notes = r
-                                .on_hover_text(format!("Open Field Notes ({key})"))
-                                .clicked();
+                            let hint = format!("Open Field Notes ({key})");
+                            open_notes = link(ui, text, ink, &hint);
+                        }
+                        if let Some(text) = sorting {
+                            go_on = link(ui, text, p.accent, "Go on where you left off");
                         }
                         if let Some((text, bad)) = import {
-                            ui.separator();
                             let ink = if bad { tokens::REJECT } else { p.accent };
-                            let r = ui.add(
-                                egui::Label::new(RichText::new(text).small().color(ink))
-                                    .sense(egui::Sense::click())
-                                    .selectable(false),
-                            );
-                            open_import = r.on_hover_text("Open the import (click)").clicked();
+                            open_import = link(ui, text, ink, "Open the import (click)");
                         }
                         if let Some(l) = last {
                             ui.separator();
@@ -149,6 +185,9 @@ impl ImaiApp {
                                 .on_hover_text("Every write this session (click)");
                             open_log = r.clicked();
                         }
+                        if let Some(v) = &mut self.viewer {
+                            how_far(ui, v);
+                        }
                         ui.separator();
                         // The rest of the bar, on two lines and smaller if it must.
                         let room = ui.available_width();
@@ -159,6 +198,9 @@ impl ImaiApp {
                     });
                 });
             });
+        if go_on {
+            self.go_on_sorting(ui.ctx());
+        }
         if open_import {
             self.open_import();
         }

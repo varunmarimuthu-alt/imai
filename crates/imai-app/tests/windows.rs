@@ -372,16 +372,20 @@ fn as_installed(open: &Path) -> Harness<'static, ImaiApp> {
         .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()))
 }
 
-/// Imai culls RAW files: a JPEG is never a photo to pick, with a RAW of its name or without.
+/// Imai culls RAW files. The only JPEGs that are photos of their own are the frames of a
+/// pre-capture burst, which the camera saves in no other way.
 #[test]
 fn only_raw_files_are_culled() {
     let f = make_folder(30);
     let mut h = as_installed(&f.root);
     wait_ready(&mut h);
     let v = h.state().viewer.as_ref().unwrap();
-    assert_eq!(v.lib.photos.len(), f.photos - f.pre_capture);
-    let raw = |p: &imai_app::library::Photo| p.kind == imai_app::library::Kind::Raw;
-    assert!(v.lib.photos.iter().all(raw));
+    assert_eq!(v.lib.photos.len(), f.photos);
+    let jpegs = v.lib.photos.iter();
+    let jpegs = jpegs.filter(|p| p.kind == imai_app::library::Kind::Jpeg);
+    let pre = |p: &&imai_app::library::Photo| p.meta.as_ref().is_some_and(|m| m.pre_capture);
+    assert_eq!(jpegs.clone().count(), f.pre_capture);
+    assert!(jpegs.clone().all(|p| pre(&p)));
 
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("A.JPG"), imai_raw::fixtures::jpeg(64, 48)).unwrap();

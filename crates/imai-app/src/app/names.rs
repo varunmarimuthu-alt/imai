@@ -163,6 +163,10 @@ impl ImaiApp {
     }
 
     pub(super) fn draw_names_window(&mut self, ctx: &egui::Context) {
+        // Settings cover everything; the window is there again when they are closed.
+        if self.show_settings {
+            return;
+        }
         let Some(mut w) = self.names_window.take() else {
             return;
         };

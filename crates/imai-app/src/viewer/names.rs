@@ -125,6 +125,16 @@ impl Viewer {
             .collect()
     }
 
+    /// The rows the user has yet to name: Imai is not sure of them, or never looked.
+    pub fn unnamed_rows(&mut self) -> Vec<usize> {
+        let rows = self.name_rows();
+        let open = |r: &Row| {
+            let e = self.names.of_moment(&r.ids);
+            e.is_none_or(|e| e.confirmed.is_none() && e.outcome != Outcome::Sure)
+        };
+        (0..rows.len()).filter(|&i| open(&rows[i])).collect()
+    }
+
     /// The row of the photo shown, if it is a pick.
     pub fn name_row_here(&mut self) -> Option<usize> {
         let cur = self.cur;

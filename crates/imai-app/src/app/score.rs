@@ -164,7 +164,7 @@ impl ImaiApp {
 
     /// The Autopick window: what it would do, before it does it.
     pub(super) fn draw_autopick(&mut self, ctx: &egui::Context) {
-        if !self.autopick_open {
+        if !self.autopick_open || self.show_settings {
             return;
         }
         let taste = self.taste();

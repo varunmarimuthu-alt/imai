@@ -10,6 +10,7 @@ use egui::{
 };
 use imai_cull::xmp::Label;
 
+use super::finish::Sorting;
 use super::{ImaiApp, UNIT, floating, section, state_dot};
 use crate::notes::report::{Chart, ENOUGH, KEEPERS, Kind, Lesson, Report, Summary};
 use crate::notes::{EXAMPLE_PX, MOST};
@@ -28,6 +29,7 @@ enum Act {
     Resume,
     Scorecard,
     Progress,
+    Sort,
 }
 
 impl ImaiApp {
@@ -102,9 +104,10 @@ impl ImaiApp {
     }
 
     pub(super) fn draw_notes(&mut self, ctx: &egui::Context) {
-        if !self.notes_open {
+        if !self.notes_open || self.show_settings {
             return;
         }
+        let sorting = self.sorting();
         let Some(v) = &mut self.viewer else {
             self.notes_open = false;
             return;
@@ -134,11 +137,16 @@ impl ImaiApp {
                 ui.label(s);
                 ui.add_space(UNIT / 2.0);
             }
+            if decided >= v.len()
+                && let Some(s) = sorting
+            {
+                next_step(ui, s, &mut act);
+            }
             status(ui, v, &report, (decided, left), stopped, &mut act);
             if report.looked == 0 {
                 return;
             }
-            let high = (screen.height() - 24.0 * UNIT).max(30.0 * UNIT);
+            let high = (screen.height() - 30.0 * UNIT).max(30.0 * UNIT);
             egui::ScrollArea::vertical()
                 .min_scrolled_height(high)
                 .max_height(high)
@@ -172,6 +180,7 @@ impl ImaiApp {
                 self.notes_open = false;
                 self.open_progress();
             }
+            Some(Act::Sort) => self.go_on_sorting(ctx),
             None => {}
         }
         if !open {
@@ -181,6 +190,37 @@ impl ImaiApp {
 }
 
 /// The line on top: how many photos, or how far it is.
+/// The way on from here: culling is done, the keepers can be sorted.
+fn next_step(ui: &mut Ui, s: Sorting, act: &mut Option<Act>) {
+    let p = theme::current(ui.ctx());
+    let (button, about) = match s {
+        Sorting::NotBegun => (
+            "Continue to sorting",
+            "Imai names the animals and puts the keepers into species folders.".to_owned(),
+        ),
+        Sorting::Naming(done, all) => (
+            "Continue to sorting",
+            format!("Naming {} of {}", thousands(done), thousands(all)),
+        ),
+        Sorting::ToName(n) => (
+            "Resume sorting",
+            format!(
+                "{} moment{} left to name",
+                thousands(n),
+                if n == 1 { "" } else { "s" }
+            ),
+        ),
+        Sorting::Named => ("Show the names", "Every keeper has a name.".to_owned()),
+    };
+    ui.horizontal(|ui| {
+        if ui.add(super::widgets::go_button(&p, button)).clicked() {
+            *act = Some(Act::Sort);
+        }
+        ui.label(RichText::new(about).color(p.text2));
+    });
+    ui.add_space(UNIT / 2.0);
+}
+
 fn status(
     ui: &mut Ui,
     v: &Viewer,

@@ -246,3 +246,79 @@ fn save_keepers_finishes_a_cull_with_photos_left_open() {
     assert_eq!(photos(&home.join("Valparai")), ["Picks/DSC_0001.JPG"]);
     h.state_mut().finish();
 }
+
+#[test]
+fn field_notes_lead_on_to_sorting_and_sorting_can_be_resumed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = shoot(tmp.path(), "Kabini");
+    let home = tmp.path().join("Keepers");
+    std::fs::create_dir(&home).unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = app(&root, settings.path());
+    h.state_mut().set_keepers_home(&home);
+    decide(&mut h, &[Pick, Pick, Reject, Pick]);
+    pump(&mut h, |h| h.state().is_notes_open());
+    pump(&mut h, |h| {
+        h.query_by_label("Continue to sorting").is_some()
+    });
+    h.get_by_label("Continue to sorting").click();
+    h.step();
+    h.step();
+    assert!(h.state().names_open() && !h.state().is_notes_open());
+    pump(&mut h, |h| h.state().finish_step() == Some(Step::Checking));
+    h.state_mut().wait_writes(Duration::from_secs(20));
+    h.step();
+    if h.state().summary().is_some() {
+        h.key_press(Key::Escape);
+        h.step();
+    }
+
+    // Settings are in front of the names, which are there again afterwards.
+    let names = |h: &Harness<'_, ImaiApp>| h.query_by_label("Name again").is_some();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Comma);
+    h.step();
+    h.step();
+    assert!(h.query_by_label("Bursts and suggestions").is_some());
+    assert!(!names(&h), "in front of Settings");
+    assert!(h.state().names_open());
+    h.key_press(Key::Escape);
+    h.step();
+    h.step();
+    assert!(names(&h));
+
+    // Closed with one moment not named: the status bar says so and leads back to it.
+    h.key_press(Key::Escape);
+    h.step();
+    pump(&mut h, |h| h.state().finish_step().is_none());
+    h.step();
+    assert!(!h.state().names_open());
+    h.state_mut().viewer.as_mut().unwrap().go(3);
+    h.step();
+    h.get_by_label("Resume sorting: 1 to name").click();
+    h.step();
+    h.step();
+    assert!(h.state().names_open());
+    assert_eq!(h.state().viewer.as_ref().unwrap().cur, 1, "at what is left");
+    h.key_press(Key::Num1);
+    h.step();
+    h.key_press(Key::Escape);
+    h.step();
+    let out = home.join("Kabini");
+    pump(&mut h, |_| {
+        photos(&out).iter().all(|p| !p.contains("To name"))
+    });
+    h.step();
+    assert!(h.query_by_label_contains("Resume sorting").is_none());
+}
+
+/// The app is built able to copy, paste and open links on every system. Tests hand events in
+/// themselves, so without this nothing would notice.
+#[test]
+fn the_window_has_a_clipboard_and_opens_links() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml");
+    let all = std::fs::read_to_string(root).unwrap();
+    let line = all.lines().find(|l| l.starts_with("eframe =")).unwrap();
+    for feature in ["\"clipboard\"", "\"links\""] {
+        assert!(line.contains(feature), "{feature} is missing: {line}");
+    }
+}

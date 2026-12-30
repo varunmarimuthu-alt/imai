@@ -122,6 +122,13 @@ impl ImaiApp {
 
     /// Settings are closed, however that came about.
     pub(super) fn leave_settings(&mut self) {
+        // What could not be asked for want of a key can be asked now.
+        if let Some(v) = &mut self.viewer {
+            v.names.ask_problem = None;
+            if !v.names.is_running() {
+                v.names.problem = None;
+            }
+        }
         // A key typed and not saved is not kept.
         self.ai_settings = ai::AiSettings::default();
         self.ai_backup_settings = ai::AiSettings::default();
@@ -313,8 +320,9 @@ impl ImaiApp {
 
     fn photo_settings(ui: &mut Ui, p: &Palette, s: &mut Settings) {
         section(ui, p, "Photos");
-        ui.label("Show JPEGs that have no RAW file")
-            .on_hover_text("Imai culls RAW files. The Z 8 saves pre-capture bursts as JPEG only.");
+        ui.label("Photos that exist only as JPEG").on_hover_text(
+            "Imai culls RAW files. A Z 8 saves pre-capture frames as JPEG only, so these are kept.",
+        );
         ui.horizontal(|ui| {
             for v in [
                 StandaloneJpegs::All,
@@ -364,9 +372,12 @@ impl ImaiApp {
         );
         ui.checkbox(
             &mut s.copy_jpegs,
-            "Copy the camera's JPEG beside each RAW too",
+            "Put the camera's JPEGs in the keepers folder too",
         )
-        .on_hover_text("Off: only the RAW file is copied");
+        .on_hover_text(
+            "Off: only RAW files, and pre-capture frames, which exist only as JPEG. JPEGs Imai \
+             copied earlier are taken out again with the next save.",
+        );
         ui.label(
             RichText::new(
                 "Picks go to Picks/ in the output folder, with XMP sidecars holding the \
@@ -432,6 +443,8 @@ impl ImaiApp {
                 }
             }
         });
+        ui.checkbox(&mut s.face_grid, super::groups::FACES)
+            .on_hover_text(super::groups::FACES_ABOUT);
         ui.checkbox(&mut s.mouse_cull, super::mouse::WORDS)
             .on_hover_text(super::mouse::ABOUT);
         ui.horizontal_wrapped(|ui| {

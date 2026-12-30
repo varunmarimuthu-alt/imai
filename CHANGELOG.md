@@ -76,6 +76,29 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
 - **The mouse wheel zooms** the photo where the pointer is, up to 400 %. Drag to move it.
 - **Back to where you were.** After you click another photo in the filmstrip, the button at the top (Ctrl+Backspace)
   returns to the photo you were culling.
+- **A burst as a grid of faces (T), if you like it.** Every frame of the burst side by side, each cut
+  to the animal's face. Click those to keep, press Enter, and the rest are rejected as one step
+  that Ctrl+Z takes back. Turn on *Open each burst as a grid of faces* in Settings or Options to
+  have each burst open that way.
+- **Zoom to the face (D).** The face fills the window and stays that way from photo to photo.
+- **You see what you decided.** A short green or red note names the photo just kept or rejected.
+- **How much is left.** The status bar shows the photos left and about how long they take at your
+  pace; breaks do not count.
+- **The star learns which frame you keep.** From the bursts in which you kept some frames and
+  rejected others, Imai learns what decides it for you, such as whether the eye shows. It is tested
+  on bursts it was not taught, and used only once it does better than "the sharpest face". A softer
+  face never gets the star for it. The Info panel says when a sharp face is less sharp than
+  those you usually keep.
+- **Fixed: nothing could be pasted.** Copy, paste and the links to AI apps did nothing in the
+  Windows app. An API key can be pasted now.
+- **On to sorting, and back to it.** Field Notes have a *Continue to sorting* button. When sorting
+  is closed half-way, *Resume sorting* in the status bar goes on at the first moment without a name.
+- **Only RAW files in the keepers folder**, and pre-capture frames, which exist only as JPEG: these are
+  photos by default now. Both are settings. JPEGs an earlier version copied beside the RAWs are taken out
+  with the next save, as long as the originals are still there.
+- **About** has the link to Imai on GitHub.
+- **Settings are in front** when they are opened from the Names window, which is there again when
+  they are closed.
 - **Nothing is passed over.** At the last photo Imai tells how many have no decision and brings them up one by one.
 - **The filmstrip shows every photo when culling by groups**, with a heading over each burst and yours lit up; bursts begin
   at their first photo. The photo you are viewing is bigger than the others.

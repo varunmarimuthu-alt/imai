@@ -200,6 +200,17 @@ on a picture a quarter of the size.
   Every photo is now looked at in full size in the background, which takes longer: the burst in view comes first.
 - A photo without a face has no score and no star. Autopick leaves it to the user.
 
+### Faces, the star that learns, and sorting that can be resumed (30 December, asked for by the owner)
+
+- The owner's 2,870 decisions with the old measurements: within the 55 moments with both a kept and a
+  rejected frame, the sharpest face was kept in 19 (chance: 14), whether the eye is seen told most, and
+  no combination was better than luck allows. So what is learned is tested on held-back moments and
+  not used until it wins.
+- Copy, paste and links never worked: `eframe` was built without its `clipboard` and `links` features,
+  and the tests hand events in themselves. Now on, with a test that they stay on.
+- Settings were drawn behind the floating windows; those now wait while Settings are open.
+- What the grid decides goes through the same undoable edits as every other decision; it writes no file.
+
 ## Risks
 
 - What is learned rests on what Imai measures. Someone who keeps photos for pose or rarity will see it stay unsure, which it says.

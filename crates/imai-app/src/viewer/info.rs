@@ -210,12 +210,22 @@ impl Viewer {
                 .map(|sp| format!(" · new moment after {}", sp.describe()))
                 .unwrap_or_default();
             let best = match self.best_of_burst(self.cur) {
+                Some(b) if b == self.cur && self.keeper.is_some() => {
+                    " · ★ this one is most like those you keep".to_owned()
+                }
                 Some(b) if b == self.cur => " · this one is the best in focus".to_owned(),
                 Some(b) => self
                     .lib
                     .photos
                     .get(b)
-                    .map(|p| format!(" · best in focus: {}", p.name))
+                    .map(|p| {
+                        let what = if self.keeper.is_some() {
+                            "★ most like those you keep"
+                        } else {
+                            "best in focus"
+                        };
+                        format!(" · {what}: {}", p.name)
+                    })
                     .unwrap_or_default(),
                 None => String::new(),
             };

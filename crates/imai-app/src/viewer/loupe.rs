@@ -47,6 +47,13 @@ impl Viewer {
         self.is_hovered = response.hovered();
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p.bg);
+        if self.shows_faces() {
+            // Its clicks mark frames; they never decide a photo by themselves.
+            self.is_hovered = false;
+            if self.face_grid_view(ui, rect) {
+                return;
+            }
+        }
         if self.view != views::View::Single && self.moment_view(ui, rect, &response) {
             return;
         }
@@ -92,6 +99,9 @@ impl Viewer {
         let margin = UNIT;
         let view = rect.shrink(margin);
 
+        if self.face_zoom && !peek {
+            self.zoom_to_face(id, full, view.size() * ppp);
+        }
         // Where the image goes.
         let (img_rect, scale_pts) = if !peek && self.zoom.scale.is_none() {
             let s = (view.width() / full.x).min(view.height() / full.y).min(4.0);
@@ -205,6 +215,7 @@ impl Viewer {
         }
         let label = match (peek, self.zoom.scale) {
             (true, _) => Some("100 % (Space)".to_owned()),
+            (false, Some(s)) if self.face_zoom => Some(format!("Face (D) · {:.0} %", s * 100.0)),
             (false, Some(s)) => Some(format!("{:.0} %", s * 100.0)),
             (false, None) => None,
         };
