@@ -582,7 +582,7 @@ mod tests {
         };
         assert!(others("Kanh").iter().any(|n| n.starts_with("Kanha")));
         assert!(others("Kabini").iter().all(|n| n != "Kabini"));
-        assert!(others("10.3, 76.9").is_empty());
+        assert_eq!(others("10.3, 76.9"), Vec::<String>::new());
     }
 
     #[test]
@@ -590,6 +590,6 @@ mod tests {
         let g = Gazetteer::from_csv(CSV).unwrap();
         let valparai = g.search("Valparai", 1).remove(0);
         assert_eq!(g.countries_near(&valparai, 1000.0), ["LK"]);
-        assert!(g.countries_near(&valparai, 100.0).is_empty());
+        assert_eq!(g.countries_near(&valparai, 100.0), Vec::<String>::new());
     }
 }

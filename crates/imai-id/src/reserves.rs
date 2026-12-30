@@ -325,7 +325,7 @@ mod tests {
         for (i, x) in r.all.iter().enumerate() {
             assert!((-90.0..=90.0).contains(&x.lat) && (-180.0..=180.0).contains(&x.lon));
             assert_eq!(x.country.len(), 2, "{:?}", x.names);
-            assert!(!x.names.is_empty());
+            assert_ne!(x.names.len(), 0);
             if i < r.known {
                 for n in &x.names {
                     assert!(seen.insert(normalise(n)), "{n} twice");
