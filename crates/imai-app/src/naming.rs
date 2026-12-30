@@ -1364,7 +1364,7 @@ mod tests {
         assert_eq!(older.folder().unwrap(), "Others/Mugger");
         assert_eq!(typed("Tree frog").unwrap(), "Others/Tree frog");
         assert_eq!(typed("../../etc: x").unwrap(), "Others/etc x");
-        assert_eq!(typed("???"), None);
+        assert_eq!(Name::typed("???"), None);
         assert_eq!(entry(Outcome::Check, "Pitta").folder(), TO_NAME);
         assert_eq!(entry(Outcome::Sure, "Pitta").folder(), "Birds/Pitta");
     }
