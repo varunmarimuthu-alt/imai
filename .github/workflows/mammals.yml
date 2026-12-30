@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Mammals
+
+# How well mammals are named: freely licensed photos of mammals from Wikimedia Commons, named by the published model
+# pack with and without the place. The photos are not kept; nothing is published and no secret is used.
+on:
+  pull_request:
+    paths: ["tools/test_photos.json", "tools/fetch_test_photos.py", ".github/workflows/mammals.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  names:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with: { key: mammals }
+      - run: cargo build --release --locked -p imai-cli --features onnx,online
+      - name: The published pack and ONNX Runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download models-v3 --dir modelpack
+          python -m pip install onnxruntime==1.24.4
+          capi=$(python -c "import onnxruntime, os; print(os.path.join(os.path.dirname(onnxruntime.__file__), 'capi'))")
+          lib=$(ls "$capi"/libonnxruntime.so* | head -1)
+          echo "ORT_DYLIB_PATH=$lib" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: photos
+          key: mammal-photos-${{ hashFiles('tools/test_photos.json', 'tools/fetch_test_photos.py') }}
+      - run: test -d photos/groups || python tools/fetch_test_photos.py --mammals --out photos
+      - name: Without the place, and for India
+        run: |
+          g=birds,mammals,reptiles,butterflies,amphibians
+          target/release/imai-cli accuracy --models modelpack --groups $g --place=Nagpur photos/groups
+          target/release/imai-cli accuracy --models modelpack --groups $g --place=Nagpur --json photos/groups > all.json
+          python - <<'P'
+          import json
+          for p in json.load(open("all.json"))["photos"]:
+              print(json.dumps(p, ensure_ascii=False)[:900])
+          P

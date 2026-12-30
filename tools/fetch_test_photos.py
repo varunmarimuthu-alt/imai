@@ -129,6 +129,30 @@ def fetch_extra(names: dict[str, list[str]], out: str) -> None:
         raise SystemExit(f"only {len(report)} extra photos found")
 
 
+def fetch_mammals(names: list[str], out: str) -> None:
+    """Up to three 'quality' or 'featured' images of each mammal, as groups/mammals/<species>/<file>."""
+    give_up = time.monotonic() + EXTRA_MINUTES * 60
+    for name in names:
+        taken: list[str] = []
+        titles = find(f'"{name}" haswbstatement:P6731=Q63348069', 12, give_up)
+        titles += find(f'"{name}" filetype:bitmap', 12, give_up)
+        for title in dict.fromkeys(titles):
+            low = title.lower()
+            if any(w in low for w in ("skull", "map", "track", "skeleton", "drawing", "stamp", "museum", "dung", "zoo")):
+                continue
+            time.sleep(2)
+            i = info(title)
+            if not i or i["mime"] != "image/jpeg" or not shareable(i):
+                continue
+            save(i, os.path.join(out, "groups", "mammals", name))
+            taken.append(title)
+            if len(taken) == 3:
+                break
+        print(f"{name}: {taken}", flush=True)
+        if time.monotonic() > give_up:
+            break
+
+
 def save(i: dict, dest: str) -> str:
     os.makedirs(dest, exist_ok=True)
     name = "".join(c if c.isalnum() or c in "._-" else "_" for c in i["file"])
@@ -146,9 +170,13 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--list", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_photos.json"))
     ap.add_argument("--extra", action="store_true", help="the router's extra photos instead")
+    ap.add_argument("--mammals", action="store_true", help="mammals to name instead")
     args = ap.parse_args()
     with open(args.list, encoding="utf-8") as f:
         spec = json.load(f)
+    if args.mammals:
+        fetch_mammals(spec["mammals"], args.out)
+        return
     if args.extra:
         fetch_extra(spec["extra"], args.out)
         return
