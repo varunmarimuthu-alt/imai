@@ -139,6 +139,21 @@ impl Locality {
         words
     }
 
+    /// How often species `i` of a group was recorded in the field around `place`.
+    pub fn records(&self, g: Group, place: Option<&Place>, i: usize) -> f64 {
+        let (Some(p), Some(gl)) = (place, self.groups.get(&g)) else {
+            return 0.0;
+        };
+        let around = crate::regions::around(g.key(), p.lat, p.lon);
+        let keys = gl.gbif_keys.iter().filter(|(_, v)| v.contains(&i));
+        keys.filter_map(|(k, _)| around.of.get(k)).sum()
+    }
+
+    /// How many field records a group has around `place`.
+    pub fn records_of(&self, g: Group, place: Option<&Place>) -> f64 {
+        place.map_or(0.0, |p| crate::regions::around(g.key(), p.lat, p.lon).all)
+    }
+
     /// Priors for every ready group at `place`, in `month` if it is known. With `online`
     /// (opt-in), GBIF records within 100 km come first, cached in the given folder.
     pub fn priors(

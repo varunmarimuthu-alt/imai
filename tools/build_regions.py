@@ -1,20 +1,25 @@
 # SPDX-FileCopyrightText: 2026 Varun Marimuthu
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""When birds are away: per region of 5 by 10 degrees, the months in which a bird seen there in the rest of the
-year is hardly ever recorded, from GBIF's counts (GBIF.org occurrence search, facets only).
+"""What lives where, and when birds are away: per region of 5 by 10 degrees, from GBIF's counts of field observations
+(GBIF.org occurrence search, facets only).
 
-A month counts as "away" when a species' share of that month's bird records is under a twenty-fifth of its share in
-its best month, and at its yearly average it would have been recorded there at least ten times: few records say
-nothing. Regions without enough records in every month are left out, so nothing is said about them.
+regions.csv, a line for each region and group: south edge, west edge, group, all records, then the species recorded
+there since 1990 by people or cameras in the field (no museum or zoo specimens, no fossils): the GBIF species key in
+base 36, as the step from the one before, and one more letter for how often (0 once, 1 twice, 2 four times...).
 
-Writes crates/imai-id/src/seasons.csv, a line a region: south edge, west edge, then `key:months` for each bird, the
-GBIF species key in base 36 and twelve bits (January is the lowest) in hexadecimal. Run by
-.github/workflows/seasons.yml, which has the network; the result is committed.
+seasons.csv, a line for each region: the months a bird seen there in the rest of the year is hardly ever recorded. A
+month counts as "away" when a species' share of that month's bird records is under a twenty-fifth of its share in its
+best month, and at its yearly average it would have been recorded there at least ten times: few records say nothing.
+Each bird is `key:months`, the months as twelve bits (January is the lowest) in hexadecimal. Regions without enough
+records in every month are left out.
 
-    python tools/build_seasons.py OUT.csv [CACHE]
+Run by .github/workflows/regions.yml, which has the network; the results are committed to crates/imai-id/src.
+
+    python tools/build_regions.py OUTFOLDER [CACHE]
 """
 
 import concurrent.futures
+import hashlib
 import json
 import os
 import sys
@@ -23,8 +28,14 @@ import urllib.error
 import urllib.request
 
 API = "https://api.gbif.org/v1/occurrence/search"
-UA = {"User-Agent": "Imai season list (github.com/varunmarimuthu-alt/imai)"}
+UA = {"User-Agent": "Imai region lists (github.com/varunmarimuthu-alt/imai)"}
 BIRDS = 212
+# As in the model pack (tools/snapshot_sources.py).
+GROUPS = {
+    "birds": [BIRDS], "mammals": [359], "reptiles": [11418114, 11493978, 11569602, 11592253],
+    "butterflies": [5473, 5481, 6953, 7017, 9417, 1933999], "amphibians": [131],
+}
+FIELD = "basisOfRecord=HUMAN_OBSERVATION&basisOfRecord=MACHINE_OBSERVATION&basisOfRecord=OBSERVATION"
 HIGH, WIDE = 5, 10
 LEAST_IN_A_MONTH = 1500
 EXPECTED = 10
@@ -43,7 +54,11 @@ KNOWN = [
 
 
 def get(query: str, cache: str | None) -> dict:
-    file = os.path.join(cache, query.replace("&", "+").replace(",", "_") + ".json") if cache else None
+    # Short questions by their own name, as before; long ones by their hash.
+    name = query.replace("&", "+").replace(",", "_")
+    if len(name) > 200:
+        name = hashlib.sha256(query.encode()).hexdigest()
+    file = os.path.join(cache, name + ".json") if cache else None
     if file and os.path.exists(file):
         with open(file, encoding="utf-8") as f:
             return json.load(f)
@@ -106,6 +121,21 @@ def region(lat: int, lon: int, cache: str | None) -> dict[int, int] | None:
     return out
 
 
+def recorded(lat: int, lon: int, group: str, cache: str | None) -> dict[int, int]:
+    """Species key to its records in the field."""
+    taxa = "&".join(f"taxonKey={k}" for k in GROUPS[group])
+    place = (f"{taxa}&decimalLatitude={lat},{lat + HIGH}&decimalLongitude={lon},{lon + WIDE}&year={YEARS}&{FIELD}"
+             "&occurrenceStatus=PRESENT&hasGeospatialIssue=false&limit=0")
+    seen: dict[int, int] = {}
+    offset = 0
+    while True:
+        page = counts(get(place + f"&facet=speciesKey&facetLimit=1000&facetOffset={offset}", cache))
+        seen.update(page)
+        if len(page) < 1000:
+            return seen
+        offset += 1000
+
+
 def base36(n: int) -> str:
     s = ""
     while n:
@@ -121,32 +151,51 @@ def key_of(name: str) -> int:
     return int(m.get("acceptedUsageKey") or m["usageKey"])
 
 
+def species(seen: dict[int, int]) -> str:
+    out, last = [], 0
+    for k, n in sorted(seen.items()):
+        out.append(base36(k - last) + DIGITS[min(n.bit_length() - 1, 35)])
+        last = k
+    return " ".join(out)
+
+
 def main() -> None:
     out, cache = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None
+    os.makedirs(out, exist_ok=True)
     if cache:
         os.makedirs(cache, exist_ok=True)
     cells = [(a, o) for a in range(-60, 80, HIGH) for o in range(-180, 180, WIDE)]
-    found: dict[tuple[int, int], dict[int, int]] = {}
+    away: dict[tuple[int, int], dict[int, int]] = {}
+    lines: dict[tuple[int, int, str], str] = {}
     with concurrent.futures.ThreadPoolExecutor(6) as pool:
-        jobs = {pool.submit(region, a, o, cache): (a, o) for a, o in cells}
+        jobs = {pool.submit(region, a, o, cache): (a, o, "") for a, o in cells}
+        jobs |= {pool.submit(recorded, a, o, g, cache): (a, o, g) for a, o in cells for g in GROUPS}
         for n, job in enumerate(concurrent.futures.as_completed(jobs), 1):
+            a, o, g = jobs[job]
             got = job.result()
-            if got is not None:
-                found[jobs[job]] = got
-            if n % 25 == 0:
-                print(f"{n} of {len(cells)} regions looked at, {len(found)} with enough records", flush=True)
+            if g and got:
+                lines[a, o, g] = f"{a},{o},{g},{sum(got.values())},{species(got)}"
+            elif not g and got is not None:
+                away[a, o] = got
+            if n % 200 == 0:
+                print(f"{n} of {len(jobs)} questions answered", flush=True)
     wrong = []
-    for cell, name, month, away in KNOWN:
-        mask = found.get(cell, {}).get(key_of(name), 0)
+    for cell, name, month, gone in KNOWN:
+        mask = away.get(cell, {}).get(key_of(name), 0)
         is_away = bool(mask >> (month - 1) & 1)
         print(f"{cell} {name} month {month}: {'away' if is_away else 'there'} ({mask:012b})")
-        if is_away != away:
+        if is_away != gone:
             wrong.append(f"{name} in {cell}, month {month}")
-    with open(out, "w", encoding="utf-8", newline="\n") as f:
+    with open(os.path.join(out, "seasons.csv"), "w", encoding="utf-8", newline="\n") as f:
         f.write("south,west,away\n")
-        for (a, o), birds in sorted(found.items()):
+        for (a, o), birds in sorted(away.items()):
             f.write(f"{a},{o},{' '.join(f'{base36(k)}:{m:x}' for k, m in sorted(birds.items()))}\n")
-    print(f"{len(found)} regions, {sum(map(len, found.values()))} entries, {os.path.getsize(out)} bytes")
+    with open(os.path.join(out, "regions.csv"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("south,west,group,records,species\n")
+        f.writelines(lines[k] + "\n" for k in sorted(lines))
+    for name in ("seasons.csv", "regions.csv"):
+        print(name, os.path.getsize(os.path.join(out, name)), "bytes")
+    print(f"{len(away)} regions with seasons, {len(lines)} lists of species")
     if wrong:
         raise SystemExit("not as known: " + "; ".join(wrong))
 

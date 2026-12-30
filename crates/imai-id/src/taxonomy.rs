@@ -90,6 +90,34 @@ fn fold(c: char) -> &'static str {
     }
 }
 
+/// Names the lists give wrongly or by an older book, for animals people photograph: the wild Gaur
+/// is called "Domestic Gaur" there. By the scientific name listed: the right one, and the
+/// English name.
+fn better_names() -> HashMap<&'static str, (&'static str, &'static str)> {
+    include_str!("better_names.csv")
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let mut f = l.splitn(3, ',');
+            Some((f.next()?, (f.next()?, f.next()?)))
+        })
+        .collect()
+}
+
+impl Species {
+    /// The same species by a better name; it is still found by the old ones.
+    fn renamed(mut self, scientific: &str, common: &str) -> Self {
+        let old = [
+            std::mem::replace(&mut self.common, common.to_owned()),
+            std::mem::replace(&mut self.scientific, scientific.to_owned()),
+        ];
+        let known = [self.common.clone(), self.scientific.clone()];
+        self.aliases
+            .extend(old.into_iter().filter(|o| !known.contains(o)));
+        self
+    }
+}
+
 fn squash(name: &str) -> String {
     normalise(name).replace(' ', "")
 }
@@ -167,6 +195,7 @@ impl Taxonomy {
             i.and_then(|i| r.get(i))
                 .map_or(String::new(), |v| v.trim().to_owned())
         };
+        let better = better_names();
         let species = rows
             .iter()
             .map(|r| Species {
@@ -182,6 +211,10 @@ impl Taxonomy {
                     .map(str::to_owned)
                     .collect(),
                 shared_name: false,
+            })
+            .map(|s| match better.get(s.scientific.as_str()) {
+                Some((scientific, common)) => s.renamed(scientific, common),
+                None => s,
             })
             .collect();
         Self::new(species)
@@ -255,6 +288,26 @@ mod tests {
         assert_eq!(normalise("Oriental Magpie-Robin"), "oriental magpie robin");
         assert_eq!(normalise("  Réunion  Harrier! "), "reunion harrier");
         assert_eq!(normalise("Šumava, Česko"), "sumava cesko");
+    }
+
+    #[test]
+    fn a_wild_gaur_is_not_called_domestic() {
+        let t = Taxonomy::from_csv(
+            "code,common,scientific,order,family,aliases\n1,Domestic Gaur,Bos frontalis,A,B,Mithan\n",
+            "t",
+        )
+        .unwrap();
+        assert_eq!(t.species[0].common, "Gaur");
+        assert_eq!(t.species[0].scientific, "Bos gaurus");
+        for n in [
+            "gaur",
+            "Bos gaurus",
+            "Domestic Gaur",
+            "Bos frontalis",
+            "Mithan",
+        ] {
+            assert_eq!(t.find(n), Some(0), "{n}");
+        }
     }
 
     #[test]
