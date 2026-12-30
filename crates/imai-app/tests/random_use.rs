@@ -9,6 +9,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
+    clippy::many_single_char_names,
     clippy::print_stdout,
     clippy::too_many_lines,
     clippy::unnecessary_debug_formatting,
