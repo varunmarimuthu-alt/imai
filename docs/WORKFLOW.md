@@ -152,6 +152,23 @@ and photos that look like it get the same name first, now and in later folders.
 typed one), and those still to check into `Picks/To name`; **Undo sorting** puts
 them back.
 
+## 3c. Sort by species (Part 17; the owner's steps of 30 December 2026)
+
+It follows a cull (Field Notes → *Continue to sorting*), or stands by itself: *Sort a folder…* on the start
+page takes any folder, and one Imai put keepers in leads back to its shoot. A folder nobody culled is
+copied whole to the keepers folder, once the user says so; the folder itself is only read.
+
+1. **Where were they taken?** The answer is shown as Imai understood it, before anything is named.
+2. **Naming.** The sure ones go to their species folders, the others to `To name`.
+3. **The ones left**, by the user or an AI.
+4. **Each species looked over**, all its photos beside each other. Right: accepted together (Enter). Wrong
+   ones are marked and given their name, one file at a time or several; the rest of their burst keeps its.
+5. **Done**, when every keeper is named and every species looked over.
+
+Which step comes next is worked out from the names kept for the folder, not remembered, so it does
+not matter what stopped it. A photo that gets another name than its burst is looked at once more, by itself,
+in the background, so that Imai learns from the right picture.
+
 ## 4. Save (Parts 3–4)
 
 The very first decision asks where keepers go, once; every shoot then gets a new folder in there, called

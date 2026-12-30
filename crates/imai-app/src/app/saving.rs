@@ -17,7 +17,7 @@ impl ImaiApp {
         let start = match purpose {
             Purpose::Save => self.settings.last_output.clone(),
             Purpose::Home => self.settings.keepers_home.clone(),
-            Purpose::Open => self.settings.last_input.clone(),
+            Purpose::Open | Purpose::Sort => self.settings.last_input.clone(),
             // Where the sorted keepers are, most likely.
             Purpose::Library => {
                 let s = &self.settings;

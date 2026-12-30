@@ -14,6 +14,8 @@ use imai_cull::{CullError, GuardedWriter};
 pub enum Purpose {
     /// Open a folder to cull.
     Open,
+    /// Open a folder only to sort it by species.
+    Sort,
     /// Choose where every shoot's keepers go.
     Home,
     /// Choose where keepers are saved.
@@ -29,6 +31,7 @@ impl Purpose {
     pub fn title(self) -> &'static str {
         match self {
             Self::Open => "Open folder",
+            Self::Sort => "Sort a folder by species",
             Self::Save => "Save keepers to",
             Self::Home => "Where should your keepers go?",
             Self::Import(t) => t.title(),
@@ -40,6 +43,7 @@ impl Purpose {
     pub fn action(self) -> &'static str {
         match self {
             Self::Open => "Open",
+            Self::Sort => "Sort this folder",
             Self::Save | Self::Home => "Save here",
             Self::Import(_) => "Use this folder",
             Self::Library => "Add",
@@ -51,7 +55,7 @@ impl Purpose {
         use crate::import::Target;
         match self {
             Self::Save | Self::Home | Self::Import(Target::Working | Target::Backup) => true,
-            Self::Open | Self::Library | Self::Import(Target::Card) => false,
+            Self::Open | Self::Sort | Self::Library | Self::Import(Target::Card) => false,
         }
     }
 }

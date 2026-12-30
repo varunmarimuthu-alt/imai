@@ -79,14 +79,16 @@ impl Viewer {
     /// Splits a moment whose photos the user has given different names (a larger burst gap can
     /// join two moments that were named apart).
     fn by_name(&self, row: Row) -> Vec<Row> {
-        let mut parts: Vec<(Option<&Name>, Row)> = Vec::new();
+        // The name the user gave a photo; or that it is none of the others', and has none yet.
+        let mut parts: Vec<(Option<Option<&Name>>, Row)> = Vec::new();
         for &i in &row.frames {
             let name = self
                 .lib
                 .photos
                 .get(i)
                 .and_then(|p| self.names.get(&session::photo_id(p)))
-                .and_then(|e| e.confirmed.as_ref());
+                .filter(|e| e.confirmed.is_some() || e.apart)
+                .map(|e| e.confirmed.as_ref());
             match parts.iter_mut().find(|(n, _)| *n == name) {
                 Some((_, r)) => r.frames.push(i),
                 None => parts.push((

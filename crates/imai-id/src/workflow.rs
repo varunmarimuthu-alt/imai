@@ -143,12 +143,21 @@ type Cell = (i64, i64, String);
 /// Priors are the same for a whole outing, so they are worked out once per place.
 #[derive(Default)]
 struct Places {
+    /// The place typed, once it was looked up.
+    typed: std::cell::OnceCell<Option<Place>>,
     known: Vec<(Option<Cell>, PlacePriors)>,
 }
 
 impl Places {
     fn at(&mut self, loc: &Locality, gps: Option<(f64, f64)>, o: &Options<'_>) -> usize {
-        let place = loc.place(gps, o.typed_place);
+        // What was typed is looked up once, not for every moment.
+        let place = match gps {
+            Some(_) => loc.place(gps, None),
+            None => self
+                .typed
+                .get_or_init(|| loc.place(None, o.typed_place))
+                .clone(),
+        };
         #[allow(clippy::cast_possible_truncation)] // tenths of a degree
         let key = place.as_ref().map(|p| {
             (

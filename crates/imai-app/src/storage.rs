@@ -240,6 +240,38 @@ impl Store {
         Box::new(move |sub, name| load_from(dir.as_deref(), Some(sub), name).unwrap_or_default())
     }
 
+    /// The folder whose keepers are in `dir` (or in a folder `dir` is in), if Imai put them there
+    /// and it still exists. Looked up on a thread of its own; at most a few hundred records.
+    pub fn shoot_of(&self, dir: PathBuf) -> mpsc::Receiver<Option<PathBuf>> {
+        /// Only what is needed of a session record.
+        #[derive(serde::Deserialize)]
+        struct Where {
+            root: PathBuf,
+            output: Option<PathBuf>,
+        }
+        let (reply, rx) = mpsc::channel();
+        let records = self.dir.as_ref().map(|d| d.join("sessions"));
+        let find = move || -> Option<PathBuf> {
+            let files = std::fs::read_dir(records?).ok()?.flatten();
+            files
+                .filter(|f| f.path().extension().is_some_and(|e| e == "json"))
+                .filter_map(|f| {
+                    let bytes = std::fs::read(f.path()).ok()?;
+                    serde_json::from_slice::<Where>(&bytes).ok()
+                })
+                .find(|w| w.output.as_ref().is_some_and(|o| dir.starts_with(o)))
+                .map(|w| w.root)
+                .filter(|r| r.is_dir())
+        };
+        let spawned = std::thread::Builder::new()
+            .name("imai-shoot".into())
+            .spawn(move || {
+                let _ = reply.send(find());
+            });
+        drop(spawned);
+        rx
+    }
+
     /// Whether another Imai window was open first and keeps the settings.
     pub fn is_second(&self) -> bool {
         self.second.load(Ordering::Relaxed)

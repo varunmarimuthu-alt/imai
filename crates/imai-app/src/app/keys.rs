@@ -9,7 +9,7 @@ use imai_cull::book::Edit;
 use super::{
     AUTOPICK, CHANGE_OUTPUT, CLEAR_FILTERS, FILTERS, FIRST_PASS, FULLSCREEN, HELP, IMPORT, ImaiApp,
     LAST_PASS, NAMES, NOTES, OPEN, PREFERENCES, QUIT, REDO, REDO_Y, SAVE, SEARCH, SHOW_OUTPUT,
-    UNDO, ZOOM_50, ZOOM_100, ZOOM_200, ZOOM_FIT, ZOOM_IN, ZOOM_IN_EQ, ZOOM_OUT,
+    SORT, UNDO, ZOOM_50, ZOOM_100, ZOOM_200, ZOOM_FIT, ZOOM_IN, ZOOM_IN_EQ, ZOOM_OUT,
 };
 use crate::picker::Purpose;
 use crate::session::{self, Decision, Filter};
@@ -30,7 +30,7 @@ impl ImaiApp {
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         // Hold Space to peek at 100 % at the focus point; let go (or anything taking the
         // keyboard: a menu, a text field, the chooser) ends the peek.
-        let space = ctx.input(|i| i.key_down(Key::Space));
+        let space = ctx.input(|i| i.key_down(Key::Space)) && self.review.is_none();
         if let Some(v) = &mut self.viewer {
             v.peeking = false;
         }
@@ -93,6 +93,11 @@ impl ImaiApp {
         if full {
             self.toggle_fullscreen(ctx);
         }
+        let covered = self.show_settings || self.picker.is_some() || self.summary.is_some();
+        if self.review.is_some() && !covered && !self.show_cheatsheet {
+            self.review_keys(ctx, typing);
+            return;
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.asking_to_quit {
                 self.asking_to_quit = false;
@@ -121,7 +126,11 @@ impl ImaiApp {
             } else if self.search.open {
                 self.search.open = false;
             } else if self.is_asking_to_sort() {
-                self.stop_here();
+                if self.finish.step == Some(super::finish::Step::Ask) {
+                    self.stop_here();
+                } else {
+                    self.finish.step = None;
+                }
             } else if self.asks_how_to_cull() {
                 self.set_cull_by(crate::settings::CullBy::All);
             } else if self.progress_open {
@@ -147,6 +156,11 @@ impl ImaiApp {
         if typing || self.picker.is_some() {
             return;
         }
+        // The species page has keys of its own; those of the photo area would decide about
+        // photos nobody is choosing between.
+        if self.review.is_some() {
+            return;
+        }
         if ctx.input_mut(|i| {
             i.consume_key(Modifiers::NONE, Key::Questionmark)
                 || i.consume_key(Modifiers::SHIFT, Key::Questionmark)
@@ -158,6 +172,11 @@ impl ImaiApp {
         // A key pressed as the reading ends was not about the photo that comes up.
         let unseen = std::mem::take(&mut self.reading_shown);
         if self.show_settings || self.is_reading() || unseen {
+            return;
+        }
+        // Shift+Ctrl+N before Ctrl+N: the shorter shortcut also matches with Shift held.
+        if ctx.input_mut(|i| i.consume_shortcut(&SORT)) && self.viewer.is_some() {
+            self.sort_keepers(ctx);
             return;
         }
         // Panels: I Info, Shift+H Histogram, / Close-up (Imai 1's keys).

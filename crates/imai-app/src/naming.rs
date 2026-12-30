@@ -9,7 +9,7 @@
 //! (`names/names-<hash>.json`, through [`crate::storage`]), so a folder opened again is not
 //! named again and nothing the user typed is lost.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -147,6 +147,9 @@ pub struct Entry {
     /// The name the user confirmed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed: Option<Name>,
+    /// Not what the other photos of its moment show, said the user, and not named yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub apart: bool,
 }
 
 impl Entry {
@@ -160,6 +163,7 @@ impl Entry {
                 guesses: Vec::new(),
                 note: format!("could not be read: {why}"),
                 confirmed: None,
+                apart: false,
             };
         }
         Self {
@@ -171,6 +175,7 @@ impl Entry {
             guesses: guesses(id),
             note: id.note.clone(),
             confirmed: None,
+            apart: false,
         }
     }
 
@@ -582,6 +587,8 @@ struct Running {
     done: usize,
     started: bool,
     second: Option<(usize, usize)>,
+    /// Only to learn what photos named by the user look like: nothing the user waits for.
+    quiet: bool,
 }
 
 /// A folder's names, and the run in progress.
@@ -590,6 +597,10 @@ pub struct Names {
     root: String,
     photos: BTreeMap<String, Entry>,
     looks: Vec<Seen>,
+    /// Photos whose name the user has looked over once sorted.
+    reviewed: BTreeSet<String>,
+    /// Moments (by their first photo) looked at again to learn from, in this run of Imai.
+    tried: BTreeSet<String>,
     /// What the user confirmed or took back, not yet learned from.
     heard: Vec<Heard>,
     /// Changed since the record was last written.
@@ -614,6 +625,8 @@ struct Record {
     photos: BTreeMap<String, Entry>,
     #[serde(default)]
     looks: Vec<Seen>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    reviewed: BTreeSet<String>,
 }
 
 impl Names {
@@ -626,15 +639,16 @@ impl Names {
     /// folder, is ignored.
     pub fn new(root: &Path, saved: Option<&[u8]>) -> Self {
         let root = root.to_string_lossy().into_owned();
-        let (photos, looks) = saved
+        let (photos, looks, reviewed) = saved
             .and_then(|b| serde_json::from_slice::<Record>(b).ok())
             .filter(|r| r.root == root)
-            .map(|r| (r.photos, r.looks))
+            .map(|r| (r.photos, r.looks, r.reviewed))
             .unwrap_or_default();
         Self {
             root,
             photos,
             looks,
+            reviewed,
             ..Self::default()
         }
     }
@@ -645,6 +659,7 @@ impl Names {
             root: self.root.clone(),
             photos: self.photos.clone(),
             looks: self.looks.clone(),
+            reviewed: self.reviewed.clone(),
         })
         .unwrap_or_default()
     }
@@ -670,6 +685,7 @@ impl Names {
             guesses: Vec::new(),
             note: String::new(),
             confirmed: None,
+            apart: false,
         });
         let sure_of = (e.outcome == Outcome::Sure)
             .then(|| e.guesses.first().map(|g| g.name.scientific.clone()))
@@ -695,10 +711,92 @@ impl Names {
             });
         }
         e.confirmed = name;
+        e.apart = false;
         for id in ids {
             self.photos.insert(id.clone(), e.clone());
+            self.reviewed.remove(id);
         }
         self.changed();
+    }
+
+    /// Gives some photos of a moment another name than the rest (which must have theirs by now),
+    /// or with `None` leaves them to be named. What the moment looked like was one of its
+    /// photos, nobody knows whose: that is forgotten, and both parts are looked at again
+    /// ([`Self::unlearned`]).
+    pub fn set_apart(&mut self, ids: &[String], name: Option<Name>) {
+        let root = Self::record_name(Path::new(&self.root));
+        let (heard, tried) = (&mut self.heard, &mut self.tried);
+        self.looks.retain(|s| {
+            let some = s.ids.iter().any(|i| ids.contains(i));
+            let all = s.ids.iter().all(|i| ids.contains(i));
+            if some
+                && (!all || name.is_none())
+                && let Some(first) = s.ids.first()
+            {
+                heard.push(Heard::TakenBack(format!("{root} {first}")));
+                tried.remove(first);
+                return false;
+            }
+            true
+        });
+        if name.is_some() {
+            self.confirm(ids, name);
+            return;
+        }
+        for id in ids {
+            if let Some(e) = self.photos.get_mut(id) {
+                e.confirmed = None;
+                e.apart = true;
+                if e.outcome == Outcome::Sure {
+                    e.outcome = Outcome::Check;
+                    e.note = "you said this name is wrong".into();
+                }
+            }
+            self.reviewed.remove(id);
+        }
+        self.changed();
+    }
+
+    /// The user has looked these photos over: their names are right.
+    pub fn review(&mut self, ids: &[String]) {
+        self.reviewed.extend(ids.iter().cloned());
+        self.changed();
+    }
+
+    /// Whether the user has looked a photo over once it was sorted.
+    pub fn is_reviewed(&self, id: &str) -> bool {
+        self.reviewed.contains(id)
+    }
+
+    /// A moment the user named of which nothing is known to learn from.
+    pub fn unlearned(&self, ids: &[String]) -> bool {
+        let named = self.of_moment(ids).is_some_and(|e| e.confirmed.is_some());
+        named
+            && ids.first().is_some_and(|f| !self.tried.contains(f))
+            && !self
+                .looks
+                .iter()
+                .any(|s| s.ids.iter().any(|i| ids.contains(i)))
+    }
+
+    /// Looks at moments the user has named again, only to learn what they look like.
+    pub fn learn_looks(
+        &mut self,
+        models: &ModelsFrom,
+        tasks: Vec<Task>,
+        repaint: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        if self.is_running() || tasks.is_empty() {
+            return;
+        }
+        let firsts = tasks.iter().filter_map(|t| t.ids.first().cloned());
+        self.tried.extend(firsts);
+        let problem = self.problem.take();
+        self.start(models, tasks, Knowing::default(), repaint);
+        self.problem = problem;
+        if let Some(r) = &mut self.running {
+            r.quiet = true;
+        }
     }
 
     /// What was confirmed or taken back since the last call.
@@ -741,11 +839,17 @@ impl Names {
         self.running.is_some()
     }
 
+    /// Names are being found, for the user to see.
+    pub fn is_naming(&self) -> bool {
+        self.progress().is_some()
+    }
+
     /// Moments done and how many there are; `None` when nothing runs. The third part is false
     /// while the models load.
     pub fn progress(&self) -> Option<(usize, usize, bool)> {
         self.running
             .as_ref()
+            .filter(|r| !r.quiet)
             .map(|r| (r.done, r.ids.len(), r.started))
     }
 
@@ -775,8 +879,14 @@ impl Names {
         knowing: Knowing,
         repaint: Arc<dyn Fn() + Send + Sync>,
     ) {
-        if self.is_running() || tasks.is_empty() {
+        if self.is_naming() || tasks.is_empty() {
             return;
+        }
+        // The user does not wait for what is only looked at to learn from: later.
+        if let Some(quiet) = self.running.take() {
+            for first in quiet.ids.iter().filter_map(|i| i.first()) {
+                self.tried.remove(first);
+            }
         }
         self.problem = None;
         let (tx, rx) = mpsc::channel();
@@ -801,6 +911,7 @@ impl Names {
                     done: 0,
                     started: false,
                     second: None,
+                    quiet: false,
                 });
             }
             Err(e) => self.problem = Some(format!("Naming could not start: {e}")),
@@ -855,6 +966,7 @@ impl Names {
             guesses: Vec::new(),
             note: String::new(),
             confirmed: None,
+            apart: false,
         });
         let group = match a.kind.as_str() {
             "bird" => Some(Group::Birds),
@@ -976,10 +1088,10 @@ impl Names {
             } => {
                 r.started = true;
                 r.model = model;
-                if place_unknown {
+                if place_unknown && !r.quiet {
                     self.problem = Some(
                         "That place was not found, so names were not checked against the species \
-                         seen there. Try the nearest larger town."
+                         seen there. Add the state or country to it."
                             .into(),
                     );
                 }
@@ -995,6 +1107,22 @@ impl Names {
                             model: r.model.clone(),
                             look: to_text(&l),
                         });
+                        // Named by the user before Imai had looked: learned from now.
+                        let name = ids
+                            .iter()
+                            .find_map(|i| self.photos.get(i)?.confirmed.as_ref());
+                        if let (Some(n), Some(first)) = (name, ids.first()) {
+                            let root = Self::record_name(Path::new(&self.root));
+                            self.heard.push(Heard::Confirmed(Reference {
+                                key: format!("{root} {first}"),
+                                model: r.model.clone(),
+                                group: n.group.clone(),
+                                scientific: n.scientific.clone(),
+                                common: n.common.clone(),
+                                look: l,
+                                sure_of: None,
+                            }));
+                        }
                     }
                 }
                 self.found(i, &entry);
@@ -1008,11 +1136,15 @@ impl Names {
                     op = "naming",
                     done = r.done,
                     ok = result.is_ok(),
+                    quiet = r.quiet,
                     "naming ended"
                 );
+                let quiet = r.quiet;
                 self.running = None;
                 self.generation += 1;
-                if let Err(e) = result {
+                if let Err(e) = result
+                    && !quiet
+                {
                     self.problem = Some(e);
                 }
             }
@@ -1022,11 +1154,19 @@ impl Names {
     /// Takes in one moment's result.
     fn found(&mut self, i: usize, entry: &Entry) {
         let Some(r) = &self.running else { return };
+        // A photo the user took out of a species does not go back to it, or anywhere, unasked.
+        let unasked = entry.outcome == Outcome::Sure;
         for id in r.ids.get(i).into_iter().flatten() {
             // A name confirmed while this ran is never replaced.
-            let confirmed = self.photos.get(id).and_then(|e| e.confirmed.clone());
+            let known = self.photos.get(id);
             let entry = Entry {
-                confirmed,
+                confirmed: known.and_then(|e| e.confirmed.clone()),
+                apart: known.is_some_and(|e| e.apart),
+                outcome: if unasked && known.is_some_and(|e| e.apart) {
+                    Outcome::Check
+                } else {
+                    entry.outcome
+                },
                 ..entry.clone()
             };
             self.photos.insert(id.clone(), entry);
@@ -1156,6 +1296,7 @@ mod tests {
             }],
             note: String::new(),
             confirmed: None,
+            apart: false,
         }
     }
 

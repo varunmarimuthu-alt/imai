@@ -7,8 +7,8 @@ use egui::{Align2, KeyboardShortcut, RichText, Ui, Vec2};
 
 use super::{
     AUTOPICK, CHANGE_OUTPUT, CLEAR_FILTERS, FILTERS, FIRST_PASS, GO_BACK, IMPORT, ImaiApp,
-    LAST_PASS, NAMES, NOTES, OPEN, PREFERENCES, REDO, SAVE, SEARCH, SHOW_OUTPUT, UNDO, ZOOM_50,
-    ZOOM_100, ZOOM_200, floating, keycap, section, shortcut_text, state_dot,
+    LAST_PASS, NAMES, NOTES, OPEN, PREFERENCES, REDO, SAVE, SEARCH, SHOW_OUTPUT, SORT, UNDO,
+    ZOOM_50, ZOOM_100, ZOOM_200, floating, keycap, section, shortcut_text, state_dot,
 };
 use crate::theme::{self, UNIT, tokens};
 
@@ -113,6 +113,7 @@ fn columns(ctx: &egui::Context) -> [Vec<(&'static str, Vec<Row>)>; 3] {
                     s(&[FIRST_PASS], "Confirm suggested rejects"),
                     s(&[LAST_PASS], "Last pass"),
                     s(&[AUTOPICK], "Autopick, if turned on"),
+                    s(&[SORT], "Sort the keepers by species"),
                     s(&[NAMES], "Name the picks"),
                     s(&[NOTES], "Field Notes"),
                     s(&[SEARCH], "Search my photos"),

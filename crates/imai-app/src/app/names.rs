@@ -394,7 +394,7 @@ fn run_section(
 /// Sorting the copies: into which folders, and the button.
 fn sort_section(ui: &mut Ui, v: &Viewer, to_sort: &[(usize, String)], act: &mut Option<Act>) {
     let sorted = !v.cull.folders.is_empty();
-    if (to_sort.is_empty() && !sorted) || v.names.is_running() {
+    if (to_sort.is_empty() && !sorted) || v.names.is_naming() {
         return;
     }
     let p = theme::current(ui.ctx());
@@ -618,7 +618,7 @@ fn ask_section(
     act: &mut Option<Act>,
 ) {
     let p = theme::current(ui.ctx());
-    if v.names.is_running() {
+    if v.names.is_naming() {
         return;
     }
     let small = |text: &str| RichText::new(text).small().color(p.text2);

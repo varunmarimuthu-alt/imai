@@ -211,6 +211,31 @@ on a picture a quarter of the size.
 - Settings were drawn behind the floating windows; those now wait while Settings are open.
 - What the grid decides goes through the same undoable edits as every other decision; it writes no file.
 
+### Sorting that stands on its own, and an audit of the whole (30 December, asked for by the owner)
+
+What his logs and records of the first real sort said:
+
+| Seen | Cause | Now |
+| --- | --- | --- |
+| Peregrines named Laggar; guesses such as Taita and Gray Falcon, Socotra Buzzard | "little rann of kutch" is no town, so names were weighed against the birds of the whole world | Parks, reserves, states and countries are places; the place is asked first and shown as understood |
+| "naming ended, ok=false" | The AI had no key, and none could be pasted | Clipboard on |
+| JPEGs in the species folders | Copied by the version before `copy_jpegs` | Taken out with the next save or sort (Imai's own copies only, while the originals are there) |
+| The detector loaded 24 times in five minutes | One run for every photo decided | Photos are looked at together, at most every 30 s |
+| No error in the error log; no frame over 31 ms in 125,513 | | |
+
+Found while going through the new flow, and fixed before it was released:
+
+- The place typed was looked up again for every moment; once now.
+- A look at photos only to learn from them made a naming asked for meanwhile do nothing.
+- A name given while a save ran was not followed by its file until the next change.
+- A photo taken out of a species was put back when names were found again and Imai was as sure as before.
+- One species could show twice when one of its names came from an AI and the other from the list.
+- With the drive away, the page said that copies were in their folders.
+
+Whole code: no write to photos outside `GuardedWriter`; the other places that write are Imai's own
+folders as listed in SECURITY.md, and tests; no new network call; no file access on the window's thread;
+`unsafe` only in `imai-raw::mmap`. RUSTSEC-2026-0740 and -0741 (zbus, zvariant; Linux only): updated.
+
 ## Risks
 
 - What is learned rests on what Imai measures. Someone who keeps photos for pose or rarity will see it stay unsure, which it says.
@@ -222,3 +247,6 @@ on a picture a quarter of the size.
 - The learning on real culls: only on made-up decisions so far.
 - The online AIs with real keys.
 - A real mouse on Windows; the tests send the same events the system would.
+- Pasting into the released Windows program: it needs the real clipboard. That the window is built with it is
+  tested.
+- How many more names are right with the place known: the first real sort after this will show it.

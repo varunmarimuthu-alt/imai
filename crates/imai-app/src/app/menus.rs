@@ -11,7 +11,7 @@ use imai_cull::book::Edit;
 
 use super::{
     AUTOPICK, CHANGE_OUTPUT, FILTERS, FIRST_PASS, GO_BACK, IMPORT, ImaiApp, LAST_PASS, MOTIONS,
-    NAMES, NOTES, OPEN, PREFERENCES, QUIT, SAVE, SEARCH, SHOW_OUTPUT, THEMES, UNDO, grid,
+    NAMES, NOTES, OPEN, PREFERENCES, QUIT, SAVE, SEARCH, SHOW_OUTPUT, SORT, THEMES, UNDO, grid,
     shortcut_text,
 };
 use crate::picker::Purpose;
@@ -153,6 +153,19 @@ impl ImaiApp {
             .clicked()
         {
             self.open_last_pass();
+        }
+        if ui
+            .add_enabled(has, menu_item(ctx, "Sort the keepers…", Some(&SORT)))
+            .clicked()
+        {
+            self.sort_keepers(ctx);
+        }
+        if ui
+            .button("Sort a folder…")
+            .on_hover_text("By species, without culling it")
+            .clicked()
+        {
+            self.choose(Purpose::Sort);
         }
         if ui
             .add_enabled(has, menu_item(ctx, "Name picks…", Some(&NAMES)))

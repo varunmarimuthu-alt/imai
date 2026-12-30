@@ -8,13 +8,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use egui::RichText;
-
-use super::widgets::{dialog, go_button};
-use super::{ImaiApp, UNIT};
+use super::ImaiApp;
 use crate::picker::Purpose;
 use crate::session::{Summary, captured, thousands};
-use crate::theme;
 
 /// The last decision must have stood this long: it may be taken back.
 const STANDS: Duration = Duration::from_millis(1500);
@@ -28,27 +24,18 @@ pub enum Step {
     Saving,
     /// Field Notes are shown.
     Notes,
-    /// Sort into species folders, or stop here?
+    /// Sort into species folders, or stop here? And where were they taken?
     Ask,
     /// The keepers are being named.
     Naming,
     /// The copies are being moved into their species folders.
     Sorting,
-    /// Sorted; the user may be going through the names Imai was not sure of.
+    /// What is sorted, what is left, and the next step to choose.
+    Sorted,
+    /// The user goes through the names Imai was not sure of.
     Checking,
-}
-
-/// How far sorting the keepers is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sorting {
-    /// Nothing was named yet.
-    NotBegun,
-    /// So many moments of so many are named.
-    Naming(usize, usize),
-    /// So many moments wait for the user to say what is in them.
-    ToName(usize),
-    /// Every pick has a name.
-    Named,
+    /// The user looks the species over, one by one.
+    Review,
 }
 
 /// What the app remembers about the end of the cull of the open folder.
@@ -61,7 +48,17 @@ pub(super) struct Finish {
     /// Every photo has been decided and this has run.
     pub(super) ran: bool,
     /// Sorting was offered.
-    asked: bool,
+    pub(super) asked: bool,
+    /// A folder nobody culled, only to be sorted: all of it is kept once the user says so.
+    pub(super) whole_folder: bool,
+    /// The keepers may not all be saved: that comes before they are named.
+    pub(super) save_first: bool,
+    /// Once they are saved, they are named without another question.
+    pub(super) then_name: bool,
+    /// The names (their generation) whose copies were last sent to their folders.
+    pub(super) filed: Option<u64>,
+    /// Name again what the user has not named: the place was changed.
+    pub(super) again: bool,
     /// No output folder could be had at the end: it goes on once there is one.
     stuck: bool,
     since: Option<Instant>,
@@ -137,6 +134,7 @@ impl ImaiApp {
     }
 
     /// Starts the end of the cull when every photo is decided, and moves it along.
+    #[allow(clippy::too_many_lines)] // one step after the other
     pub(super) fn poll_finish(&mut self, ctx: &egui::Context) {
         self.watch_for_the_end(ctx);
         let page = self.is_page_open() || self.search.open;
@@ -156,7 +154,8 @@ impl ImaiApp {
                     self.finish.step = None;
                     self.finish.ran = false;
                     self.finish.stuck = true;
-                    if self.wants_notes() {
+                    let sorting = std::mem::take(&mut self.finish.then_name);
+                    if !sorting && self.wants_notes() {
                         self.open_notes();
                         self.notes_shown = true;
                     }
@@ -170,6 +169,7 @@ impl ImaiApp {
                 self.finish.step = None;
                 self.finish.ran = false;
                 self.finish.stuck = true;
+                self.finish.then_name = false;
             }
             Step::Saving => {
                 // One that went wrong is shown; closing it goes on.
@@ -177,11 +177,12 @@ impl ImaiApp {
                     !s.stopped && !s.sorted && s.failed.is_empty() && s.left.is_empty()
                 };
                 if self.summary.as_ref().is_some_and(clean)
-                    && (self.wants_notes() || self.wants_sorting())
+                    && (self.finish.then_name || self.wants_notes() || self.wants_sorting())
                 {
                     self.after_saving();
                 }
             }
+            Step::Notes if self.finish.then_name => self.name_keepers(ctx),
             Step::Notes => {
                 if self.finish.away {
                     self.finish.away = !self.notes_open;
@@ -190,27 +191,61 @@ impl ImaiApp {
                 }
             }
             Step::Naming => {
-                if !v.names.is_running() {
-                    let going = v.sort_named();
-                    self.finish.step = going.then_some(Step::Sorting);
+                if !v.names.is_naming() {
+                    v.sort_named();
+                    self.names_window = None;
+                    self.finish.step = Some(Step::Sorting);
                 }
             }
             Step::Sorting => {
                 if v.cull.save_progress().is_none() {
-                    self.finish.step = Some(Step::Checking);
+                    // One that went wrong is shown first.
+                    let clean = |s: &Summary| {
+                        s.sorted && !s.stopped && s.failed.is_empty() && s.left.is_empty()
+                    };
+                    if self.summary.as_ref().is_some_and(clean) {
+                        self.summary = None;
+                    }
+                    self.finish.step = Some(Step::Sorted);
                 }
             }
             Step::Checking => {
-                // What was named by hand meanwhile follows when the user is done with it.
-                if !page {
-                    v.sort_named();
-                    self.finish.step = None;
+                // The last one is named: on to the next step by itself.
+                let all = v.unnamed_rows().is_empty() && v.names.asking.is_none();
+                if all && !self.show_settings {
+                    self.names_window = None;
+                }
+                // What was named by hand follows into its folder when the user is done with it.
+                if self.names_window.is_none() && !v.names.is_naming() {
+                    self.file_and_tell(ctx);
+                }
+            }
+            Step::Review => {
+                if self.review.is_none() {
+                    self.file_and_tell(ctx);
+                }
+            }
+            Step::Sorted => {
+                // Named while a save ran, or in an earlier run of Imai: into their folders now.
+                // Once for each change, so a file that cannot be moved is not tried for ever.
+                let now = v.names.generation;
+                if v.cull.output().is_some()
+                    && v.cull.save_progress().is_none()
+                    && self.finish.filed != Some(now)
+                {
+                    self.finish.filed = Some(now);
+                    if v.sort_named() {
+                        self.finish.step = Some(Step::Sorting);
+                    }
                 }
             }
             Step::Ask => {}
         }
         // Workers wake the window; this is for what changes without one.
-        if !matches!(step, Step::Ask | Step::Notes | Step::Checking) {
+        if matches!(
+            step,
+            Step::Output | Step::Saving | Step::Naming | Step::Sorting
+        ) {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
@@ -286,86 +321,9 @@ impl ImaiApp {
             (_, n) => format!("Saved, but {} could not be.", thousands(n)),
         });
         self.finish.step = Some(Step::Notes);
-        if self.wants_notes() {
+        if !self.finish.then_name && self.wants_notes() {
             self.open_notes();
             self.notes_shown = true;
-        }
-    }
-
-    /// How far sorting is; `None` without picks.
-    pub fn sorting(&mut self) -> Option<Sorting> {
-        let v = self.viewer.as_mut().filter(|v| v.ready)?;
-        if let Some((done, total, _)) = v.names.progress() {
-            return Some(Sorting::Naming(done, total));
-        }
-        let rows = v.name_rows();
-        if rows.is_empty() {
-            return None;
-        }
-        let known = rows.iter().any(|r| v.names.of_moment(&r.ids).is_some());
-        Some(match v.unnamed_rows().len() {
-            _ if !known => Sorting::NotBegun,
-            0 => Sorting::Named,
-            n => Sorting::ToName(n),
-        })
-    }
-
-    /// Begins to sort, or goes on where it was left: what was never named is named, then the
-    /// user is at the first moment that waits for them.
-    pub fn go_on_sorting(&mut self, ctx: &egui::Context) {
-        if self.sorting().is_none() {
-            return;
-        }
-        (self.finish.asked, self.finish.away) = (true, false);
-        (self.notes_open, self.show_settings) = (false, false);
-        self.open_names(ctx);
-        let Some(v) = &mut self.viewer else { return };
-        if v.names.is_running() {
-            self.finish.step = Some(Step::Naming);
-        } else if !v.name_tasks(false).is_empty() {
-            self.name_picks(ctx, false);
-            self.finish.step = Some(Step::Naming);
-        } else {
-            if let Some(&row) = v.unnamed_rows().first() {
-                v.go_to_name_row(row);
-            }
-            // What is named now follows into its folder when the window is closed.
-            self.finish.step = Some(Step::Checking);
-        }
-    }
-
-    /// The question at the end.
-    pub(super) fn draw_finish(&mut self, ctx: &egui::Context) {
-        if self.finish.step != Some(Step::Ask) || self.is_page_open() {
-            return;
-        }
-        let p = theme::current(ctx);
-        let icon = self.icons.names.clone();
-        let saved = self.finish.saved.clone();
-        let (mut sort, mut stop) = (false, false);
-        let open = dialog(ctx, "Sort the keepers?", &icon, |ui| {
-            if let Some(s) = saved {
-                ui.label(s);
-                ui.add_space(UNIT);
-            }
-            ui.label(
-                RichText::new(
-                    "Imai can now name the birds and animals and put the saved copies into \
-                     species folders. Those it is not sure of go to a folder “To name”. Your \
-                     originals stay as they are.",
-                )
-                .color(p.text2),
-            );
-            ui.add_space(UNIT);
-            ui.horizontal(|ui| {
-                sort = ui.add(go_button(&p, "Start sorting")).clicked();
-                stop = ui.button("Stop here").clicked();
-            });
-        });
-        if sort {
-            self.go_on_sorting(ctx);
-        } else if stop || !open {
-            self.stop_here();
         }
     }
 
@@ -373,8 +331,11 @@ impl ImaiApp {
     pub(super) fn stop_here(&mut self) {
         self.finish.asked = true;
         self.finish.step = None;
-        if let Some(v) = &mut self.viewer {
-            v.note = Some("Done. To sort the keepers later, press Ctrl+N".to_owned());
+        let whole = std::mem::take(&mut self.finish.whole_folder);
+        if let Some(v) = &mut self.viewer
+            && !whole
+        {
+            v.note = Some("Done. File → Sort the keepers does it later".to_owned());
         }
     }
 }

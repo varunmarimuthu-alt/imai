@@ -129,10 +129,13 @@ impl Viewer {
     }
 
     /// Where to look in photo `i` of size `full`, in a box of `shape` screen pixels, and the part
-    /// of it to cut out.
-    pub(super) fn face_part(&self, i: usize, full: Vec2, shape: Vec2) -> Option<Ask> {
+    /// of it to cut out: the face, or without `face` the whole animal.
+    pub(super) fn cut_part(&self, i: usize, full: Vec2, shape: Vec2, face: bool) -> Option<Ask> {
         let mut known = self.known_of(i);
         known.hand = None;
+        if !face && known.animal.is_some() {
+            (known.head, known.eye, known.focus) = (None, None, None);
+        }
         let (corner, size) = cut_out(full, shape, known.look(full, shape));
         Some(part_of(self.lib.photos.get(i)?, full, corner, size, shape))
     }

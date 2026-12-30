@@ -6,7 +6,7 @@
 use egui::epaint::Margin;
 use egui::{Align, Align2, Frame, Layout, RichText, Ui, Vec2};
 
-use super::finish::Sorting;
+use super::sorting::Sorting;
 use super::{CARD_BANNER, ImaiApp, banner, floating, grid};
 use crate::picker::Purpose;
 use crate::session::{self, SaveMode};
@@ -113,13 +113,14 @@ impl ImaiApp {
 
     /// What is left of the sorting, while its window is closed.
     fn sorting_in_short(&mut self) -> Option<String> {
-        if self.names_window.is_some() {
+        if self.names_window.is_some() || self.review.is_some() {
             return None;
         }
         match self.sorting()? {
             Sorting::Naming(done, all) => Some(format!("Naming {done} of {all}")),
             Sorting::ToName(n) => Some(format!("Resume sorting: {n} to name")),
-            Sorting::NotBegun | Sorting::Named => None,
+            Sorting::ToReview(n) => Some(format!("Resume sorting: {n} species to look over")),
+            Sorting::NotBegun | Sorting::Done => None,
         }
     }
 

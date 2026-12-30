@@ -53,7 +53,7 @@ pub(super) struct Faces {
 }
 
 /// Columns and the side of a square tile for `n` of them in `room`, each with `below` under it.
-fn squares(n: usize, room: Vec2, gap: f32, below: f32) -> (usize, f32) {
+pub(super) fn squares(n: usize, room: Vec2, gap: f32, below: f32) -> (usize, f32) {
     #[allow(clippy::cast_precision_loss)] // some tens of tiles
     let side = |cols: usize| {
         let rows = n.div_ceil(cols) as f32;
@@ -119,7 +119,7 @@ impl Viewer {
 
     /// With the option on, opens the grid at a burst that is not decided yet, once.
     pub(super) fn faces_tick(&mut self) {
-        if !self.face_grid || !self.ready || self.view != View::Single {
+        if !self.face_grid || !self.ready || self.reviewing || self.view != View::Single {
             return;
         }
         let here = self.burst_id();
@@ -212,8 +212,9 @@ impl Viewer {
         self.flash(kept > 0, words);
     }
 
-    /// Takes in faces that are ready and asks for those in `asks` that are not there.
-    fn fetch_faces(&mut self, ctx: &egui::Context, asks: Vec<Ask>) {
+    /// Takes in faces that are ready and asks for those in `asks` that are not there. Up to
+    /// `keep` others stay on the graphics card.
+    pub(super) fn fetch_faces(&mut self, ctx: &egui::Context, asks: Vec<Ask>, keep: usize) {
         for part in self.face_parts.take() {
             let texture = ctx.load_texture(
                 format!("face-{}", part.ask.id),
@@ -227,10 +228,10 @@ impl Viewer {
             self.faces.shown.insert(face.ask.id, face);
         }
         if self.faces.asked != asks {
-            // Only this burst's stay on the graphics card.
+            let spare = self.faces.shown.len().saturating_sub(asks.len()) > keep;
             self.faces
                 .shown
-                .retain(|id, _| asks.iter().any(|a| a.id == *id));
+                .retain(|id, _| !spare || asks.iter().any(|a| a.id == *id));
             let missing = asks.iter().filter(|a| {
                 let have = self.faces.shown.get(&a.id);
                 have.is_none_or(|f| f.ask != **a)
@@ -271,10 +272,10 @@ impl Viewer {
             .iter()
             .filter_map(|&i| {
                 let full = super::views::upright_size(self.lib.photos.get(i)?)?;
-                self.face_part(i, full, Vec2::splat(px.round()))
+                self.cut_part(i, full, Vec2::splat(px.round()), true)
             })
             .collect();
-        self.fetch_faces(ui.ctx(), asks);
+        self.fetch_faces(ui.ctx(), asks, 0);
         let star = self.star(self.cur);
         let follow = self.faces.follow != Some(self.cur);
         self.faces.follow = Some(self.cur);
@@ -389,7 +390,13 @@ impl Viewer {
     }
 
     /// The face in full detail once it is there, until then the same part of the thumbnail.
-    fn paint_face(&mut self, painter: &egui::Painter, id: usize, pic: Rect, tint: Color32) {
+    pub(super) fn paint_face(
+        &mut self,
+        painter: &egui::Painter,
+        id: usize,
+        pic: Rect,
+        tint: Color32,
+    ) {
         let ask = self.faces.asked.iter().find(|a| a.id == id);
         let (texture, uv) = match (self.faces.shown.get(&id), ask) {
             (Some(f), Some(a)) if near(&f.ask.area, &a.area) => {

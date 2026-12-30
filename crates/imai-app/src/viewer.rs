@@ -37,6 +37,7 @@ mod opening;
 mod overlays;
 mod panels;
 pub mod passes;
+pub mod review;
 mod tempo;
 mod textures;
 pub mod views;
@@ -192,6 +193,11 @@ pub struct Viewer {
     /// The names of the picks, and the run that finds them.
     pub names: crate::naming::Names,
     rows: names::CachedRows,
+    kinds: review::CachedKinds,
+    /// A species is being looked over ([`review`]).
+    reviewing: bool,
+    /// The photos of it in view.
+    in_view: Vec<usize>,
     /// What Field Notes measured.
     pub notes: crate::notes::Notes,
     notes_report: Option<([u64; 4], Arc<crate::notes::report::Report>)>,
@@ -431,6 +437,9 @@ impl Viewer {
             analysis: crate::analysis::Analysis::new(scorer, saved_analysis.as_deref()),
             names,
             rows: None,
+            kinds: None,
+            reviewing: false,
+            in_view: Vec::new(),
             notes: crate::notes::Notes::default(),
             notes_report: None,
             notes_todo: None,
@@ -1051,7 +1060,7 @@ impl Viewer {
         self.render_tick(ctx);
         self.analysis_tick(ctx);
         self.faces_tick();
-        if !self.shows_faces() {
+        if !self.shows_faces() && !self.reviewing {
             self.forget_faces();
         }
         // What to decode, most urgent first (pipeline keys are photo ids).
@@ -1087,7 +1096,12 @@ impl Viewer {
             .into_iter()
             .filter_map(|(i, l)| self.lib.photos.get(i).map(|p| (p.id, l)))
             .collect();
-        let wanted = self.view_wants(wanted);
+        let mut wanted = self.view_wants(wanted);
+        for &i in &self.in_view {
+            if let Some(p) = self.lib.photos.get(i) {
+                wanted.push((p.id, Level::Thumb));
+            }
+        }
         self.pipeline.want(&wanted);
         // The photo on screen and the next ones come before any measuring.
         let busy = self.is_decoding();

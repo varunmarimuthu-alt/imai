@@ -1,0 +1,391 @@
+// SPDX-FileCopyrightText: 2026 Varun Marimuthu
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Sorting by itself: a folder nobody culled, species looked over one by one, a wrong photo
+//! given its own name, and all of it left and taken up again. With pretend models: bright photos
+//! are surely a Magpie-Robin, dark ones are not sure.
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use common::models::{Fake, from};
+use common::scene::taken_at;
+use common::{harness_with, pump, wait_ready};
+use egui::Key;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use imai_app::ImaiApp;
+use imai_app::app::finish::Step;
+use imai_app::app::sorting::Sorting;
+use imai_app::naming::Name;
+use imai_app::session::Decision;
+
+/// A burst of three bright photos, two bright ones by themselves, and a dark one.
+fn folder(at: &Path, name: &str) -> PathBuf {
+    let root = at.join(name);
+    std::fs::create_dir_all(&root).unwrap();
+    for (i, (ms, grey)) in [
+        (0, 230),
+        (100, 230),
+        (200, 230),
+        (30_000, 230),
+        (60_000, 230),
+        (90_000, 20),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bytes = taken_at(&imai_raw::fixtures::plain_jpeg(96, 96, [grey; 3]), ms);
+        std::fs::write(root.join(format!("DSC_{:04}.JPG", i + 1)), bytes).unwrap();
+    }
+    root
+}
+
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
+    let all = std::fs::read_dir(root).unwrap().flatten();
+    all.map(|e| {
+        let m = e.metadata().unwrap().modified().unwrap();
+        (e.path(), (std::fs::read(e.path()).unwrap(), m))
+    })
+    .collect()
+}
+
+/// The photos in the output, by folder.
+fn sorted(out: &Path) -> BTreeMap<String, Vec<String>> {
+    fn walk(at: &Path, root: &Path, all: &mut BTreeMap<String, Vec<String>>) {
+        for e in std::fs::read_dir(at).into_iter().flatten().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                walk(&path, root, all);
+            } else if path.extension().is_some_and(|x| x == "JPG") {
+                let dir = path.parent().unwrap().strip_prefix(root).unwrap();
+                let dir = dir.to_string_lossy().replace('\\', "/");
+                let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+                all.entry(dir).or_default().push(name);
+            }
+        }
+    }
+    let mut all = BTreeMap::new();
+    walk(out, out, &mut all);
+    for v in all.values_mut() {
+        v.sort();
+    }
+    all
+}
+
+fn app(open: Option<&Path>, settings: &Path, home: &Path) -> Harness<'static, ImaiApp> {
+    let models = from(&Arc::new(Fake::default()));
+    let mut h = harness_with(egui::Theme::Dark, open, Some(settings), models);
+    h.state_mut().settings.keepers_home = Some(home.to_string_lossy().into_owned());
+    h.step();
+    h
+}
+
+fn two(h: &mut Harness<'_, ImaiApp>) {
+    h.step();
+    h.step();
+}
+
+fn at(h: &Harness<'_, ImaiApp>, s: Step) -> bool {
+    h.state().finish_step() == Some(s) && !h.state().is_saving()
+}
+
+const ROBIN: &str = "Picks/Birds/Oriental Magpie-Robin";
+const PITTA: &str = "Picks/Birds/Indian Pitta";
+
+fn pitta() -> Name {
+    Name {
+        group: "birds".into(),
+        common: "Indian Pitta".into(),
+        scientific: "Genus indian pitta".into(),
+        shared_name: false,
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one shoot from beginning to end
+fn a_folder_nobody_culled_is_sorted_looked_over_and_taken_up_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = folder(tmp.path(), "Rann");
+    let home = tmp.path().join("Keepers");
+    std::fs::create_dir(&home).unwrap();
+    let before = snapshot(&root);
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = app(None, settings.path(), &home);
+    assert!(
+        h.query_by_label("Sort a folder…").is_some(),
+        "on the start page"
+    );
+
+    h.state_mut().sort_folder(root.clone());
+    pump(&mut h, |h| at(h, Step::Ask));
+    two(&mut h);
+    h.get_by_label_contains("6 photos. They are copied");
+    h.get_by_label("Where were they taken?");
+    // Nothing is decided or written before the user says so.
+    assert_eq!(h.state().viewer.as_ref().unwrap().decided(), (0, 0));
+    assert!(std::fs::read_dir(&home).unwrap().next().is_none());
+    h.get_by_label("Start sorting").click();
+    pump(&mut h, |h| at(h, Step::Sorted));
+    two(&mut h);
+    assert!(!h.state().is_notes_open(), "it was no cull");
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    assert!(v.decisions().is_empty(), "no choice of the user's to learn");
+    let out = std::fs::read_dir(&home).unwrap().next().unwrap().unwrap();
+    let out = out.path();
+    let all = sorted(&out);
+    assert_eq!(all[ROBIN].len(), 5, "{all:?}");
+    assert_eq!(all["Picks/To name"], ["DSC_0006"]);
+
+    // Later: Imai is closed and the keepers' own folder is chosen. It goes on there.
+    h.get_by_label("Go on later").click();
+    two(&mut h);
+    h.state_mut().finish();
+    drop(h);
+    let mut h = app(None, settings.path(), &home);
+    h.state_mut().sort_folder(out.join("Picks"));
+    pump(&mut h, |h| at(h, Step::Sorted));
+    two(&mut h);
+    assert_eq!(h.state().viewer.as_ref().unwrap().lib.root, root);
+    assert_eq!(h.state_mut().sorting(), Some(Sorting::ToName(1)));
+    h.get_by_label("Name the last one").click();
+    two(&mut h);
+    h.key_press(Key::Num1);
+    h.step();
+    pump(&mut h, |h| at(h, Step::Sorted));
+    two(&mut h);
+
+    // The species one by one. The second frame of the burst is something else.
+    h.get_by_label("Look over each species").click();
+    two(&mut h);
+    assert!(h.state().is_reviewing());
+    pump(&mut h, |h| {
+        h.query_by_label_contains("Wrong name: DSC_0001.JPG")
+            .is_some()
+    });
+    let kinds = h.state_mut().viewer.as_mut().unwrap().kinds();
+    let named: Vec<(String, usize)> = kinds
+        .iter()
+        .map(|k| (k.name.common.clone(), k.frames.len()))
+        .collect();
+    let at_first = h.state().review_at().unwrap().0;
+    assert_eq!(at_first, kinds[0].name.common, "{named:?}");
+    // To the species with the burst.
+    while h.state().review_at().unwrap().0 != "Oriental Magpie-Robin" {
+        h.key_press(Key::ArrowDown);
+        two(&mut h);
+    }
+    h.get_by_label("Wrong name: DSC_0002.JPG").click();
+    two(&mut h);
+    assert_eq!(h.state().review_at().unwrap().1, 1);
+    h.get_by_label("Give 1 photo another name  (Enter)").click();
+    two(&mut h);
+    h.get_by_label("What is this?");
+    h.state_mut().move_marked(Some(pitta()));
+    two(&mut h);
+    // The mouse culls nothing here, and no key decides anything.
+    h.key_press(Key::X);
+    two(&mut h);
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(v.decided(), (6, 6));
+    while h.state().is_reviewing() {
+        h.key_press(Key::Enter);
+        two(&mut h);
+    }
+    pump(&mut h, |h| at(h, Step::Sorted));
+    two(&mut h);
+    let all = sorted(&out);
+    assert!(all[PITTA].contains(&"DSC_0002".to_owned()), "{all:?}");
+    assert!(!all[ROBIN].contains(&"DSC_0002".to_owned()), "{all:?}");
+    for stays in ["DSC_0001", "DSC_0003", "DSC_0004", "DSC_0005"] {
+        assert!(all[ROBIN].contains(&stays.to_owned()), "{all:?}");
+    }
+    assert_eq!(h.state_mut().sorting(), Some(Sorting::Done));
+    h.get_by_label("Finish").click();
+    two(&mut h);
+    assert_eq!(h.state().finish_step(), None);
+
+    // Both parts of the burst are looked at again and learned from, each by its own name.
+    pump(&mut h, |h| {
+        !h.state().viewer.as_ref().unwrap().names.is_running()
+    });
+    two(&mut h);
+    h.state_mut().finish();
+    let learned = std::fs::read_to_string(settings.path().join("learned/learned.json")).unwrap();
+    assert!(learned.contains("Indian Pitta") && learned.contains("Oriental Magpie-Robin"));
+    // What was sorted stays so when it is opened again.
+    drop(h);
+    let mut h = app(Some(&root), settings.path(), &home);
+    wait_ready(&mut h);
+    pump(&mut h, |h| {
+        h.state().viewer.as_ref().unwrap().cull.output().is_some()
+    });
+    assert_eq!(h.state_mut().sorting(), Some(Sorting::Done));
+    h.state_mut().finish();
+    assert_eq!(snapshot(&root), before, "the folder itself was only read");
+}
+
+#[test]
+fn a_wrong_photo_can_be_left_to_name_and_the_rest_of_its_burst_keeps_its_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = folder(tmp.path(), "Rann");
+    let home = tmp.path().join("Keepers");
+    std::fs::create_dir(&home).unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = app(None, settings.path(), &home);
+    h.state_mut().sort_folder(root);
+    pump(&mut h, |h| at(h, Step::Ask));
+    two(&mut h);
+    h.get_by_label("Start sorting").click();
+    pump(&mut h, |h| at(h, Step::Sorted));
+    two(&mut h);
+    h.get_by_label("Look over the species first").click();
+    two(&mut h);
+    h.state_mut().mark_wrong(1);
+    h.state_mut().move_marked(None);
+    two(&mut h);
+    h.key_press(Key::Enter);
+    two(&mut h);
+    assert!(!h.state().is_reviewing());
+    pump(&mut h, |h| at(h, Step::Sorted));
+    // Two are left to name, not the whole burst.
+    assert_eq!(h.state_mut().sorting(), Some(Sorting::ToName(2)));
+    let out = std::fs::read_dir(&home).unwrap().next().unwrap().unwrap();
+    let all = sorted(&out.path());
+    assert_eq!(all["Picks/To name"], ["DSC_0002", "DSC_0006"], "{all:?}");
+    // Named again, Imai is as sure of it as before. The user said no: it stays with them.
+    let ctx = h.ctx.clone();
+    h.state_mut().name_picks(&ctx, true);
+    pump(&mut h, |h| {
+        !h.state().viewer.as_ref().unwrap().names.is_running()
+    });
+    assert_eq!(h.state_mut().sorting(), Some(Sorting::ToName(2)));
+    // It gets a name of its own like any other.
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    v.go(1);
+    v.confirm_name(pitta());
+    let name = |v: &imai_app::viewer::Viewer, i: usize| {
+        let id = imai_app::session::photo_id(&v.lib.photos[i]);
+        v.names
+            .get(&id)
+            .and_then(|e| e.name())
+            .map(|n| n.common.clone())
+    };
+    assert_eq!(name(v, 1).as_deref(), Some("Indian Pitta"));
+    assert_eq!(name(v, 0).as_deref(), Some("Oriental Magpie-Robin"));
+    assert_eq!(name(v, 2).as_deref(), Some("Oriental Magpie-Robin"));
+    h.state_mut().finish();
+}
+
+#[test]
+fn only_the_keepers_of_a_culled_shoot_are_sorted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = folder(tmp.path(), "Rann");
+    let home = tmp.path().join("Keepers");
+    std::fs::create_dir(&home).unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = app(Some(&root), settings.path(), &home);
+    wait_ready(&mut h);
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    for (i, d) in [
+        (0, Decision::Pick),
+        (1, Decision::Reject),
+        (3, Decision::Pick),
+    ] {
+        v.go(i);
+        v.decide(Some(d), false);
+    }
+    two(&mut h);
+    h.state_mut().sort_folder(root);
+    pump(&mut h, |h| at(h, Step::Ask));
+    two(&mut h);
+    h.get_by_label("Stop here");
+    h.get_by_label("Start sorting").click();
+    pump(&mut h, |h| at(h, Step::Sorted));
+    h.state_mut().wait_writes(Duration::from_secs(20));
+    let out = std::fs::read_dir(&home).unwrap().next().unwrap().unwrap();
+    let all = sorted(&out.path());
+    assert_eq!(all[ROBIN], ["DSC_0001", "DSC_0004"], "{all:?}");
+    assert_eq!(all.len(), 1);
+    assert_eq!(h.state().viewer.as_ref().unwrap().decided(), (2, 3));
+    h.state_mut().finish();
+}
+
+#[test]
+fn sorting_goes_on_whatever_stopped_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = folder(tmp.path(), "Rann");
+    let home = tmp.path().join("Keepers");
+    std::fs::create_dir(&home).unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    // Closed in the middle of naming: nothing is lost, and it begins again where it was.
+    let fake = Arc::new(Fake::default());
+    fake.hold.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut h = harness_with(egui::Theme::Dark, None, Some(settings.path()), from(&fake));
+    h.state_mut().settings.keepers_home = Some(home.to_string_lossy().into_owned());
+    h.state_mut().sort_folder(root.clone());
+    pump(&mut h, |h| at(h, Step::Ask));
+    two(&mut h);
+    h.get_by_label("Start sorting").click();
+    pump(&mut h, |h| at(h, Step::Naming));
+    two(&mut h);
+    h.key_press(Key::Escape);
+    two(&mut h);
+    assert!(!h.state().names_open());
+    assert!(h.query_by_label_contains("Naming 0 of").is_some(), "seen");
+    fake.hold.store(false, std::sync::atomic::Ordering::SeqCst);
+    h.state_mut().finish();
+    drop(h);
+
+    // The drive with the keepers is away: names are kept and nothing is made up.
+    let away = tmp.path().join("Away");
+    std::fs::rename(&home, &away).unwrap();
+    let mut h = app(None, settings.path(), &home);
+    h.state_mut().sort_folder(root.clone());
+    pump(&mut h, |h| h.state().finish_step().is_some());
+    two(&mut h);
+    if at(&h, Step::Ask) {
+        h.get_by_label("Start sorting").click();
+        pump(&mut h, |h| {
+            !h.state().is_saving() && h.state().finish_step() != Some(Step::Naming)
+        });
+    }
+    assert!(!home.exists());
+    h.state_mut().finish();
+    drop(h);
+    std::fs::rename(&away, &home).unwrap();
+
+    // It is back: from the menu, to the end.
+    let mut h = app(Some(&root), settings.path(), &home);
+    wait_ready(&mut h);
+    pump(&mut h, |h| {
+        h.state().viewer.as_ref().unwrap().cull.output().is_some()
+    });
+    let ctx = h.ctx.clone();
+    h.state_mut().sort_keepers(&ctx);
+    two(&mut h);
+    if at(&h, Step::Ask) {
+        h.get_by_label("Start sorting").click();
+    }
+    pump(&mut h, |h| at(h, Step::Sorted));
+    two(&mut h);
+    h.state_mut().wait_writes(Duration::from_secs(20));
+    let out = std::fs::read_dir(&home).unwrap().next().unwrap().unwrap();
+    let all = sorted(&out.path());
+    assert_eq!(all[ROBIN].len(), 5, "{all:?}");
+    assert_eq!(all.values().map(Vec::len).sum::<usize>(), 6, "each once");
+    // Esc leaves; the status bar leads back.
+    h.key_press(Key::Escape);
+    two(&mut h);
+    assert_eq!(h.state().finish_step(), None);
+    h.get_by_label("Resume sorting: 1 to name").click();
+    two(&mut h);
+    assert!(at(&h, Step::Sorted));
+    h.state_mut().finish();
+}

@@ -10,7 +10,7 @@ use egui::{
 };
 use imai_cull::xmp::Label;
 
-use super::finish::Sorting;
+use super::sorting::Sorting;
 use super::{ImaiApp, UNIT, floating, section, state_dot};
 use crate::notes::report::{Chart, ENOUGH, KEEPERS, Kind, Lesson, Report, Summary};
 use crate::notes::{EXAMPLE_PX, MOST};
@@ -210,7 +210,11 @@ fn next_step(ui: &mut Ui, s: Sorting, act: &mut Option<Act>) {
                 if n == 1 { "" } else { "s" }
             ),
         ),
-        Sorting::Named => ("Show the names", "Every keeper has a name.".to_owned()),
+        Sorting::ToReview(n) => (
+            "Resume sorting",
+            format!("{} species to look over", thousands(n)),
+        ),
+        Sorting::Done => ("Show the species", "Sorted and looked over.".to_owned()),
     };
     ui.horizontal(|ui| {
         if ui.add(super::widgets::go_button(&p, button)).clicked() {

@@ -107,6 +107,7 @@ impl ImaiApp {
                 self.settings.recursive = recursive;
                 self.open_path(dir);
             }
+            Purpose::Sort => self.sort_folder(dir),
             Purpose::Save => self.start_save(ctx, &dir),
             Purpose::Home => self.set_keepers_home(&dir),
             Purpose::Library => self.add_to_library(ctx, &dir),
@@ -369,6 +370,10 @@ fn bottom(ui: &mut Ui, p: &Palette, picker: &mut Picker, did: &mut Did) {
                 );
             }
             Purpose::Library => small(ui, "Its subfolders are searched too."),
+            Purpose::Sort => small(
+                ui,
+                "A shoot, or the folder its keepers are in: sorting goes on where it was left.",
+            ),
             Purpose::Save | Purpose::Import(_) => {}
             Purpose::Open => {
                 ui.checkbox(&mut picker.recursive, "Include subfolders");

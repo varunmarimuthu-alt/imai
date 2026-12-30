@@ -101,7 +101,7 @@ impl Locality {
             .map(String::as_str)
     }
 
-    /// The town for GPS, or for typed text (the best match).
+    /// The town for GPS, or the place meant by typed text ([`Gazetteer::meant`]).
     pub fn place(&self, gps: Option<(f64, f64)>, typed: Option<&str>) -> Option<Place> {
         let g = self.gazetteer.as_ref()?;
         if let Some((lat, lon)) = gps {
@@ -112,7 +112,21 @@ impl Locality {
                 ..p.clone()
             });
         }
-        g.search(typed?, 1).into_iter().next()
+        g.meant(typed?, &self.country_names)
+    }
+
+    /// A place in words: "Little Rann of Kutch, Gujarat, India".
+    pub fn in_words(&self, p: &Place) -> String {
+        let country = self.country_name(&p.country).unwrap_or(&p.country);
+        // What was typed may name them already.
+        let has = |s: &str| p.name.to_lowercase().contains(&s.to_lowercase());
+        let mut words = p.name.clone();
+        for more in [p.admin1.as_str(), country] {
+            if !more.is_empty() && !has(more) {
+                words = format!("{words}, {more}");
+            }
+        }
+        words
     }
 
     /// Priors for every ready group at `place`. With `online` (opt-in), GBIF records within

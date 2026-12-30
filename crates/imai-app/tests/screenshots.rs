@@ -818,6 +818,87 @@ fn showcase_faces() {
     }
 }
 
+/// The pages of sorting with real photos and pretend names. `IMAI_SHOWCASE_BURSTS` is the folder.
+#[test]
+#[ignore = "needs a folder of photos"]
+fn showcase_sorting() {
+    let Some(root) = std::env::var_os("IMAI_SHOWCASE_BURSTS").map(PathBuf::from) else {
+        println!("skipped: IMAI_SHOWCASE_BURSTS is not set");
+        return;
+    };
+    let settings = tempfile::tempdir().unwrap();
+    let options = AppOptions {
+        jpeg_photos: true,
+        reduced_motion: true,
+        settings_dir: Some(settings.path().to_path_buf()),
+        available_memory: 2 << 30,
+        models: common::models::from(&std::sync::Arc::new(common::models::Fake {
+            head: true,
+            ..common::models::Fake::default()
+        })),
+        ..AppOptions::default()
+    };
+    let mut h = Harness::builder()
+        // A worker may ask for a frame at any time.
+        .with_max_steps(20)
+        .with_size([1360.0, 860.0])
+        .with_pixels_per_point(1.5)
+        .with_theme(egui::Theme::Dark)
+        .wgpu()
+        .build_eframe(move |cc| {
+            imai_app::gpu::install(cc);
+            ImaiApp::new(&cc.egui_ctx, options.clone())
+        });
+    h.input_mut().max_texture_side = Some(8192);
+    h.state_mut().settings.keepers_home = Some(settings.path().to_string_lossy().into());
+    h.state_mut().settings.naming_place = "little rann of kutch".into();
+    let until = |h: &mut Harness<'_, ImaiApp>, done: &dyn Fn(&ImaiApp) -> bool| {
+        let t = Instant::now();
+        while !done(h.state()) && t.elapsed().as_secs() < 200 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        h.step();
+        h.step();
+    };
+    until(&mut h, &|_| true);
+    save(&mut h, "showcase-12-start.png");
+    h.state_mut().sort_folder(root);
+    until(&mut h, &|a| {
+        a.finish_step() == Some(imai_app::app::finish::Step::Ask)
+    });
+    save(&mut h, "showcase-12-where.png");
+    h.get_by_label("Start sorting").click();
+    until(&mut h, &|a| {
+        a.finish_step() == Some(imai_app::app::finish::Step::Sorted)
+    });
+    let bird = |common: &str| imai_app::naming::Name {
+        group: "birds".into(),
+        common: common.into(),
+        ..imai_app::naming::Name::default()
+    };
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    v.rename_photos(&[0, 1, 2, 3, 4, 5], Some(&bird("Steppe Eagle")));
+    v.rename_photos(&[6, 7, 8, 9, 10], Some(&bird("Laggar Falcon")));
+    v.rename_photos(&[11, 12], None);
+    h.step();
+    h.step();
+    save(&mut h, "showcase-12-hub.png");
+    h.get_by_label("Look over the species again").click();
+    h.step();
+    h.step();
+    until(&mut h, &|a| a.viewer.as_ref().unwrap().faces_ready());
+    h.state_mut().mark_wrong(7);
+    h.step();
+    h.step();
+    save(&mut h, "showcase-12-review.png");
+    h.key_press(egui::Key::Enter);
+    h.step();
+    h.step();
+    h.step();
+    save(&mut h, "showcase-12-rename.png");
+}
+
 /// The panels at three window sizes, with mouse culling on: everything in them is shown.
 /// `IMAI_SHOWCASE_BURSTS` is the folder.
 #[test]

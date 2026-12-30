@@ -91,8 +91,20 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   those you usually keep.
 - **Fixed: nothing could be pasted.** Copy, paste and the links to AI apps did nothing in the
   Windows app. An API key can be pasted now.
-- **On to sorting, and back to it.** Field Notes have a *Continue to sorting* button. When sorting
-  is closed half-way, *Resume sorting* in the status bar goes on at the first moment without a name.
+- **Sorting stands on its own.** *Sort a folder…* on the start page and in the File menu sorts any folder
+  by species, culled or not: a shoot, or the folder its keepers are in. *Sort the keepers…*
+  (Ctrl+Shift+N) does it for the open folder, and Field Notes have a *Continue to sorting* button.
+- **It can be left and taken up at any step**, also when Imai was closed or the drive was away: *Resume
+  sorting* in the status bar shows what is done and what comes next.
+- **First, where were they taken?** Imai says which place it understood. It now knows some 480 names of
+  parks and reserves (*Little Rann of Kutch*, *Kabini*, *Masai Mara*) and every state and country; before,
+  only towns, and a place it did not know left the names unchecked against what lives there.
+- **Then the ones left to name**, by yourself or with an AI, each going to its folder by itself.
+- **Then species by species.** All photos of a species beside each other. When they are right, Enter
+  accepts them. Click a wrong one and say what it is: that file alone moves to the right folder,
+  whatever burst it is from, and Imai learns from it. *I do not know* leaves it to be named later;
+  it never goes back to the wrong species by itself.
+- **Calmer while you cull.** The models that look at photos are not loaded anew for every decision.
 - **Only RAW files in the keepers folder**, and pre-capture frames, which exist only as JPEG: these are
   photos by default now. Both are settings. JPEGs an earlier version copied beside the RAWs are taken out
   with the next save, as long as the originals are still there.

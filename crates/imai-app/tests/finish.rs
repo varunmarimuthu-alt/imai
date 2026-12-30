@@ -133,7 +133,7 @@ fn saved_told_and_sorted_without_asking_for_each_step() {
     asks(&mut h);
     h.get_by_label("Start sorting").click();
     h.step();
-    pump(&mut h, |h| h.state().finish_step() == Some(Step::Checking));
+    pump(&mut h, |h| h.state().finish_step() == Some(Step::Sorted));
     h.state_mut().wait_writes(Duration::from_secs(20));
     let sorted = photos(&out);
     assert!(
@@ -146,22 +146,21 @@ fn saved_told_and_sorted_without_asking_for_each_step() {
     );
     assert_eq!(sorted.len(), 3);
 
-    // The unsure one is named by hand; closing the windows sorts it too.
+    // The unsure one is named by hand, and goes to its folder by itself.
+    h.step();
+    h.step();
+    assert!(!h.state().names_open());
+    h.get_by_label("Name the last one").click();
+    h.step();
+    h.step();
     assert!(h.state().names_open());
-    let v = h.state_mut().viewer.as_mut().unwrap();
-    v.go(1);
-    h.step();
-    h.key_press(Key::Escape);
-    h.step();
-    h.step();
-    assert!(h.state().names_open(), "only the summary was closed");
+    assert_eq!(h.state().viewer.as_ref().unwrap().cur, 1, "at what is left");
     h.key_press(Key::Num1);
     h.step();
-    h.key_press(Key::Escape);
-    h.step();
     pump(&mut h, |h| {
-        !h.state().is_saving() && h.state().finish_step().is_none()
+        !h.state().is_saving() && h.state().finish_step() == Some(Step::Sorted)
     });
+    assert!(!h.state().names_open(), "nothing is left to name");
     h.state_mut().wait_writes(Duration::from_secs(20));
     assert!(
         photos(&out).iter().all(|p| !p.contains("To name")),
@@ -264,14 +263,19 @@ fn field_notes_lead_on_to_sorting_and_sorting_can_be_resumed() {
     h.get_by_label("Continue to sorting").click();
     h.step();
     h.step();
-    assert!(h.state().names_open() && !h.state().is_notes_open());
-    pump(&mut h, |h| h.state().finish_step() == Some(Step::Checking));
+    assert!(!h.state().is_notes_open());
+    // First of all: where?
+    h.get_by_label("Where were they taken?");
+    h.get_by_label("Start sorting").click();
+    h.step();
+    assert!(h.state().names_open());
+    pump(&mut h, |h| h.state().finish_step() == Some(Step::Sorted));
     h.state_mut().wait_writes(Duration::from_secs(20));
     h.step();
-    if h.state().summary().is_some() {
-        h.key_press(Key::Escape);
-        h.step();
-    }
+    h.step();
+    h.get_by_label("Name the last one").click();
+    h.step();
+    h.step();
 
     // Settings are in front of the names, which are there again afterwards.
     let names = |h: &Harness<'_, ImaiApp>| h.query_by_label("Name again").is_some();
@@ -289,7 +293,11 @@ fn field_notes_lead_on_to_sorting_and_sorting_can_be_resumed() {
     // Closed with one moment not named: the status bar says so and leads back to it.
     h.key_press(Key::Escape);
     h.step();
-    pump(&mut h, |h| h.state().finish_step().is_none());
+    pump(&mut h, |h| h.state().finish_step() == Some(Step::Sorted));
+    h.step();
+    h.step();
+    h.get_by_label("Go on later").click();
+    h.step();
     h.step();
     assert!(!h.state().names_open());
     h.state_mut().viewer.as_mut().unwrap().go(3);
@@ -297,16 +305,26 @@ fn field_notes_lead_on_to_sorting_and_sorting_can_be_resumed() {
     h.get_by_label("Resume sorting: 1 to name").click();
     h.step();
     h.step();
+    h.get_by_label("Name the last one").click();
+    h.step();
+    h.step();
     assert!(h.state().names_open());
     assert_eq!(h.state().viewer.as_ref().unwrap().cur, 1, "at what is left");
     h.key_press(Key::Num1);
-    h.step();
-    h.key_press(Key::Escape);
     h.step();
     let out = home.join("Kabini");
     pump(&mut h, |_| {
         photos(&out).iter().all(|p| !p.contains("To name"))
     });
+    pump(&mut h, |h| h.state().finish_step() == Some(Step::Sorted));
+    h.step();
+    h.step();
+    h.get_by_label("Look over each species");
+    h.get_by_label("Accept all as they are").click();
+    h.step();
+    pump(&mut h, |h| h.query_by_label("Finish").is_some());
+    h.get_by_label("Finish").click();
+    h.step();
     h.step();
     assert!(h.query_by_label_contains("Resume sorting").is_none());
 }

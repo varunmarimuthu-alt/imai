@@ -24,12 +24,14 @@ mod notes;
 mod passes;
 mod progress;
 mod quit;
+mod review;
 mod saving;
 mod score;
 mod scorecard;
 mod search;
 mod settings;
 mod shortcuts;
+pub mod sorting;
 mod splash;
 mod status;
 mod widgets;
@@ -122,6 +124,8 @@ const NOTES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::T
 const SEARCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::J);
 /// Name the picks.
 const NAMES: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
+const SORT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::N);
 const FILTERS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
 const CHANGE_OUTPUT: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::O);
@@ -300,6 +304,12 @@ pub struct ImaiApp {
     fit: layout::Fit,
     /// The Notes page is open.
     notes_open: bool,
+    /// The species page, while it is open.
+    review: Option<review::Review>,
+    /// A folder chosen only to be sorted.
+    to_sort: sorting::ToSort,
+    /// Which place the text typed for sorting means.
+    place_look: sorting::PlaceLook,
     /// Field Notes were shown for this folder once everything was decided or saved.
     notes_shown: bool,
     /// The end of the cull.
@@ -316,6 +326,8 @@ pub struct ImaiApp {
     autopick_plan: Option<score::Plan>,
     /// When the scores were last saved while they come in.
     scores_saved: Instant,
+    /// When the models were last loaded to look at photos.
+    measured_last: Option<Instant>,
     /// What the scores were last asked for, so a folder that is done is not looked at again.
     scored: Option<[u64; 5]>,
     /// The user stopped the Field Notes' measuring.
@@ -403,6 +415,9 @@ impl ImaiApp {
             mouse: mouse::Mouse::default(),
             fit: layout::Fit::default(),
             notes_open: false,
+            review: None,
+            to_sort: sorting::ToSort::default(),
+            place_look: sorting::PlaceLook::default(),
             notes_shown: false,
             finish: finish::Finish::default(),
             repaint: repaint_fn(ctx),
@@ -417,6 +432,7 @@ impl ImaiApp {
             weights_from: None,
             autopick_plan: None,
             scores_saved: Instant::now(),
+            measured_last: None,
             scored: None,
             notes_stopped: false,
             history: crate::notes::History::default(),
@@ -474,6 +490,8 @@ impl ImaiApp {
         self.autopick_open = false;
         self.scored = None;
         self.names_window = None;
+        self.review = None;
+        self.to_sort.opening = false;
         self.summary = None;
         self.scorecard = None;
         self.output_offered = false;
@@ -820,13 +838,15 @@ impl ImaiApp {
             || self.summary.is_some()
             || self.scorecard.is_some()
             || self.names_window.is_some()
+            || self.review.is_some()
             || self.picker.is_some()
             || self.show_settings
     }
 
-    /// The question at the end of the cull is on screen.
+    /// The question whether to sort, or what comes next in sorting, is on screen.
     fn is_asking_to_sort(&self) -> bool {
-        self.finish.step == Some(finish::Step::Ask) && !self.is_page_open()
+        use finish::Step;
+        matches!(self.finish.step, Some(Step::Ask | Step::Sorted)) && !self.is_page_open()
     }
 
     /// The folder's photos are being read: they are shown when that is done, in their order.
@@ -920,7 +940,7 @@ impl ImaiApp {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg))
             .show(ui, |ui| {
-                let column = 52.0 * UNIT;
+                let column = 68.0 * UNIT;
                 let height = 34.0 * UNIT;
                 let avail = ui.available_rect_before_wrap();
                 let rect = egui::Rect::from_center_size(avail.center(), Vec2::new(column, height));
@@ -958,8 +978,8 @@ impl ImaiApp {
                         );
                         ui.add_space(3.0 * UNIT);
                         ui.horizontal(|ui| {
-                            // Centre the two buttons.
-                            let w = 2.0 * 22.0 * UNIT + UNIT;
+                            // Centre the three buttons.
+                            let w = 3.0 * 21.0 * UNIT + 2.0 * ui.spacing().item_spacing.x;
                             ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
                             let primary = Button::new(
                                 RichText::new("Open folder…").color(theme::on_accent(&p)),
@@ -971,7 +991,7 @@ impl ImaiApp {
                             )
                             .fill(p.accent)
                             .stroke(Stroke::NONE)
-                            .min_size(Vec2::new(22.0 * UNIT, 5.0 * UNIT));
+                            .min_size(Vec2::new(21.0 * UNIT, 5.0 * UNIT));
                             if ui.add(primary).clicked() {
                                 self.choose(Purpose::Open);
                             }
@@ -981,9 +1001,17 @@ impl ImaiApp {
                                         .small()
                                         .color(p.text2),
                                 )
-                                .min_size(Vec2::new(22.0 * UNIT, 5.0 * UNIT));
+                                .min_size(Vec2::new(21.0 * UNIT, 5.0 * UNIT));
                             if ui.add(secondary).clicked() {
                                 self.open_import();
+                            }
+                            let third = Button::new("Sort a folder…")
+                                .min_size(Vec2::new(21.0 * UNIT, 5.0 * UNIT));
+                            let third = ui.add(third).on_hover_text(
+                                "By species, without culling it. Sorting that was left goes on.",
+                            );
+                            if third.clicked() {
+                                self.choose(Purpose::Sort);
                             }
                         });
                         ui.add_space(2.0 * UNIT);
@@ -1009,11 +1037,13 @@ impl eframe::App for ImaiApp {
         let ctx = ui.ctx().clone();
         self.sync_fullscreen(&ctx);
         self.poll_work(&ctx);
+        self.poll_to_sort(&ctx);
         self.poll_finish(&ctx);
         self.guard_close(&ctx);
         self.handle_shortcuts(&ctx);
         self.menu_bar(ui);
-        if self.show_toolbar && !self.show_settings && !self.is_reading() {
+        let whole_page = self.show_settings || self.is_reading() || self.review.is_some();
+        if self.show_toolbar && !whole_page {
             self.toolbar(ui);
         }
         if self.show_status_bar {
@@ -1028,6 +1058,8 @@ impl eframe::App for ImaiApp {
             }
             if self.is_reading() {
                 self.reading_page(ui);
+            } else if self.review.is_some() {
+                self.review_page(ui);
             } else {
                 // The right-hand panel first, so the filmstrip spans only the photo's column and
                 // its centre (the shown photo's thumbnail) sits under the photo's centre.
@@ -1064,7 +1096,7 @@ impl eframe::App for ImaiApp {
         self.draw_notes(&ctx);
         self.draw_progress(&ctx);
         self.draw_search(&ctx);
-        self.draw_finish(&ctx);
+        self.draw_sorting(&ctx);
         self.draw_how_to_cull(&ctx);
         self.draw_passed_over(&ctx);
         self.poll_scores(&ctx);

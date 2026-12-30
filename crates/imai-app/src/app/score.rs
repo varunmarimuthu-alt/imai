@@ -22,6 +22,8 @@ use crate::theme::{self, Palette, tokens};
 /// out from.
 pub(super) type Plan = (([u64; 5], u64, Rules, bool), Option<(usize, usize, usize)>);
 
+/// Photos decided one after the other are looked at together, at most this often.
+const TOGETHER: Duration = Duration::from_secs(30);
 /// How long a photo must have been on screen before the background work goes on.
 const SETTLED: Duration = Duration::from_millis(500);
 /// Field Notes that take longer than this after the last decision do not open by themselves.
@@ -81,10 +83,20 @@ impl ImaiApp {
                 Duration::from_secs(1)
             });
         } else if self.scored != Some(v.scored_key()) {
+            // Every photo is scored: only what Field Notes want of each photo just decided is
+            // missing. Loading the models for one at a time takes longer than looking at it.
+            let since = self.measured_last.map_or(TOGETHER, |t| t.elapsed());
+            let culling = v.decided().1 < v.len();
+            if since < TOGETHER && culling && v.scores_complete() {
+                ctx.request_repaint_after(TOGETHER.saturating_sub(since));
+                self.finished(ctx);
+                return;
+            }
             if hold {
                 ctx.request_repaint_after(SETTLED);
                 return;
             }
+            self.measured_last = Some(Instant::now());
             self.scored = Some(v.scored_key());
             let jobs = wanted(v);
             let (bytes, mode) = (Arc::clone(&v.card_bytes), v.mode);
