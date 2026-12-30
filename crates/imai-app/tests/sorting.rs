@@ -514,3 +514,40 @@ fn a_photo_no_longer_picked_leaves_the_output_even_after_a_stopped_save() {
     assert_eq!(count(), 0, "the save was stopped, then done");
     h.state_mut().finish();
 }
+
+#[test]
+fn a_photo_picked_again_after_sorting_goes_to_its_folder_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = folder(tmp.path(), "Rann");
+    let home = tmp.path().join("Keepers");
+    std::fs::create_dir(&home).unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = app(None, settings.path(), &home);
+    h.state_mut().sort_folder(root);
+    pump(&mut h, |h| at(h, Step::Ask));
+    two(&mut h);
+    h.get_by_label("Start sorting").click();
+    pump(&mut h, |h| at(h, Step::Sorted));
+    two(&mut h);
+    h.get_by_label("Go on later").click();
+    two(&mut h);
+    let out = std::fs::read_dir(&home).unwrap().next().unwrap().unwrap();
+    let out = out.path();
+    assert_eq!(sorted(&out)[ROBIN].len(), 5);
+    // Everything taken back, then kept again after all.
+    let press = |h: &mut Harness<'_, ImaiApp>, k| {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, k);
+        two(h);
+        h.state_mut().wait_writes(Duration::from_mins(1));
+    };
+    press(&mut h, Key::Z);
+    assert!(sorted(&out).is_empty(), "{:?}", sorted(&out));
+    press(&mut h, Key::Y);
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::N);
+    two(&mut h);
+    pump(&mut h, |h| at(h, Step::Sorted));
+    two(&mut h);
+    let all = sorted(&out);
+    assert_eq!(all.get(ROBIN).map(Vec::len), Some(5), "{all:?}");
+    h.state_mut().finish();
+}

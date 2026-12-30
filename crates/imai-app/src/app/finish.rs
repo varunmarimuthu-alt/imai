@@ -55,8 +55,8 @@ pub(super) struct Finish {
     pub(super) save_first: bool,
     /// Once they are saved, they are named without another question.
     pub(super) then_name: bool,
-    /// The names (their generation) whose copies were last sent to their folders.
-    pub(super) filed: Option<u64>,
+    /// The names and the picks (their generations) whose copies were last sent to their folders.
+    pub(super) filed: Option<(u64, u64)>,
     /// Name again what the user has not named: the place was changed.
     pub(super) again: bool,
     /// No output folder could be had at the end: it goes on once there is one.
@@ -226,9 +226,10 @@ impl ImaiApp {
                 }
             }
             Step::Sorted => {
-                // Named while a save ran, or in an earlier run of Imai: into their folders now.
+                // Named while a save ran, or in an earlier run of Imai, or picked since: into
+                // their folders now.
                 // Once for each change, so a file that cannot be moved is not tried for ever.
-                let now = v.names.generation;
+                let now = (v.names.generation, v.cull.generation);
                 if v.cull.output().is_some()
                     && v.cull.save_progress().is_none()
                     && self.finish.filed != Some(now)

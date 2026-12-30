@@ -112,7 +112,8 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   whatever burst it is from, and Imai learns from it. *I do not know* leaves it to be named later;
   it never goes back to the wrong species by itself.
 - **Fixes from a second audit.** A double click in the species review shows the photo large and no longer
-  marks it as wrong. Sorting a folder you did not cull no longer teaches Imai that you keep everything. If you
+  marks it as wrong. A photo you pick after sorting goes to its species folder too when you go on with *Sort the
+  keepers*. Sorting a folder you did not cull no longer teaches Imai that you keep everything. If you
   stop the save that sorting began, a later save only saves. With saving set to *When I save*, the copy of a photo
   you no longer pick is taken out. Species typed in Tamil, Kannada and other Indian scripts are spelt right in their
   folder's name. The small `._` files a Mac leaves on a card are ignored.

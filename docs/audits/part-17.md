@@ -263,6 +263,9 @@ that fails without its fix unless noted:
   The save left out photos without marks, though they had copies. The writer now decides from its own record.
 - **Sorting a folder without a cull taught Imai that the user keeps everything.** The photos were noted under another
   id than the one learning looks for. The old test looked before anything was measured, so it could not see it.
+- **A photo picked, or picked again, after sorting** stayed outside its species folder until a name changed or
+  Imai was started again. Found by the random runs, once they were made to stay in the review: the first ones
+  rejected nearly everything and hardly saw it.
 - **A save stopped while sorting** left the wish to name, so the next plain save went on to name by itself.
 - **A double click in the review**, to see a photo large, also marked it as wrong.
 - **Folder names of species typed in Tamil, Kannada and other Indian scripts** lost the pulli or virama, so they were

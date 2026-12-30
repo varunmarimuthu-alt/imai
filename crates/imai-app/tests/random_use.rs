@@ -139,7 +139,7 @@ const COMMAND: [Key; 14] = [
 ];
 const SHIFT: [Key; 4] = [Key::C, Key::P, Key::X, Key::H];
 /// The steps of sorting: when one of these is there it is pressed more often than not.
-const SORTING: [&str; 17] = [
+const SORTING: [&str; 16] = [
     "Start sorting",
     "Stop here",
     "Name the",
@@ -153,7 +153,6 @@ const SORTING: [&str; 17] = [
     "Give ",
     "I do not know",
     "Magpie",
-    "Clear",
     "Back to all",
     "Close  (Esc)",
     "Finish",
@@ -168,6 +167,26 @@ const BUTTONS: [&str; 8] = [
     "Undo sorting",
     "Stop",
     "Go on",
+];
+
+/// The first nine also outside the review.
+const REVIEW: [Key; 16] = [
+    Key::ArrowDown,
+    Key::ArrowUp,
+    Key::Space,
+    Key::T,
+    Key::D,
+    Key::I,
+    Key::F,
+    Key::PageDown,
+    Key::Escape,
+    Key::Enter,
+    Key::Enter,
+    Key::P,
+    Key::X,
+    Key::K,
+    Key::U,
+    Key::ArrowDown,
 ];
 
 fn button<'a>(h: &'a Harness<'_, ImaiApp>, b: &'a str) -> Option<egui_kittest::Node<'a>> {
@@ -228,7 +247,7 @@ fn play(sort: bool) {
         s ^= s << 17;
         usize::try_from((s >> 16) % n as u64).unwrap()
     };
-    let mut did = Vec::new();
+    let (mut did, mut looked) = (Vec::new(), 0);
     if sort {
         // Undecided again, so all of it is to be sorted.
         h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
@@ -236,6 +255,16 @@ fn play(sort: bool) {
         h.state_mut().sort_folder(f.root.clone());
     }
     for _ in 0..steps {
+        if sort && h.state().finish_step().is_none() && roll(4) == 0 {
+            // On with sorting, or from the beginning once everything was undone.
+            did.push("[sort]".into());
+            if h.state().viewer.as_ref().is_some_and(|v| v.decided().1 > 0) {
+                h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::N);
+            } else {
+                h.state_mut().sort_folder(f.root.clone());
+            }
+            h.step();
+        }
         let reviewing = h.state().is_reviewing().then(|| marks(&h));
         if roll(if sort { 2 } else { 6 }) == 0 {
             // A photo in the review or the face grid, or a step of sorting.
@@ -254,13 +283,49 @@ fn play(sort: bool) {
                 tiles[roll(tiles.len())].click_accesskit();
                 did.push("[tile]".into());
             } else if !there.is_empty() {
-                let b = there[roll(there.len())];
+                let mut b = there[roll(there.len())];
+                // The step that is asked for, not the toolbar beside it; and seldom out again.
+                let asked = ["Start sorting", "Look over", "Give ", "Magpie"];
+                if roll(4) != 0
+                    && let Some(a) = asked.into_iter().find(|a| there.contains(a))
+                {
+                    b = a;
+                }
                 button(&h, b).unwrap().click_accesskit();
                 did.push(format!("[{b}]"));
             }
             h.step();
         }
-        match roll(20) {
+        // Sorting: mostly the review's own keys. The deciding ones only there, where they must do
+        // nothing; elsewhere they would soon leave nothing to sort.
+        if sort && roll(8) != 0 {
+            let n = if h.state().is_reviewing() {
+                REVIEW.len()
+            } else {
+                9
+            };
+            let k = REVIEW[roll(n)];
+            did.push(format!("{k:?}"));
+            h.key_press(k);
+            h.step();
+            if let Some(before) = reviewing.filter(|_| h.state().is_reviewing()) {
+                assert_eq!(
+                    marks(&h),
+                    before,
+                    "seed {seed}: decided while looking species over"
+                );
+                looked += 1;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            continue;
+        }
+        match roll(if sort { 1 } else { 20 }) {
+            _ if sort => {
+                // Undo and redo among it.
+                let k = [Key::Z, Key::Y, Key::Y, Key::N, Key::Comma][roll(5)];
+                did.push(format!("Ctrl+{k:?}"));
+                h.key_press_modifiers(Modifiers::COMMAND, k);
+            }
             0..14 => {
                 let k = PLAIN[roll(PLAIN.len())];
                 did.push(format!("{k:?}"));
@@ -311,7 +376,7 @@ fn play(sort: bool) {
     }
     let tail = did.join(" ");
     let pressed: BTreeSet<&String> = did.iter().filter(|d| d.starts_with('[')).collect();
-    println!("seed {seed}: {pressed:?}");
+    println!("seed {seed}: {pressed:?}, {looked} keys in the review");
     let before = marks(&h);
     let picks: BTreeSet<String> = {
         let v = h.state().viewer.as_ref().unwrap();
