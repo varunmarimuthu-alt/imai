@@ -83,6 +83,17 @@ mod tests {
         10,70,mammals,1034,50 103 9za\n15,70,mammals,2,50 9z0\n-5,170,mammals,3,50\n-5,-180,mammals,4,71\n";
 
     #[test]
+    fn the_list_knows_where_the_blackbuck_lives() {
+        const BLACKBUCK: u64 = 2_441_065;
+        for (lat, lon, there) in [(22.0, 72.0, true), (10.3, 77.0, true), (52.0, 5.0, false)] {
+            let a = around("mammals", lat, lon);
+            assert!(a.all > 1000.0, "{lat} {lon}: {}", a.all);
+            assert_eq!(a.of.contains_key(&BLACKBUCK), there, "{lat} {lon}");
+        }
+        assert!(around("birds", 10.3, 77.0).of.len() > 400);
+    }
+
+    #[test]
     fn species_and_how_often_they_were_recorded_come_back() {
         let a = around_in(SOME, "mammals", 12.0, 75.0);
         assert_eq!(a.all, 1034.0);

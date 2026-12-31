@@ -3,7 +3,7 @@
 
 //! When birds are away. `seasons.csv` says, for regions of 5 by 10 degrees, in which months a bird
 //! seen there in the rest of the year is hardly ever recorded (from GBIF's counts,
-//! `tools/build_seasons.py`): winter visitors in summer, summer visitors in winter. Nothing is
+//! `tools/build_regions.py`): winter visitors in summer, summer visitors in winter. Nothing is
 //! said about regions or birds with few records.
 
 use std::collections::HashMap;
@@ -54,6 +54,19 @@ mod tests {
     use super::*;
 
     const SOME: &str = "south,west,away\n10,70,1jq:1e0 zz:800\n-5,-80,2s:1\n";
+
+    #[test]
+    fn the_list_knows_when_the_pintail_is_in_the_south_of_india() {
+        const PINTAIL: u64 = 2_498_112;
+        assert!(regions().len() > 250, "the list is there");
+        for (month, gone) in [(1, false), (7, true), (12, false)] {
+            assert_eq!(
+                away(10.66, 77.01, month).contains(&PINTAIL),
+                gone,
+                "{month}"
+            );
+        }
+    }
 
     #[test]
     fn a_winter_visitor_is_away_in_summer_only_and_only_there() {

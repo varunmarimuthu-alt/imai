@@ -286,6 +286,9 @@ burst, a second window, a writer that ends in the middle of a save.
   were worked out from the scores within the right list, and left out photos taken for another kind of animal.) The
   numbers were chosen on half of the photos; the other half did as well. Some of the 20 show several species, or are
   splits of one (giraffes). The photos come from the same source as the records, which favours common species.
+- **The lists** are the ones the Regions job made (run 52862513330), handed over by the owner; the checksum of the file is
+  the one the job printed. Checked: every species of India's lists has its key; the most recorded around Pollachi are
+  House Crow, Red-vented Bulbul, Bonnet Macaque, Gaur and Asian Elephant; the Pintail is away from April to September.
 - **Taken for another kind of animal**: 30 of the 636 get no species, mostly birds taken for reptiles; 17 of them go to
   *Others* as sure. It was so before (29 and 18). Not changed here: there are no reptile photos in the test to show what
   a stricter rule would cost.

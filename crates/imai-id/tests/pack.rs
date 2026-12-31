@@ -64,7 +64,8 @@ fn group(dir: &Path, key: &str, n: usize, on: bool) -> Value {
     put(
         dir,
         &format!("{key}_gbif_keys.csv"),
-        b"gbif_key,index\n1,0\n",
+        // The House Crow, which is recorded all over India: `regions.csv` has its say too.
+        b"gbif_key,index\n2482499,0\n",
         &mut files,
     );
     json!({
