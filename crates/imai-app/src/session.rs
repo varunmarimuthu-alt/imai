@@ -1118,17 +1118,11 @@ mod closers {
 
     /// Waits for writers of `output` that are still finishing.
     pub(super) fn wait_for(output: &Path) {
-        let mine: Vec<JoinHandle<()>> = match CLOSING.lock() {
-            Ok(mut c) => {
-                let (m, rest): (Vec<_>, Vec<_>) =
-                    c.drain(..).partition(|(p, _)| super::one_folder(p, output));
-                *c = rest;
-                m.into_iter().map(|(_, h)| h).collect()
-            }
-            Err(_) => Vec::new(),
-        };
-        for h in mine {
-            let _ = h.join();
+        // They stay in the list until they are done: the folder may be opened twice at once.
+        let busy =
+            |(p, h): &(PathBuf, JoinHandle<()>)| super::one_folder(p, output) && !h.is_finished();
+        while CLOSING.lock().is_ok_and(|c| c.iter().any(busy)) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 

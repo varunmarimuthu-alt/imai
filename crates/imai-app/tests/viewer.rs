@@ -1025,6 +1025,12 @@ fn with_one_soft_frame(h: &mut egui_kittest::Harness<'_, imai_app::ImaiApp>, sof
     v.analysis.set_measured(id, Some(m));
     h.step();
     h.step();
+    // The moments are worked out again when the app gets to it.
+    pump(h, |h| {
+        let v = h.state().viewer.as_ref().unwrap();
+        v.analysis.suggested_in(soft).is_some()
+            && v.analysis.place(soft).is_some_and(|p| p.marks.soft)
+    });
 }
 
 #[test]

@@ -5,10 +5,11 @@
 //! copies and removes files, writes XMP sidecars and the session file, and reports every write
 //! back. Commands are handled in order, one at a time, so two writes never race.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::book::Marks;
@@ -93,6 +94,11 @@ pub struct Progress {
     pub stop: AtomicBool,
 }
 
+/// The writers of this program are numbered.
+static NUMBER: AtomicU64 = AtomicU64::new(1);
+/// The last writer that opened each output folder (resolved, so however it was spelled).
+static NEWEST: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
 /// The writer thread's handle. Dropping it lets the thread finish what was sent, then exit.
 pub struct CullWorker {
     tx: Option<Sender<Command>>,
@@ -121,6 +127,10 @@ impl CullWorker {
             user: e.to_string(),
             log: e.log_text(),
         })?;
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut n) = NEWEST.lock() {
+            n.insert(writer.output_root().to_path_buf(), number);
+        }
         let mut ledger = Ledger::open(writer.output_root(), settings).map_err(|e| StartError {
             user: e.to_string(),
             log: e.to_string(),
@@ -143,7 +153,12 @@ impl CullWorker {
         let p = Arc::clone(&progress);
         let join = std::thread::Builder::new()
             .name("imai-cull-writer".into())
-            .spawn(move || run(&writer, ledger, mode, &crx, &rtx, &p, &*repaint))
+            .spawn(move || {
+                // Only a writer that changed something has something to end.
+                if run(&writer, &mut ledger, mode, &crx, &rtx, &p, &*repaint) {
+                    end(number, &writer, &mut ledger);
+                }
+            })
             .map_err(|e| StartError {
                 user: e.to_string(),
                 log: e.to_string(),
@@ -221,13 +236,13 @@ impl Drop for CullWorker {
 
 fn run(
     w: &GuardedWriter,
-    mut ledger: Ledger,
+    ledger: &mut Ledger,
     mut mode: SaveMode,
     rx: &Receiver<Command>,
     tx: &Sender<Report>,
     progress: &Progress,
     repaint: &(dyn Fn() + Send + Sync),
-) {
+) -> bool {
     let send = |e: Event| {
         let _ = tx.send(Report::Event(e));
     };
@@ -239,6 +254,7 @@ fn run(
     for e in ledger.retry_orphans(w) {
         send(e);
     }
+    let mut wrote = false;
     while let Ok(cmd) = rx.recv() {
         let mut changed = false;
         let writes = match &cmd {
@@ -246,8 +262,9 @@ fn run(
             Command::SaveAll(_) | Command::Sort(_) => true,
             Command::Export(_) | Command::Settings(..) => false,
         };
+        wrote |= writes;
         if writes && ledger.begin() {
-            save_session(w, &mut ledger, &send);
+            save_session(w, ledger, &send);
         }
         match cmd {
             Command::Marks(items) => {
@@ -257,7 +274,7 @@ fn run(
                     ledger.set_marks(src, *marks);
                     changed = true;
                     if mode == SaveMode::Live {
-                        for e in reconcile(w, &mut ledger, src, tx) {
+                        for e in reconcile(w, ledger, src, tx) {
                             send(e);
                         }
                     }
@@ -267,31 +284,17 @@ fn run(
             Command::SaveAll(mut sources) => {
                 // Those with marks, and those that lost theirs but still have a copy.
                 sources.retain(|s| ledger.knows(s));
-                save_many(
-                    w,
-                    &mut ledger,
-                    sources.len(),
-                    tx,
-                    progress,
-                    repaint,
-                    |l, n| reconcile(w, l, &sources[n], tx),
-                );
+                save_many(w, ledger, sources.len(), tx, progress, repaint, |l, n| {
+                    reconcile(w, l, &sources[n], tx)
+                });
             }
             Command::Sort(items) => {
-                save_many(
-                    w,
-                    &mut ledger,
-                    items.len(),
-                    tx,
-                    progress,
-                    repaint,
-                    |l, n| {
-                        let (src, marks, folder) = &items[n];
-                        l.set_marks(src, *marks);
-                        l.set_folder(&src.id(), folder.clone());
-                        reconcile(w, l, src, tx)
-                    },
-                );
+                save_many(w, ledger, items.len(), tx, progress, repaint, |l, n| {
+                    let (src, marks, folder) = &items[n];
+                    l.set_marks(src, *marks);
+                    l.set_folder(&src.id(), folder.clone());
+                    reconcile(w, l, src, tx)
+                });
             }
             Command::Export(files) => {
                 for (name, bytes) in files {
@@ -318,15 +321,23 @@ fn run(
             }
         }
         if changed {
-            save_session(w, &mut ledger, &send);
+            save_session(w, ledger, &send);
         }
         let _ = tx.send(Report::Idle);
         repaint();
     }
-    if ledger.end()
+    wrote
+}
+
+/// Everything is done: says so in the session file. Not by a writer whose folder another has
+/// opened since, as the file is that one's now; then folder and record are compared once more, no
+/// harm.
+fn end(number: u64, w: &GuardedWriter, ledger: &mut Ledger) {
+    let newest = NEWEST.lock().ok();
+    if newest.as_ref().and_then(|n| n.get(w.output_root())) == Some(&number)
+        && ledger.end()
         && let Err(e) = ledger.save(w)
     {
-        // Compared once more the next time, no harm.
         tracing::warn!(op = "cull_session", error = %e.log_text(), "could not note that all is done");
     }
 }

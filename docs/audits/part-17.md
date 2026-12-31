@@ -336,7 +336,7 @@ is no longer so.*
 | Two windows: the folder let go of was refused for an instant | a test that failed 15 times in 60 | Let go of before the answer |
 | Counting all photos several times a frame: over 60 ms a decision with 10,000 | 10,000 photos | 28 ms; with 2,000, 13 ms before and less now |
 | A full drive was told as `write .imai-tmp-…: os error 28`; a pulled one as a session "changed since" | small disk | In plain words |
-| *Made and mended during this work*: the output folder chosen again while open had two writers for an instant, and later saves were refused | the drive test | The first ends before the second begins; test |
+| *Made and mended during this work*: the output folder chosen again while open had two writers for an instant, and later saves were refused | the drive test | The first ends before the second begins, also when it is chosen twice at once (found on Windows by the build); only the writer in charge closes the record; test (failed 13 times in 60 before, 0 now) |
 
 **Result**: 400 kills in 16 sequences. No original changed, no file under its own name was ever incomplete, no keeper was missing, and what
 was lost of the decisions was at most 0.4 seconds old. Forty random sequences of 900 keys and clicks, each for culling and for

@@ -340,6 +340,10 @@ fn the_same_output_chosen_again_goes_on_saving() {
     let ctx = h.ctx.clone();
     for i in 0..8 {
         h.state_mut().start_save(&ctx, &out);
+        if i % 3 == 0 {
+            // Twice at once.
+            h.state_mut().start_save(&ctx, &out);
+        }
         if i % 2 == 0 {
             pump(&mut h, |h| {
                 !h.state().viewer.as_ref().unwrap().cull.is_attaching()
