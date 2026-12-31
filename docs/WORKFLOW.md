@@ -22,7 +22,8 @@ every photo decided ──▶ keepers saved ──▶ "Done", Field Notes ──
 ```
 
 It waits a moment and a half, as the last decision may be taken back; it runs once a folder; Autopick's
-choices end a cull only with Save keepers. Those Imai is not sure of go to `To name`, and what the
+choices end a cull only with Save keepers. Those Imai is not sure of go to `To name` in the folder of
+what they seem to be, and what the
 user names in the Names window afterwards is sorted when it is closed. A save that went wrong is
 shown before anything else.
 
@@ -149,7 +150,8 @@ the first, or search another name. Each choice goes on to the next moment that n
 and photos that look like it get the same name first, now and in later folders.
 **Sort into folders** then moves Imai's copies into `Picks/Birds/<species>` or
 `Picks/Mammals/<species>`, every other animal into `Picks/Others` (`Picks/Others/<your name>` if you
-typed one), and those still to check into `Picks/To name`; **Undo sorting** puts
+typed one), and those still to check into `To name` in the one they seem to belong in (`Picks/Birds/To name`).
+So a sorted shoot has three folders, `Birds`, `Mammals` and `Others`, and folders left empty go; **Undo sorting** puts
 them back.
 
 ## 3c. Sort by species (Part 17; the owner's steps of 30 December 2026)
@@ -162,7 +164,7 @@ copied whole to the keepers folder, once the user says so; the folder itself is 
    (`imai_id::reserves`, `imai_id::places`). The answer is shown as Imai understood it, with others it may be,
    before anything is named. It decides how much each species counts: 1 if recorded in the country, ¼ if
    in a country within 800 km, 1/20 otherwise.
-2. **Naming.** The sure ones go to their species folders, the others to `To name`.
+2. **Naming.** The sure ones go to their species folders, the others to `To name` beside them.
 3. **The ones left**, by the user or an AI.
 4. **Each species looked over**, all its photos beside each other. Right: accepted together (Enter). Wrong
    ones are marked and given their name, one file at a time or several; the rest of their burst keeps its.

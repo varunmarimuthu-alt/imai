@@ -82,14 +82,23 @@ fn look(a: &Assessed) -> Look {
 }
 
 impl Viewer {
-    /// Photos picked, and photos picked or rejected.
+    /// Photos picked, and photos picked or rejected. Asked for many times a frame, so counted
+    /// only when marks or the photos change.
     pub fn decided(&self) -> (usize, usize) {
+        let key = (self.cull.generation, self.lib.photos.len(), self.ready);
+        if let Some((k, n)) = self.decided.get()
+            && k == key
+        {
+            return n;
+        }
         let photos = self.lib.photos.iter();
-        photos
+        let n = photos
             .filter_map(|p| self.cull.decision(p))
             .fold((0, 0), |n, d| {
                 (n.0 + usize::from(d == Decision::Pick), n.1 + 1)
-            })
+            });
+        self.decided.set(Some((key, n)));
+        n
     }
 
     /// Every decided photo once they are all measured (in the background, for their scores),
@@ -113,11 +122,21 @@ impl Viewer {
         }
     }
 
-    /// Photos decided by Autopick.
+    /// Photos decided by Autopick. Counted again only when marks or its choices change.
     pub fn autopicked(&self) -> usize {
-        (0..self.lib.photos.len())
-            .filter(|&i| self.is_auto(i))
-            .count()
+        if self.notes.autos() == 0 {
+            return 0;
+        }
+        let photos = self.lib.photos.len();
+        let key = (self.cull.generation, photos, self.notes.autos());
+        if let Some((k, n)) = self.autopicked.get()
+            && k == key
+        {
+            return n;
+        }
+        let n = (0..photos).filter(|&i| self.is_auto(i)).count();
+        self.autopicked.set(Some((key, n)));
+        n
     }
 
     fn notes_job(&self, i: usize, raw: bool) -> Option<Job> {

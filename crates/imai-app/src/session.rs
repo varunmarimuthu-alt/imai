@@ -500,6 +500,16 @@ impl Cull {
         repaint: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
         let out = output.to_path_buf();
+        // The folder that is open already, chosen again: its writer ends first (waited for in
+        // `attach_to`), as two would each find the session file changed by the other.
+        if self.saving.is_none()
+            && self
+                .worker
+                .as_ref()
+                .is_some_and(|w| one_folder(w.output(), output))
+        {
+            self.close_worker();
+        }
         self.attach_to(input, repaint, move || {
             if must_exist && !out.is_dir() {
                 Err(unavailable(&out))
@@ -621,7 +631,7 @@ impl Cull {
                 ids.extend(doc.photos.keys().cloned());
                 self.unsent.extend(ids);
                 self.flush(photos);
-                self.sync_pointer();
+                self.dirty = true;
                 self.generation += 1;
                 tracing::info!(
                     op = "cull_output",
@@ -746,18 +756,12 @@ impl Cull {
             }
             self.unsent.push(id);
         }
-        self.sync_pointer();
         if self.worker.is_some() {
             self.flush(photos);
         } else if changes.iter().any(|c| c.after.decision.is_some()) {
             self.needs_output = true;
         }
         true
-    }
-
-    fn sync_pointer(&mut self) {
-        self.pointer.marks = self.book.entries().clone();
-        self.dirty = true;
     }
 
     /// Sends unsent marks to the writer.
@@ -1041,7 +1045,8 @@ impl Cull {
     }
 
     /// The record as JSON.
-    pub fn pointer_json(&self) -> Vec<u8> {
+    pub fn pointer_json(&mut self) -> Vec<u8> {
+        self.pointer.marks.clone_from(self.book.entries());
         serde_json::to_vec(&self.pointer).unwrap_or_default()
     }
 
@@ -1067,6 +1072,15 @@ fn unavailable(dir: &Path) -> Unavailable {
         log: "the output folder is not available".to_owned(),
     };
     (dir.to_path_buf(), e)
+}
+
+/// Whether two paths are written alike, but for capitals: then they may be one folder.
+fn one_folder(a: &Path, b: &Path) -> bool {
+    let plain = |p: &Path| {
+        let p: PathBuf = p.components().collect();
+        p.to_string_lossy().to_lowercase()
+    };
+    plain(a) == plain(b)
 }
 
 /// Writers that are finishing after their folder was closed or another output chosen.
@@ -1106,7 +1120,8 @@ mod closers {
     pub(super) fn wait_for(output: &Path) {
         let mine: Vec<JoinHandle<()>> = match CLOSING.lock() {
             Ok(mut c) => {
-                let (m, rest): (Vec<_>, Vec<_>) = c.drain(..).partition(|(p, _)| p == output);
+                let (m, rest): (Vec<_>, Vec<_>) =
+                    c.drain(..).partition(|(p, _)| super::one_folder(p, output));
                 *c = rest;
                 m.into_iter().map(|(_, h)| h).collect()
             }

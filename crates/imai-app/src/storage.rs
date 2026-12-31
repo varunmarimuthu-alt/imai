@@ -160,11 +160,14 @@ impl Store {
                             }
                             let stem = name.trim_end_matches(".json");
                             let got = lock(&root.join("sessions"), &format!("{stem}.lock"));
-                            let _ = reply.send(got.is_ok());
-                            // Refused, the window goes on with the folder it has.
+                            let taken = got.is_ok();
+                            // Refused, the window goes on with the folder it has. The one
+                            // before is let go of before the answer: another window may be
+                            // waiting for it.
                             if let Ok(file) = got {
                                 folder = Some((name, file));
                             }
+                            let _ = reply.send(taken);
                         }
                         Msg::Write { sub, name, bytes } => {
                             let dir = sub.map_or_else(|| root.clone(), |s| root.join(s));

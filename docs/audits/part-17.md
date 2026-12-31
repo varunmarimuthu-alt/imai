@@ -316,3 +316,36 @@ burst, a second window, a writer that ends in the middle of a save.
 - Pasting into the released Windows program: it needs the real clipboard. That the window is built with it is
   tested.
 - How many more names are right with the place known: the first real sort after this will show it.
+
+### Three folders, and a stress test (31 December, asked for by the owner)
+
+**Three folders.** `Picks` holds `Birds`, `Mammals` and `Others`, with the species inside; what still needs a name is in
+`To name` inside one of them. Folders Imai's copies have left are removed if empty (`GuardedWriter::tidy_empty`): only
+inside `Picks/` or `Rejects/`, only by a call the system refuses for a folder with anything in it. An `.xmp` still goes
+beside a photo with stars or a label, as that is how an editor hears of them. *Part 7's note that emptied folders stay
+is no longer so.*
+
+**New tests**: `imai-app/tests/killed.rs` (Imai killed again and again, in CI), `imai-app/tests/stress.rs` (by hand:
+10,000 photos; a full drive; a drive pulled out), four in `imai-cull/tests/audit_sorting.rs`, one in `cull_e2e.rs`.
+
+| Found | How | Now |
+| --- | --- | --- |
+| Killed after a copy was removed or moved and before that was written down, the record said a copy was there: a photo picked again was **never copied, and nothing was said** | killed at random | The session file says when Imai is at work (`open_since`); left there, folder and record are compared (`Ledger::recover`) |
+| A save is recorded every 25 photos: copies made since were taken for the user's own, so sorting made second ones | read | Known by the checksum list, which now tells "found" from made |
+| Killed in the middle of a move, a copy kept both names, and later got a third, `-2` | killed at random | One name goes, only if both are proven to be one file |
+| Two windows: the folder let go of was refused for an instant | a test that failed 15 times in 60 | Let go of before the answer |
+| Counting all photos several times a frame: over 60 ms a decision with 10,000 | 10,000 photos | 28 ms; with 2,000, 13 ms before and less now |
+| A full drive was told as `write .imai-tmp-…: os error 28`; a pulled one as a session "changed since" | small disk | In plain words |
+| *Made and mended during this work*: the output folder chosen again while open had two writers for an instant, and later saves were refused | the drive test | The first ends before the second begins; test |
+
+**Result**: 400 kills in 16 sequences. No original changed, no file under its own name was ever incomplete, no keeper was missing, and what
+was lost of the decisions was at most 0.4 seconds old. Forty random sequences of 900 keys and clicks, each for culling and for
+sorting: no failure.
+
+**Left as it is**
+
+- Killed in the moment between a copy getting its name and the line in the checksum list, that one photo may keep a second
+  copy: Imai cannot prove it is its own, so it does not touch it. Seen 4 times in 400.
+- After a crash, a keeper the user has taken out of the folder in the meantime is copied again. After a normal end it is not.
+- Not tested: a real power cut on a real drive (the system's own cache is not lost when a program is killed), and large
+  folders of full-size RAW files (the 10,000 were small ones).

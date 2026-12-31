@@ -141,7 +141,7 @@ fn saved_told_and_sorted_without_asking_for_each_step() {
         "{sorted:?}"
     );
     assert!(
-        sorted.contains(&"Picks/To name/DSC_0002.JPG".to_owned()),
+        sorted.contains(&"Picks/Birds/To name/DSC_0002.JPG".to_owned()),
         "{sorted:?}"
     );
     assert_eq!(sorted.len(), 3);

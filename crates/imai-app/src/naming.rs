@@ -91,7 +91,8 @@ impl Name {
     }
 }
 
-/// The folder of picks that still need a name.
+/// The folder of picks that still need a name, inside that of what they seem to be: a sorted
+/// shoot has three folders, `Birds`, `Mammals` and `Others`, and no fourth.
 pub const TO_NAME: &str = "To name";
 
 impl Name {
@@ -101,10 +102,18 @@ impl Name {
         if self.group == OTHERS.0 {
             return Some(OTHERS.1.into());
         }
-        let group = Group::from_key(&self.group)
+        Some(format!(
+            "{}/{}",
+            self.kind(),
+            workflow::safe_name(&self.text())?
+        ))
+    }
+
+    /// Which of the three folders it belongs in: "Birds", "Mammals" or "Others".
+    pub fn kind(&self) -> &'static str {
+        Group::from_key(&self.group)
             .filter(|g| Group::NAMED.contains(g))
-            .map_or(OTHERS.1, Group::name);
-        Some(format!("{group}/{}", workflow::safe_name(&self.text())?))
+            .map_or(OTHERS.1, Group::name)
     }
 }
 
@@ -189,11 +198,18 @@ impl Entry {
         })
     }
 
-    /// Its folder inside `Picks/`; those still to check share one.
+    /// Its folder inside `Picks/`; those still to check share one in each of the three.
     pub fn folder(&self) -> String {
         self.name()
             .and_then(Name::folder)
-            .unwrap_or_else(|| TO_NAME.to_owned())
+            .unwrap_or_else(|| format!("{}/{TO_NAME}", self.kind()))
+    }
+
+    /// "Birds", "Mammals" or "Others": by its name, or by what it is most likely to be.
+    pub fn kind(&self) -> &'static str {
+        self.name()
+            .or_else(|| self.guesses.first().map(|g| &g.name))
+            .map_or(OTHERS.1, Name::kind)
     }
 
     /// Puts a name the user has given a photo like this one first.
@@ -1365,7 +1381,7 @@ mod tests {
         assert_eq!(typed("Tree frog").unwrap(), "Others/Tree frog");
         assert_eq!(typed("../../etc: x").unwrap(), "Others/etc x");
         assert_eq!(Name::typed("???"), None);
-        assert_eq!(entry(Outcome::Check, "Pitta").folder(), TO_NAME);
+        assert_eq!(entry(Outcome::Check, "Pitta").folder(), "Birds/To name");
         assert_eq!(entry(Outcome::Sure, "Pitta").folder(), "Birds/Pitta");
     }
 

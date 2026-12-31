@@ -20,6 +20,7 @@
 //!   computer's memory, and only a matching hash is published. A file under its final name
 //!   therefore always means verified ([`CopyReceipt`]).
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
@@ -122,7 +123,19 @@ impl CullError {
                 "{} is being used for this cull; rename it when the cull is done",
                 name(p)
             ),
-            Self::Io { op, path, source } => format!("{op} {}: {source}", name(path)),
+            Self::Io { op, path, source } => match source.kind() {
+                // Also shown to the user: what to do about it, not which system call it was.
+                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+                    "the drive is full. Make room, then save the keepers again".to_owned()
+                }
+                io::ErrorKind::NotFound if op.starts_with("create") => {
+                    "the keepers folder is not there now. Connect its drive, then save the keepers \
+                     again"
+                        .to_owned()
+                }
+                io::ErrorKind::ReadOnlyFilesystem => "the drive is write-protected".to_owned(),
+                _ => format!("{op} {}: {source}", name(path)),
+            },
         }
     }
 }
@@ -519,7 +532,12 @@ impl GuardedWriter {
                 csv_field(&rel),
                 r.bytes,
                 r.hash_hex(),
-                r.verified.as_str()
+                if r.status == CopyStatus::AlreadySaved {
+                    // It was there before: checked, but not made by Imai.
+                    "found"
+                } else {
+                    r.verified.as_str()
+                }
             );
         }
         let new = before.is_none();
@@ -550,6 +568,85 @@ impl GuardedWriter {
             .and_then(|()| file.sync_all())
             .map_err(io_err("write", &path))?;
         Ok(path)
+    }
+
+    /// What the checksum list says Imai itself put in the output folder at `since` or later
+    /// (`YYYY-MM-DDTHH:MM:SSZ`): size and hash by path, the last line of each path.
+    pub fn made_since(&self, since: &str) -> HashMap<String, (u64, u128)> {
+        let text = fs::read(self.output.join(CHECKSUM_FILE)).unwrap_or_default();
+        let mut made = HashMap::new();
+        for line in String::from_utf8_lossy(&text).lines() {
+            // From the end: only the path can hold commas.
+            let mut f = line.rsplitn(5, ',');
+            let (Some(at), Some(how), Some(hash), Some(bytes), Some(path)) =
+                (f.next(), f.next(), f.next(), f.next(), f.next())
+            else {
+                continue;
+            };
+            let path = path
+                .strip_prefix('"')
+                .and_then(|p| p.strip_suffix('"'))
+                .map_or_else(|| path.to_owned(), |p| p.replace("\"\"", "\""));
+            let (Ok(bytes), Ok(hash)) = (bytes.parse(), u128::from_str_radix(hash, 16)) else {
+                continue;
+            };
+            if how == "found" || at < since {
+                made.remove(&path);
+            } else {
+                made.insert(path, (bytes, hash));
+            }
+        }
+        made
+    }
+
+    /// Every plain file in the folder `top` of the output and the folders in it, with its size:
+    /// the path as recorded (`/`-separated). Links, mount points and temporary files are left out.
+    pub fn files_in(&self, top: &str) -> Vec<(String, u64)> {
+        let mut out = Vec::new();
+        let input_id = file_id(&self.input).ok();
+        let mut stack = vec![top.to_owned()];
+        while let Some(dir) = stack.pop() {
+            let path = self.output.join(&dir);
+            let safe = fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_dir())
+                && fs::canonicalize(&path)
+                    .is_ok_and(|r| self.check_folder(&r, input_id.as_ref()).is_ok());
+            let Some(read) = safe.then(|| fs::read_dir(&path).ok()).flatten() else {
+                continue;
+            };
+            for e in read.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let Ok(m) = e.metadata() else { continue };
+                if m.file_type().is_dir() {
+                    stack.push(format!("{dir}/{name}"));
+                } else if m.file_type().is_file() && !name.starts_with(".imai-tmp-") {
+                    out.push((format!("{dir}/{name}"), m.len()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Takes the name `second` from a file that is also at `own`, one of Imai's own copies: what
+    /// is left when Imai is killed in the middle of [`Self::move_own`]. The file itself stays,
+    /// under its other name. Returns whether it was done.
+    pub fn drop_second_name(&self, own: &Path, second: &Path) -> bool {
+        let at = |p: &Path| -> Option<PathBuf> {
+            let (dir, name) = split_destination(p).ok()?;
+            let path = self.existing_dir(&dir).ok()??.join(name);
+            let plain = fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file());
+            plain.then_some(path)
+        };
+        let (Some(a), Some(b)) = (at(own), at(second)) else {
+            return false;
+        };
+        let two = same_file::is_same_file(&a, &b).unwrap_or(false) && has_two_names(&a, &b);
+        if !two || fs::remove_file(&b).is_err() {
+            return false;
+        }
+        if let Some(dir) = b.parent() {
+            sync_dir(dir);
+        }
+        true
     }
 
     /// Writes `bytes` to one of Imai's own files at `dest` (the session record, an XMP sidecar
@@ -683,12 +780,11 @@ impl GuardedWriter {
         let target = to_dir.join(&to_name);
         if let Ok(there) = fs::symlink_metadata(&target) {
             let same = there.file_type().is_file()
-                && file_id(&source).map_err(io_err("inspect", &source))?
-                    == file_id(&target).map_err(io_err("inspect", &target))?;
+                && same_file::is_same_file(&source, &target).map_err(io_err("inspect", &source))?;
             if !same {
                 return Err(CullError::Exists(target));
             }
-            if same_plain_file(None, &m) {
+            if !has_two_names(&source, &target) {
                 // One name, spelled two ways.
                 return Ok(());
             }
@@ -720,6 +816,34 @@ impl GuardedWriter {
         }
         sync_dir(&from_dir);
         Ok(())
+    }
+
+    /// Removes the folder `dir` (relative to the output root) if nothing at all is in it, then the
+    /// one it was in if that is empty now, and so on; the first level (`Picks/`) always stays.
+    /// For folders Imai's own copies have just left. A folder with anything in it, hidden files
+    /// included, a link, and anything outside the output are left alone: the system itself
+    /// refuses to remove a folder that is not empty, so no file can be lost.
+    pub fn tidy_empty(&self, dir: &Path) {
+        // Checked like a file in it would be.
+        let Ok((mut parts, _)) = split_destination(&dir.join("x")) else {
+            return;
+        };
+        while parts.len() > 1 {
+            let Some(name) = parts.pop() else { return };
+            let Ok(Some(parent)) = self.existing_dir(&parts) else {
+                return;
+            };
+            let folder = parent.join(name);
+            let real = fs::symlink_metadata(&folder).is_ok_and(|m| m.file_type().is_dir());
+            let input_id = file_id(&self.input).ok();
+            let ours = real
+                && fs::canonicalize(&folder)
+                    .is_ok_and(|r| self.check_folder(&r, input_id.as_ref()).is_ok());
+            if !ours || fs::remove_dir(&folder).is_err() {
+                return;
+            }
+            sync_dir(&parent);
+        }
     }
 
     /// Whether two paths (relative to the output root) are one existing file: a folder under
@@ -1176,6 +1300,20 @@ fn same_plain_file(_before: Option<&fs::Metadata>, _opened: &fs::Metadata) -> bo
     true
 }
 
+/// Whether `a` and `b`, which are one file, are two names of it, so that one can go: not one name
+/// spelled in two ways, on a card or a drive that does not tell capitals apart. In doubt, no.
+#[cfg(unix)]
+fn has_two_names(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    a != b && fs::symlink_metadata(a).is_ok_and(|m| m.nlink() > 1)
+}
+
+#[cfg(not(unix))]
+fn has_two_names(a: &Path, b: &Path) -> bool {
+    // The names as they are on the drive, capitals and all.
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a != b)
+}
+
 /// `dir/DSC_1.NEF` → `dir/DSC_1-n.NEF`.
 pub fn numbered(dest: &Path, n: u32) -> PathBuf {
     let stem = dest.file_stem().map(|s| s.to_string_lossy().into_owned());
@@ -1206,7 +1344,7 @@ fn csv_field(s: &str) -> String {
 }
 
 /// The current UTC time as `YYYY-MM-DDTHH:MM:SSZ`.
-fn utc_now() -> String {
+pub(crate) fn utc_now() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());

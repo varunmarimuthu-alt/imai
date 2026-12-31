@@ -415,6 +415,34 @@ fn play(sort: bool) {
             "seed {seed}, {name}: {there:?}\n{tail}"
         );
     }
+    // Folders that sorting emptied are gone, and what is sorted is in one of the three.
+    let mut stack = vec![kept_in.join("Picks")];
+    while let Some(d) = stack.pop() {
+        let inside: Vec<_> = std::fs::read_dir(&d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        let top = d.ends_with("Picks");
+        assert!(
+            top || !inside.is_empty(),
+            "seed {seed}: {} is empty",
+            d.display()
+        );
+        stack.extend(
+            inside
+                .iter()
+                .map(std::fs::DirEntry::path)
+                .filter(|p| p.is_dir()),
+        );
+    }
+    for folder in folders.values() {
+        let kind = folder.split('/').next().unwrap();
+        assert!(
+            ["Birds", "Mammals", "Others"].contains(&kind),
+            "seed {seed}: {folder}"
+        );
+    }
     for (id, folder) in &folders {
         let name = id.split('|').next().unwrap();
         if picks.contains(name) {

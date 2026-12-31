@@ -75,6 +75,9 @@ pub const PANELS: [(&str, &str); 3] = [
     ("close-up", "Close-up"),
 ];
 
+/// Something counted among all photos, and what it was counted from: again only when that changes.
+type Counted<K, N> = std::cell::Cell<Option<(K, N)>>;
+
 /// An opened folder in the viewer.
 // Independent view and progress flags, each shown or tested on its own.
 #[allow(clippy::struct_excessive_bools)]
@@ -115,6 +118,10 @@ pub struct Viewer {
     pub(crate) is_hovered: bool,
     /// Toolbar counts and what they were computed from.
     counts: (Option<(u64, Filter, usize, bool)>, session::Counts),
+    /// Photos Autopick decided, and what that was counted from.
+    autopicked: Counted<(u64, usize, usize), usize>,
+    /// Photos picked, and decided, and what that was counted from.
+    decided: Counted<(u64, usize, bool), (usize, usize)>,
     /// Loupe zoom.
     pub zoom: Zoom,
     /// Space held: 100 % at the focus point.
@@ -390,6 +397,8 @@ impl Viewer {
             order: Vec::new(),
             order_key: None,
             counts: (None, session::Counts::default()),
+            decided: std::cell::Cell::new(None),
+            autopicked: std::cell::Cell::new(None),
             loupe_area: None,
             mouse_culls: false,
             clicked: None,
@@ -755,8 +764,10 @@ impl Viewer {
             self.note_decision(first);
         }
         let name = self.name_of(cur);
-        let all = self.all_photos();
-        self.apply_edits(vec![(k, edit)], &all);
+        // This one is all the writer has to hear of: a list of ten thousand for each decision
+        // would be felt.
+        let one: Vec<_> = self.current().cloned().into_iter().collect();
+        self.apply_edits(vec![(k, edit)], &one);
         if let Edit::Decide(Some(d)) = edit {
             self.flash_decision(d, &name);
         }

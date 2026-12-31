@@ -326,3 +326,44 @@ fn a_full_cull_of_500_files_end_to_end() {
         .collect();
     assert_eq!(after, expected, "reopening changed the output");
 }
+
+/// The folder that is open already, chosen again and again: its writers do not get in each
+/// other's way, and closing leaves the record closed.
+#[test]
+fn the_same_output_chosen_again_goes_on_saving() {
+    let f = make_folder(12);
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("Out");
+    std::fs::create_dir(&out).unwrap();
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    let ctx = h.ctx.clone();
+    for i in 0..8 {
+        h.state_mut().start_save(&ctx, &out);
+        if i % 2 == 0 {
+            pump(&mut h, |h| {
+                !h.state().viewer.as_ref().unwrap().cull.is_attaching()
+            });
+        }
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        v.go(i);
+        v.decide(Some(Decision::Pick), false);
+        h.step();
+    }
+    pump(&mut h, |h| {
+        !h.state().viewer.as_ref().unwrap().cull.is_attaching()
+    });
+    h.state_mut().wait_writes(Duration::from_secs(30));
+    h.step();
+    let failures = &h.state().viewer.as_ref().unwrap().cull.failures;
+    assert_eq!(*failures, Vec::<String>::new());
+    assert_eq!(std::fs::read_dir(out.join("Picks")).unwrap().count(), 8);
+    let record = || {
+        let doc = imai_cull::ledger::SessionDoc::load(&out).unwrap();
+        doc.unwrap().0
+    };
+    assert!(record().open_since.is_some(), "in the middle of it");
+    h.state_mut().finish();
+    let doc = record();
+    assert_eq!((&doc.open_since, doc.entries().len()), (&None, 8));
+}

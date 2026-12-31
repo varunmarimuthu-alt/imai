@@ -420,7 +420,9 @@ fn choose_name(
             }
             if ui
                 .button("I do not know")
-                .on_hover_text("They go to “To name”, to be named later or by an AI")
+                .on_hover_text(
+                    "They go to “To name” in the same folder, to be named later or by an AI",
+                )
                 .clicked()
             {
                 *act = Some(Act::Move(None));

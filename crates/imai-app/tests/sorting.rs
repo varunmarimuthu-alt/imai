@@ -144,7 +144,7 @@ fn a_folder_nobody_culled_is_sorted_looked_over_and_taken_up_again() {
     let out = out.path();
     let all = sorted(&out);
     assert_eq!(all[ROBIN].len(), 5, "{all:?}");
-    assert_eq!(all["Picks/To name"], ["DSC_0006"]);
+    assert_eq!(all["Picks/Birds/To name"], ["DSC_0006"]);
 
     // Later: Imai is closed and the keepers' own folder is chosen. It goes on there.
     h.get_by_label("Go on later").click();
@@ -261,7 +261,11 @@ fn a_wrong_photo_can_be_left_to_name_and_the_rest_of_its_burst_keeps_its_name() 
     assert_eq!(h.state_mut().sorting(), Some(Sorting::ToName(2)));
     let out = std::fs::read_dir(&home).unwrap().next().unwrap().unwrap();
     let all = sorted(&out.path());
-    assert_eq!(all["Picks/To name"], ["DSC_0002", "DSC_0006"], "{all:?}");
+    assert_eq!(
+        all["Picks/Birds/To name"],
+        ["DSC_0002", "DSC_0006"],
+        "{all:?}"
+    );
     // Named again, Imai is as sure of it as before. The user said no: it stays with them.
     let ctx = h.ctx.clone();
     h.state_mut().name_picks(&ctx, true);
@@ -582,6 +586,84 @@ fn naming_stopped_half_way_goes_on_by_itself_with_the_rest() {
     let all = sorted(&out.path());
     assert_eq!(all["Picks/Others/Tree frog"].len(), 3, "{all:?}");
     assert_eq!(all[ROBIN].len(), 2, "{all:?}");
-    assert_eq!(all["Picks/To name"].len(), 1, "{all:?}");
+    assert_eq!(all["Picks/Birds/To name"].len(), 1, "{all:?}");
     h.state_mut().finish();
+}
+
+/// The folders in `Picks`, and any folder anywhere under it with nothing in it.
+fn folders_in(picks: &Path) -> (Vec<String>, Vec<PathBuf>) {
+    fn empties(at: &Path, all: &mut Vec<PathBuf>) {
+        let inside: Vec<_> = std::fs::read_dir(at).unwrap().flatten().collect();
+        if inside.is_empty() {
+            all.push(at.to_path_buf());
+        }
+        for e in inside.iter().filter(|e| e.path().is_dir()) {
+            empties(&e.path(), all);
+        }
+    }
+    let mut top: Vec<String> = std::fs::read_dir(picks)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    top.sort();
+    let mut none = Vec::new();
+    empties(picks, &mut none);
+    (top, none)
+}
+
+#[test]
+fn a_sorted_shoot_has_three_folders_and_the_last_page_says_what_is_in_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = folder(tmp.path(), "Mara");
+    let home = tmp.path().join("Keepers");
+    std::fs::create_dir(&home).unwrap();
+    let before = snapshot(&root);
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = app(None, settings.path(), &home);
+    h.state_mut().sort_folder(root.clone());
+    pump(&mut h, |h| at(h, Step::Ask));
+    two(&mut h);
+    h.get_by_label("Start sorting").click();
+    pump(&mut h, |h| at(h, Step::Sorted));
+    two(&mut h);
+    h.get_by_label("Birds: 6 photos, 1 species, 1 to name");
+    h.get_by_label("Mammals: none");
+    h.get_by_label("Others: none");
+    let out = std::fs::read_dir(&home).unwrap().next().unwrap().unwrap();
+    let picks = out.path().join("Picks");
+    assert_eq!(folders_in(&picks), (vec!["Birds".to_owned()], vec![]));
+    // One is a lion, and what could not be told is a frog.
+    let lion = Name {
+        group: "mammals".into(),
+        common: "Lion".into(),
+        scientific: "Panthera leo".into(),
+        shared_name: false,
+    };
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    let rows = v.name_rows();
+    let first = rows[0].ids.clone();
+    let left = v.unnamed_rows()[0];
+    let last = rows[left].ids.clone();
+    v.names.confirm(&first, Some(lion));
+    v.names.confirm(&last, Name::typed("Tree frog"));
+    assert!(v.sort_named());
+    pump(&mut h, |h| !h.state().is_saving());
+    h.state_mut().wait_writes(Duration::from_mins(1));
+    two(&mut h);
+    h.key_press(Key::Escape);
+    two(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().sort_keepers(&ctx);
+    pump(&mut h, |h| at(h, Step::Sorted));
+    two(&mut h);
+    h.get_by_label("Mammals: 3 photos, 1 species");
+    h.get_by_label("Others: 1 photo");
+    let three = ["Birds", "Mammals", "Others"].map(str::to_owned).to_vec();
+    assert_eq!(folders_in(&picks), (three, vec![]));
+    let all = sorted(&out.path());
+    assert_eq!(all["Picks/Mammals/Lion"].len(), 3, "{all:?}");
+    assert_eq!(all["Picks/Others/Tree frog"].len(), 1, "{all:?}");
+    h.state_mut().finish();
+    assert_eq!(snapshot(&root), before);
 }

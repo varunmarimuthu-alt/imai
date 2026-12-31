@@ -22,6 +22,8 @@ xxhash-rust.workspace = true
 quick-xml.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Whether two names are one file, on Windows too (already used by others in the tree).
+same-file = "1.0.6"
 
 # Linux: drop a copy's cached pages before the verifying read (posix_fadvise), see writer.rs.
 [target.'cfg(target_os = "linux")'.dependencies]

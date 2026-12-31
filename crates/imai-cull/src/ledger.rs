@@ -220,6 +220,10 @@ pub struct SessionDoc {
     /// the removal failed): kept so a later reconcile can try again or report them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub orphans: Vec<OwnFile>,
+    /// Since when Imai has been changing the folder; taken out when it is done. Still there when
+    /// the file is read again: Imai was stopped in the middle ([`Ledger::recover`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_since: Option<String>,
 }
 
 /// Why a session file could not be opened.
@@ -247,6 +251,7 @@ impl SessionDoc {
             settings,
             photos: BTreeMap::new(),
             orphans: Vec::new(),
+            open_since: None,
         }
     }
 
@@ -442,6 +447,20 @@ pub struct Ledger {
     doc: SessionDoc,
     /// Hash of the session file on disk, as last written or read (`None`: no file yet).
     on_disk: Option<u128>,
+    /// Copies Imai made before it was stopped, whether the session knows them or not: size and
+    /// hash by path. Empty unless it was.
+    made: std::collections::HashMap<String, (u64, u128)>,
+}
+
+/// What [`Ledger::recover`] put right.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Recovered {
+    /// Copies found under the place they had been moved to.
+    pub moved: usize,
+    /// Copies that are not there, so they are made again where they are wanted.
+    pub gone: usize,
+    /// Copies that had two names, of which one went.
+    pub twice: usize,
 }
 
 impl Ledger {
@@ -457,11 +476,13 @@ impl Ledger {
                 Self {
                     doc,
                     on_disk: Some(hash),
+                    made: std::collections::HashMap::new(),
                 }
             }
             None => Self {
                 doc: SessionDoc::new(settings),
                 on_disk: None,
+                made: std::collections::HashMap::new(),
             },
         })
     }
@@ -469,6 +490,89 @@ impl Ledger {
     /// The session document.
     pub fn doc(&self) -> &SessionDoc {
         &self.doc
+    }
+
+    /// Before the first change to the output folder: says so in the session file, for
+    /// [`Self::recover`]. Returns whether the file is to be saved.
+    pub fn begin(&mut self) -> bool {
+        let new = self.doc.open_since.is_none();
+        if new {
+            self.doc.open_since = Some(crate::writer::utc_now());
+        }
+        new
+    }
+
+    /// Everything is done and recorded. Returns whether the file is to be saved.
+    pub fn end(&mut self) -> bool {
+        self.doc.open_since.take().is_some()
+    }
+
+    /// If Imai was stopped in the middle (killed, or the power went), the session may be older
+    /// than the folder: compares the two. A copy that was moved is found again; one that is not
+    /// there is no longer recorded, so it is made again where it is wanted, instead of a keeper
+    /// missing without a word; one with two names keeps the recorded one. Does nothing otherwise:
+    /// what the user takes out of the folder is not put back.
+    pub fn recover(&mut self, w: &GuardedWriter) -> Recovered {
+        let mut done = Recovered::default();
+        let Some(since) = self.doc.open_since.clone() else {
+            return done;
+        };
+        self.made = w.made_since(&since);
+        let recorded: std::collections::HashSet<&str> = self
+            .doc
+            .photos
+            .values()
+            .flat_map(|p| &p.files)
+            .chain(&self.doc.orphans)
+            .map(|f| f.dest.as_str())
+            .collect();
+        // Files the session does not know, by size.
+        let mut loose: std::collections::HashMap<u64, Vec<String>> =
+            std::collections::HashMap::new();
+        for bin in [Bin::Picks, Bin::Rejects] {
+            for (path, bytes) in w.files_in(bin.dir()) {
+                if !recorded.contains(path.as_str()) {
+                    loose.entry(bytes).or_default().push(path);
+                }
+            }
+        }
+        let root = w.output_root();
+        for (id, p) in &mut self.doc.photos {
+            let rel = id.rsplit_once('|').map_or(id.as_str(), |x| x.0).to_owned();
+            p.files.retain_mut(|f| {
+                if f.found || !in_bins(&f.dest) {
+                    return true;
+                }
+                let unknown = loose.entry(f.bytes).or_default();
+                let gone = std::fs::symlink_metadata(root.join(&f.dest))
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                if !gone {
+                    unknown.retain(|other| {
+                        let second = same_name(&f.dest, other)
+                            && w.drop_second_name(Path::new(&f.dest), Path::new(other));
+                        done.twice += usize::from(second);
+                        if second && let Some(left) = Path::new(other).parent() {
+                            w.tidy_empty(left);
+                        }
+                        !second
+                    });
+                    return true;
+                }
+                let found = unknown.iter().position(|other| {
+                    same_name(&f.dest, other)
+                        && crate::writer::hash_file(&root.join(other)).ok() == f.hash()
+                });
+                let Some(at) = found.map(|i| unknown.swap_remove(i)) else {
+                    done.gone += 1;
+                    return false;
+                };
+                (f.bin, f.folder) = place_of(&at, &rel);
+                f.dest = at;
+                done.moved += 1;
+                true
+            });
+        }
+        done
     }
 
     /// Whether there is anything to do for a photo: it has marks, or copies, or had them.
@@ -631,6 +735,7 @@ impl Ledger {
                 );
             }
         }
+        self.claim(&mut files);
         // Earlier copies elsewhere (or all, if unmarked): only once the photo is safely
         // in its new bin. If that copy failed, the earlier one stays.
         let placed = want
@@ -677,6 +782,14 @@ impl Ledger {
             });
         }
         events
+    }
+
+    /// Copies made just before Imai was stopped, and never recorded, are its own after all.
+    fn claim(&self, files: &mut [OwnFile]) {
+        for f in files.iter_mut().filter(|f| f.found) {
+            let made = self.made.get(&f.dest);
+            f.found = made.is_none_or(|&(bytes, hash)| bytes != f.bytes || Some(hash) != f.hash());
+        }
     }
 
     /// Before a photo goes to another folder of its bin: moves Imai's copies there, unless the
@@ -751,6 +864,9 @@ impl Ledger {
     /// # Errors
     /// Any [`CullError`]: [`CullError::NotOwn`] if someone else changed the file since.
     pub fn save(&mut self, w: &GuardedWriter) -> Result<(), CullError> {
+        // A drive that was pulled out: not a session somebody changed.
+        std::fs::symlink_metadata(w.output_root())
+            .map_err(crate::writer::io_err("create", w.output_root()))?;
         let sorted = self
             .doc
             .photos
@@ -766,6 +882,34 @@ impl Ledger {
         self.on_disk = Some(hash);
         Ok(())
     }
+}
+
+/// Whether two copies have the same name, whatever folder they are in and whatever number they
+/// got there (`DSC_1.NEF`, `DSC_1-2.NEF`).
+fn same_name(a: &str, b: &str) -> bool {
+    let plain = |p: &str| {
+        let name = p.rsplit('/').next().unwrap_or_default().to_lowercase();
+        let (stem, ext) = name.split_once('.').unwrap_or((&name, ""));
+        let stem = match stem.rsplit_once('-') {
+            Some((s, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => s,
+            _ => stem,
+        };
+        format!("{stem}.{ext}")
+    };
+    plain(a) == plain(b)
+}
+
+/// The bin and the species folder of a copy at `dest`, of the photo at `rel` on the card.
+fn place_of(dest: &str, rel: &str) -> (Bin, Option<String>) {
+    let bin = if dest.starts_with(&format!("{}/", Bin::Rejects.dir())) {
+        Bin::Rejects
+    } else {
+        Bin::Picks
+    };
+    let dir = |p: &str| p.rsplit_once('/').map_or("", |x| x.0).to_owned();
+    let inside = dir(dest.split_once('/').map_or("", |x| x.1));
+    let usual = inside.to_lowercase() == dir(rel).to_lowercase();
+    (bin, (!usual).then_some(inside))
 }
 
 /// Where the record of a photo is kept while another of the same name and size, taken at another
@@ -941,6 +1085,9 @@ fn put(
         return Err(CullError::NotOwn(w.output_root().join(&f.dest)));
     }
     w.move_own(Path::new(&f.dest), to, f.bytes)?;
+    if let Some(left) = Path::new(&f.dest).parent() {
+        w.tidy_empty(left);
+    }
     f.dest = slash(to);
     f.folder.clone_from(&at.folder);
     events.push(Event::Moved {
@@ -1330,6 +1477,9 @@ fn remove(w: &GuardedWriter, f: &OwnFile, events: &mut Vec<Event>) -> bool {
     };
     match w.remove_own(Path::new(&f.dest), hash) {
         Ok(()) => {
+            if let Some(left) = Path::new(&f.dest).parent() {
+                w.tidy_empty(left);
+            }
             events.push(Event::Removed {
                 dest: f.dest.clone(),
             });

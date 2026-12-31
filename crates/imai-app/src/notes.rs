@@ -237,6 +237,11 @@ impl Notes {
         self.auto.get(id).copied()
     }
 
+    /// How many choices of Autopick there are.
+    pub fn autos(&self) -> usize {
+        self.auto.len()
+    }
+
     /// Autopick decided these.
     pub fn set_auto(&mut self, ids: impl IntoIterator<Item = (String, bool)>) {
         self.auto.extend(ids);

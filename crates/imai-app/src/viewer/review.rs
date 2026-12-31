@@ -15,7 +15,7 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Ui, UiBuilder, Vec2};
 
 use super::{Viewer, faces, views};
 use crate::naming::{Name, Task};
-use crate::session;
+use crate::session::{self, thousands};
 use crate::theme::{self, UNIT, tokens};
 
 /// Under a photo: its name.
@@ -43,6 +43,40 @@ impl Kind {
     /// Every photo was looked over.
     pub fn is_done(&self) -> bool {
         self.reviewed >= self.frames.len()
+    }
+}
+
+/// One of the three folders of a sorted shoot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Folder {
+    /// "Birds", "Mammals" or "Others".
+    pub name: &'static str,
+    /// Named species in it.
+    pub species: usize,
+    /// All its photos.
+    pub photos: usize,
+    /// Those of them still without a name.
+    pub to_name: usize,
+}
+
+impl Folder {
+    /// What is in it: "120 photos, 14 species, 3 to name".
+    pub fn text(&self) -> String {
+        if self.photos == 0 {
+            return "none".into();
+        }
+        let mut t = vec![match self.photos {
+            1 => "1 photo".to_owned(),
+            n => format!("{} photos", thousands(n)),
+        }];
+        if self.species > 0 && self.name != crate::naming::OTHERS.1 {
+            // "species" is the same for one and for many.
+            t.push(format!("{} species", thousands(self.species)));
+        }
+        if self.to_name > 0 {
+            t.push(format!("{} to name", thousands(self.to_name)));
+        }
+        t.join(", ")
     }
 }
 
@@ -103,6 +137,31 @@ impl Viewer {
         let kinds = Arc::new(kinds);
         self.kinds = Some((key, Arc::clone(&kinds)));
         kinds
+    }
+
+    /// The three folders of a sorted shoot and what is in each: "Birds", "Mammals", "Others".
+    /// Before anything was looked at, nothing is.
+    pub fn three_folders(&mut self) -> [Folder; 3] {
+        let mut all = ["Birds", "Mammals", "Others"].map(|name| Folder {
+            name,
+            ..Folder::default()
+        });
+        for k in self.kinds().iter() {
+            if let Some(f) = all.iter_mut().find(|f| f.name == k.name.kind()) {
+                f.species += 1;
+                f.photos += k.frames.len();
+            }
+        }
+        for r in self.name_rows().iter() {
+            let Some(e) = self.names.of_moment(&r.ids).filter(|e| e.name().is_none()) else {
+                continue;
+            };
+            if let Some(f) = all.iter_mut().find(|f| f.name == e.kind()) {
+                f.photos += r.frames.len();
+                f.to_name += r.frames.len();
+            }
+        }
+        all
     }
 
     /// What Imai took these photos for, the likeliest first.

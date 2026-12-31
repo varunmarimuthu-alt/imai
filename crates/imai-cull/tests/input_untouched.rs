@@ -541,6 +541,7 @@ fn replacing_and_removing_own_files_leave_the_input_byte_identical() {
 #[test]
 fn removing_through_a_link_into_the_input_is_refused() {
     let f = fixture();
+    fs::create_dir(f.input.join("DCIM/EMPTY")).unwrap();
     let before = snapshot(&f.input);
     let w = GuardedWriter::new(&f.input, &f.output).unwrap();
     fs::create_dir_all(f.output.join("Picks")).unwrap();
@@ -561,6 +562,11 @@ fn removing_through_a_link_into_the_input_is_refused() {
         w.replace_own(Path::new("Picks/link.NEF"), b"x", Some(card_hash))
             .is_err()
     );
+    // An empty folder of the card, reached through the link, and the link itself, stay.
+    w.tidy_empty(Path::new("Picks/DCIM/EMPTY"));
+    w.tidy_empty(Path::new("Picks/DCIM"));
+    assert!(f.input.join("DCIM/EMPTY").is_dir());
+    assert!(fs::symlink_metadata(f.output.join("Picks/DCIM")).is_ok());
     // A hard link to a card file is refused too (it has another name).
     if fs::hard_link(&card, f.output.join("Picks/hard.NEF")).is_ok() {
         assert!(matches!(

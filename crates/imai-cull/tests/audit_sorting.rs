@@ -283,3 +283,150 @@ fn only_the_raw_of_a_pick_is_copied() {
         "a pick taken back takes all of its own"
     );
 }
+
+/// A sorted shoot has no empty folders left over; whatever else is in one keeps it.
+#[test]
+fn a_folder_left_empty_goes_and_one_with_anything_in_it_stays() {
+    let mut s = sorted("Birds/To name");
+    s.sort("Birds/Robin");
+    assert!(!s.picks.join("Birds/To name").exists(), "left empty");
+    assert!(s.picks.join("Birds/Robin/DSC_1.NEF").is_file());
+    // Something of the user's, hidden or not, and a folder of theirs with nothing in it.
+    fs::write(s.picks.join("Birds/Robin/.mine"), b"x").unwrap();
+    s.sort("Mammals/Gaur");
+    assert!(s.picks.join("Birds/Robin/.mine").is_file());
+    fs::create_dir(s.picks.join("Mammals/Gaur/Mine")).unwrap();
+    s.sort("Others");
+    assert!(s.picks.join("Mammals/Gaur/Mine").is_dir());
+    // No pick any more: the bin itself stays.
+    s.ledger.set_marks(&s.src, Marks::default());
+    s.ledger.reconcile(&s.w, &s.src);
+    assert!(!s.picks.join("Others").exists());
+    assert!(s.picks.is_dir());
+    // Asked straight out: never the bin, the output, or anything outside.
+    let empty = s.w.output_root().join("Empty");
+    fs::create_dir(&empty).unwrap();
+    for p in ["Empty", "", ".", "..", "../card", "Picks/../Empty"] {
+        s.w.tidy_empty(std::path::Path::new(p));
+    }
+    assert!(empty.is_dir() && s.picks.is_dir() && s.src.path.is_file());
+}
+
+impl Setup {
+    /// Killed now: opened again with the session as it was when last saved.
+    fn killed(&mut self) -> imai_cull::ledger::Recovered {
+        self.ledger = Ledger::open(self.w.output_root(), with_jpegs()).unwrap();
+        self.ledger.recover(&self.w)
+    }
+
+    fn all(&self) -> Vec<String> {
+        let mut all: Vec<_> = self.w.files_in("Picks").into_iter().map(|f| f.0).collect();
+        all.sort();
+        all
+    }
+}
+
+/// Killed after a copy was removed and before that was recorded: the record said it was there, so
+/// a photo picked again was never copied, and nobody was told.
+#[test]
+fn a_keeper_whose_copy_is_gone_after_a_crash_is_copied_again() {
+    let mut s = sorted("Birds/Robin");
+    assert!(s.ledger.begin());
+    s.ledger.save(&s.w).unwrap();
+    let pick = s.ledger.marks(&s.src.id());
+    s.ledger.set_marks(&s.src, Marks::default());
+    s.ledger.reconcile(&s.w, &s.src);
+    assert!(s.all().is_empty());
+    assert_eq!(s.killed().gone, 1);
+    s.ledger.set_marks(&s.src, pick);
+    s.ledger.reconcile(&s.w, &s.src);
+    assert_eq!(s.all(), ["Picks/Birds/Robin/DSC_1.NEF"]);
+    // Done and closed: what the user takes out then stays out.
+    assert!(s.ledger.end());
+    s.ledger.save(&s.w).unwrap();
+    fs::remove_file(s.picks.join("Birds/Robin/DSC_1.NEF")).unwrap();
+    assert_eq!(s.killed(), imai_cull::ledger::Recovered::default());
+    s.ledger.reconcile(&s.w, &s.src);
+    assert!(s.all().is_empty());
+}
+
+/// Killed between two moves, or in the middle of one: the copy is found, and there is one.
+#[test]
+fn a_copy_moved_before_a_crash_is_found_wherever_it_goes_next() {
+    let mut s = sorted("Birds/Robin");
+    s.ledger.begin();
+    s.ledger.save(&s.w).unwrap();
+    s.sort("Mammals/Lion");
+    let r = s.killed();
+    assert_eq!((r.moved, r.gone), (1, 0));
+    assert_eq!(
+        s.ledger.placed_in(&s.src.id()).as_deref(),
+        Some("Mammals/Lion")
+    );
+    s.sort("Others/Tree frog");
+    assert_eq!(s.all(), ["Picks/Others/Tree frog/DSC_1.NEF"]);
+    // Both names were there when it ended.
+    s.ledger.save(&s.w).unwrap();
+    let second = s.picks.join("Birds/Pitta");
+    fs::create_dir_all(&second).unwrap();
+    fs::hard_link(
+        s.picks.join("Others/Tree frog/DSC_1.NEF"),
+        second.join("DSC_1.NEF"),
+    )
+    .unwrap();
+    assert_eq!(s.killed().twice, 1);
+    assert_eq!(s.all(), ["Picks/Others/Tree frog/DSC_1.NEF"]);
+    // A copy of the user's with the same name and contents is another file, and stays.
+    fs::create_dir_all(&second).unwrap();
+    fs::copy(&s.src.path, second.join("DSC_1.NEF")).unwrap();
+    assert_eq!(s.killed(), imai_cull::ledger::Recovered::default());
+    assert_eq!(s.all().len(), 2);
+}
+
+/// A save of many is recorded every 25 photos. Copies made since then are Imai's own: sorted
+/// with the others, not left lying beside the folders while a second copy goes there.
+#[test]
+fn copies_made_just_before_a_crash_are_sorted_too() {
+    let mut s = sorted("Birds/Robin");
+    // As if this had been the first copy, not yet recorded.
+    fs::remove_file(s.w.output_root().join("imai-session.json")).ok();
+    s.ledger = Ledger::open(s.w.output_root(), with_jpegs()).unwrap();
+    s.ledger.begin();
+    s.ledger.save(&s.w).unwrap();
+    let pick = Marks {
+        decision: Some(Decision::Pick),
+        ..Marks::default()
+    };
+    fs::remove_dir_all(&s.picks).unwrap();
+    s.ledger.set_marks(&s.src, pick);
+    s.ledger.reconcile(&s.w, &s.src);
+    s.killed();
+    s.ledger.set_marks(&s.src, pick);
+    s.ledger.reconcile(&s.w, &s.src);
+    s.sort("Birds/Pitta");
+    assert_eq!(s.all(), ["Picks/Birds/Pitta/DSC_1.NEF"]);
+    // One the user put there is not.
+    let mut s = sorted("Birds/Robin");
+    fs::remove_dir_all(&s.picks).unwrap();
+    s.ledger = Ledger::open(s.w.output_root(), with_jpegs()).unwrap();
+    s.ledger.begin();
+    s.ledger.save(&s.w).unwrap();
+    // Closed as it should be.
+    s.ledger.end();
+    s.ledger.save(&s.w).unwrap();
+    fs::create_dir_all(&s.picks).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    s.ledger = Ledger::open(s.w.output_root(), with_jpegs()).unwrap();
+    s.ledger.begin();
+    s.ledger.save(&s.w).unwrap();
+    fs::copy(&s.src.path, s.picks.join("DSC_1.NEF")).unwrap();
+    s.killed();
+    s.ledger.set_marks(&s.src, pick);
+    s.ledger.reconcile(&s.w, &s.src);
+    s.sort("Birds/Pitta");
+    assert_eq!(
+        s.all(),
+        ["Picks/Birds/Pitta/DSC_1.NEF", "Picks/DSC_1.NEF"],
+        "the user's own stays"
+    );
+}

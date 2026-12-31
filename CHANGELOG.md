@@ -125,6 +125,14 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
 - **The season counts.** With the place and the date known, a bird that is hardly ever recorded there in that month,
   such as a winter visitor in June, is less likely to be suggested, and is left for you to check. Works without the
   internet, from GBIF's records.
+- **A sorted shoot has three folders: Birds, Mammals and Others**, with the species inside them. What still needs a name
+  waits in *To name* inside the one it seems to belong in, no longer in a fourth folder, and folders left empty go. The
+  last page of the sorting says how many photos and species are in each.
+- **Nothing goes missing after a crash or a power cut.** If Imai was stopped in the middle of saving or sorting, it now
+  compares the keepers folder with its own record the next time: a keeper whose copy is not there is copied again (before,
+  it could be missing without a word), and one that was just being moved is found instead of copied twice.
+- **Very large folders are quicker.** With 10,000 photos a decision takes about half the time it did.
+- A full drive, or a keepers drive that was pulled out, is told in plain words and what to do about it.
 - **Naming goes on where it stopped.** If Imai was closed in the middle of naming, or you picked more photos since,
   *Sort the keepers* carries on with the rest by itself instead of asking you to name them.
 - **Fixes from a second audit.** A double click in the species review shows the photo large and no longer

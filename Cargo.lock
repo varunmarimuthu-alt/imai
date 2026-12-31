@@ -2158,6 +2158,7 @@ dependencies = [
  "proptest",
  "quick-xml 0.42.0",
  "rustix 1.1.6",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",

@@ -126,6 +126,16 @@ impl CullWorker {
             log: e.to_string(),
         })?;
         ledger.set_settings(settings);
+        if ledger.doc().open_since.is_some() {
+            let r = ledger.recover(&writer);
+            tracing::warn!(
+                op = "cull_recover",
+                moved = r.moved,
+                gone = r.gone,
+                twice = r.twice,
+                "Imai was stopped in the middle the last time; the folder was compared with its record"
+            );
+        }
         let doc = ledger.doc().clone();
         let (tx, crx) = mpsc::channel::<Command>();
         let (rtx, rx) = mpsc::channel::<Report>();
@@ -231,6 +241,14 @@ fn run(
     }
     while let Ok(cmd) = rx.recv() {
         let mut changed = false;
+        let writes = match &cmd {
+            Command::Marks(items) => mode == SaveMode::Live && !items.is_empty(),
+            Command::SaveAll(_) | Command::Sort(_) => true,
+            Command::Export(_) | Command::Settings(..) => false,
+        };
+        if writes && ledger.begin() {
+            save_session(w, &mut ledger, &send);
+        }
         match cmd {
             Command::Marks(items) => {
                 progress.total.store(items.len(), Ordering::Relaxed);
@@ -304,6 +322,12 @@ fn run(
         }
         let _ = tx.send(Report::Idle);
         repaint();
+    }
+    if ledger.end()
+        && let Err(e) = ledger.save(w)
+    {
+        // Compared once more the next time, no harm.
+        tracing::warn!(op = "cull_session", error = %e.log_text(), "could not note that all is done");
     }
 }
 

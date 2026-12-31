@@ -361,7 +361,7 @@ fn named_picks_are_sorted_into_folders_and_out_again() {
     let robin = |n: u32| format!("Birds/{ROBIN}/DSC_000{n}.JPG");
     assert_eq!(
         picks_in(&out),
-        [robin(1), robin(3), "To name/DSC_0002.JPG".to_owned()]
+        [robin(1), robin(3), "Birds/To name/DSC_0002.JPG".to_owned()]
     );
     h.get_by_label("Sorted into folders");
     assert!(h.state().names_open(), "the scorecard does not take over");

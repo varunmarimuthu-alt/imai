@@ -421,6 +421,7 @@ impl ImaiApp {
         let icon = self.icons.names.clone();
         let keepers: usize = v.name_rows().iter().map(|r| r.frames.len()).sum();
         let kinds = v.kinds();
+        let folders = v.three_folders();
         let named: usize = kinds.iter().map(|k| k.frames.len()).sum();
         let problem = v.names.problem.clone();
         let out = v.cull.output().is_some();
@@ -445,13 +446,15 @@ impl ImaiApp {
                     "{} of {} keepers are named{}.",
                     thousands(named),
                     thousands(keepers),
-                    if filed {
-                        " and in their species folder"
-                    } else {
-                        ""
-                    }
+                    if filed { " and in their folder" } else { "" }
                 ),
             );
+            for f in &folders {
+                ui.horizontal(|ui| {
+                    ui.add_space(3.0 * UNIT);
+                    ui.label(RichText::new(format!("{}: {}", f.name, f.text())).color(p.text2));
+                });
+            }
             let left = kinds.iter().filter(|k| !k.is_done()).count();
             step(
                 ui,
