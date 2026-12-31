@@ -336,7 +336,7 @@ fn a_keeper_whose_copy_is_gone_after_a_crash_is_copied_again() {
     let pick = s.ledger.marks(&s.src.id());
     s.ledger.set_marks(&s.src, Marks::default());
     s.ledger.reconcile(&s.w, &s.src);
-    assert!(s.all().is_empty());
+    assert_eq!(s.all(), Vec::<String>::new());
     assert_eq!(s.killed().gone, 1);
     s.ledger.set_marks(&s.src, pick);
     s.ledger.reconcile(&s.w, &s.src);
@@ -347,7 +347,7 @@ fn a_keeper_whose_copy_is_gone_after_a_crash_is_copied_again() {
     fs::remove_file(s.picks.join("Birds/Robin/DSC_1.NEF")).unwrap();
     assert_eq!(s.killed(), imai_cull::ledger::Recovered::default());
     s.ledger.reconcile(&s.w, &s.src);
-    assert!(s.all().is_empty());
+    assert_eq!(s.all(), Vec::<String>::new());
 }
 
 /// Killed between two moves, or in the middle of one: the copy is found, and there is one.
