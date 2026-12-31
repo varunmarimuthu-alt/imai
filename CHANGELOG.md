@@ -117,8 +117,8 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   Settings → Learning says how far it is and can forget it.
 - **Names go by where you are, not only by the country.** Imai knows what has been recorded in the field in your part of
   the country, and how often, for birds, mammals, reptiles, amphibians and butterflies, without the internet. Tried on
-  636 field photos from India and Africa that it had never seen: the first guess was right for 87 % of the mammals
-  (79 % before) and 91 % of the birds (86 % before). A Blackbuck is no longer taken for Eld's Deer, which lives in
+  636 field photos from India and Africa that it had never seen: the first guess was right for 85 % of the mammals
+  (77 % before) and 86 % of the birds (82 % before). A Blackbuck is no longer taken for Eld's Deer, which lives in
   Manipur. What is rare where you are is left for you to check.
 - **Better names for some mammals.** The wild Gaur is no longer called "Domestic Gaur"; the Nilgiri Tahr and the
   mongooses have their present scientific names; Rhesus Macaque, Chinkara, Caracal and Binturong go by those names.

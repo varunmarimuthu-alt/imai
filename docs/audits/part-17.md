@@ -280,10 +280,15 @@ burst, a second window, a writer that ends in the middle of a save.
 ### Season, faces, mammals and regions (31 December, asked for by the owner)
 
 - **Field test** (`crates/imai-id/tests/field.rs`, `.github/workflows/regions.yml`): 252 mammals and 388 birds from
-  iNaturalist, taken in 2026 (after the model was made), with their own place and date. The country's list alone: first
-  guess right 79 % and 86 %, 28 wrong names filed as sure. By region (`regions.csv`): 87 % and 91 %, 20 filed wrong. The
+  iNaturalist, taken in 2026 (after the model was made), with their own place and date. Whole run, with
+  the country's list alone: first guess right 77 % and 82 %, 26 filed as sure under a wrong species. By region
+  (`regions.csv`): 85 % and 86 %, 18 under a wrong species. (Commit 3508e51 says 79 → 87 % and 86 → 91 %. Those figures
+  were worked out from the scores within the right list, and left out photos taken for another kind of animal.) The
   numbers were chosen on half of the photos; the other half did as well. Some of the 20 show several species, or are
   splits of one (giraffes). The photos come from the same source as the records, which favours common species.
+- **Taken for another kind of animal**: 30 of the 636 get no species, mostly birds taken for reptiles; 17 of them go to
+  *Others* as sure. It was so before (29 and 18). Not changed here: there are no reptile photos in the test to show what
+  a stricter rule would cost.
 - The season (`seasons.csv`) changed almost nothing on these photos: few were of birds out of season. It once left a
   Blue-cheeked Bee-eater in January to be checked that was right. It is a guard, not a gain that could be measured.
 - **Indian Flying Fox**: none of six right at first guess. The model hardly knows its present name; place does not help

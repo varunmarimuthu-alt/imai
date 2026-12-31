@@ -81,8 +81,8 @@ pub fn place_prior(
 /// Weighs every species by how often it was recorded in the field around the place, in place of
 /// whether its country has it: a country is large, and its list has every stray and every animal
 /// in a zoo. On 636 field photos from India and Africa, half of them not used to choose the
-/// numbers, the first guess was right for 87 % of the mammals instead of 79 %, and for 91 % of
-/// the birds instead of 86 %, with fewer wrong ones filed without asking. `keys`: GBIF species key
+/// numbers, the first guess was right for 85 % of the mammals instead of 77 %, and for 86 % of
+/// the birds instead of 82 %, with fewer wrong ones filed without asking. `keys`: GBIF species key
 /// to indices.
 #[allow(clippy::implicit_hasher)] // maps made by this module with the standard hasher
 pub fn by_records(
