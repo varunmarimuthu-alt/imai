@@ -33,6 +33,9 @@ pub struct Job {
     pub raw: bool,
     /// Where the user says the face is.
     pub told: Option<ToldFace>,
+    /// Only where the animal and its face are: what it does is looked for with its focus at full
+    /// size, so the next photo's face is found sooner.
+    pub quick: bool,
     /// What was measured before, and the one thing to add to it.
     pub more: Option<(Assessed, More)>,
 }
@@ -277,19 +280,28 @@ fn closer(
     job: &Job,
     before: Assessed,
     seer: Option<&mut Seer>,
+    search: Option<&mut SearchModel>,
 ) -> Option<Assessed> {
     let mut out = Assessed {
         closer_tried: true,
         ..before
     };
-    if before.animal.is_none() {
-        return Some(out);
+    if before.animal.is_some() {
+        out.verdict = without_face(before.verdict);
     }
-    out.verdict = without_face(before.verdict);
-    let Some([x, y, r]) = before.head else {
+    let Some([x, y, r]) = before.animal.and(before.head) else {
+        // No face to look at, as on a bird far off in flight: what it does still shows, and the
+        // smaller picture is enough for that.
+        if let Some(m) = search.filter(|_| before.doing.is_none()) {
+            let small = open(bytes, mode, job)?.decode_preview(Some((WORK_PX, WORK_PX)));
+            out.doing = small.ok().and_then(|p| what_it_does(m, &rgb(p)));
+        }
         return Some(out);
     };
     let img = rgb(open(bytes, mode, job)?.decode_preview(None).ok()?);
+    if before.doing.is_none() {
+        out.doing = search.and_then(|m| what_it_does(m, &img));
+    }
     #[allow(clippy::cast_precision_loss)] // image sizes
     let (w, h) = (img.width as f64, img.height as f64);
     let head = Head {
@@ -320,6 +332,14 @@ fn room(file: &RawFile) -> Option<(f32, bool)> {
     file.histogram().ok().map(|h| (headroom(&h), h.is_raw()))
 }
 
+/// What the animal does ([`imai_id::search::Doing::bit`]s).
+fn what_it_does(m: &mut SearchModel, img: &Rgb) -> Option<u8> {
+    let numbers = m.photo(img).map_err(|e| {
+        tracing::warn!(op = "notes", error = %e, "behaviour not looked for");
+    });
+    Some(m.doing(&numbers.ok()?))
+}
+
 /// Measures one photo. `None` if it cannot be read.
 pub fn assess(
     bytes: &CardBytes,
@@ -329,7 +349,7 @@ pub fn assess(
     search: Option<&mut SearchModel>,
 ) -> Option<Assessed> {
     match job.more {
-        Some((before, More::Closer)) => return closer(bytes, mode, job, before, seer),
+        Some((before, More::Closer)) => return closer(bytes, mode, job, before, seer, search),
         Some((before, More::Room)) => {
             return Some(Assessed {
                 room: room(open(bytes, mode, job)?.as_ref()),
@@ -382,12 +402,9 @@ pub fn assess(
         closer: None,
         closer_tried: false,
         eye: Eye::Unknown,
-        doing: search.and_then(|m| {
-            let numbers = m.photo(&img).map_err(|e| {
-                tracing::warn!(op = "notes", error = %e, "behaviour not looked for");
-            });
-            Some(m.doing(&numbers.ok()?))
-        }),
+        doing: search
+            .filter(|_| !job.quick)
+            .and_then(|m| what_it_does(m, &img)),
         light: place.map_or_else(Light::default, |r| Light::of(&img.pixels, w, r)),
         animal: animal.map(|b| {
             [

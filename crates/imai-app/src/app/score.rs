@@ -13,6 +13,7 @@ use imai_vision::quality::{self, CHOICES, WEIGHTS};
 use imai_vision::taste::{ENOUGH as ENOUGH_TO_LEARN, OF_EACH, Taste};
 
 use super::{AUTOPICK, ImaiApp, UNIT, floating, section, shortcut_text, state_dot};
+use crate::notes::assess::{Job, More};
 use crate::notes::report::ENOUGH;
 use crate::session::thousands;
 use crate::settings::Settings;
@@ -55,19 +56,27 @@ impl ImaiApp {
         if v.notes.no_finder.is_some()
             || !v.notes.is_ready()
             || v.card_gone
-            || !v.analysis.complete()
+            // The moments are known from the times; how sharp the photos are is not waited for.
+            || v.analysis.place(0).is_none()
         {
             return;
         }
         // Culling comes first: nothing is measured while a photo is decoded or the user has just
-        // moved on.
+        // moved on. But the faces of the next photos are part of culling: they wait only for the
+        // photo on screen.
         let quiet = v.looked_at_for();
-        let hold = v.busy() > 0 || quiet < SETTLED;
+        let hold = if v.faces_wanted_soon() {
+            !v.current_screen_ready()
+        } else {
+            v.busy() > 0 || quiet < SETTLED
+        };
         // What Field Notes need besides the scores comes last, so they are ready in the end.
         let wanted = |v: &mut crate::viewer::Viewer| {
             let mut jobs = v.score_jobs();
             let (more, _) = v.notes_jobs();
-            jobs.extend(more.iter().filter(|j| j.more.is_some()).cloned());
+            // The faces of new picks are among the scores already.
+            let missing = |j: &&Job| matches!(j.more, Some((_, More::Room)));
+            jobs.extend(more.iter().filter(missing).cloned());
             jobs
         };
         if v.notes.is_running() {

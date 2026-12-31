@@ -67,7 +67,12 @@ pub(crate) fn taken_at(jpeg: &[u8], ms: u32) -> Vec<u8> {
     let exif = Spec::default()
         .with(
             0x9003,
-            Val::Ascii(format!("2026:12:20 06:00:{:02}", ms / 1000)),
+            Val::Ascii(format!(
+                "2026:12:20 {:02}:{:02}:{:02}",
+                6 + ms / 3_600_000,
+                ms / 60_000 % 60,
+                ms / 1000 % 60
+            )),
         )
         .with(0x9291, Val::Ascii(format!("{:03}", ms % 1000)));
     let camera = Spec::default()

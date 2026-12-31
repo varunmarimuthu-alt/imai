@@ -704,6 +704,7 @@ fn showcase_groups() {
         available_memory: 2 << 30,
         open: Some(root),
         ask_first: true,
+        keys: common::with_a_key(),
         ..AppOptions::default()
     };
     let mut h = Harness::builder()
@@ -1039,4 +1040,120 @@ fn the_question_at_the_end() {
         h.state().finish_step() == Some(imai_app::app::finish::Step::Ask)
     });
     save(&mut h, "finish-2-question.png");
+}
+
+/// The window for a key, the way on over the photo, and new picks, with real photos and pretend
+/// names. `IMAI_SHOWCASE_BURSTS` is the folder.
+#[test]
+#[ignore = "needs a folder of bursts and the models"]
+fn showcase_new_picks() {
+    let Some(root) = std::env::var_os("IMAI_SHOWCASE_BURSTS").map(PathBuf::from) else {
+        println!("skipped: IMAI_SHOWCASE_BURSTS is not set");
+        return;
+    };
+    let settings = tempfile::tempdir().unwrap();
+    let options = AppOptions {
+        jpeg_photos: true,
+        reduced_motion: true,
+        ask_first: true,
+        keys: imai_app::ai::KeysFrom(std::sync::Arc::new(imai_app::ai::SessionKeys::default())),
+        settings_dir: Some(settings.path().to_path_buf()),
+        available_memory: 2 << 30,
+        open: Some(root),
+        ..AppOptions::default()
+    };
+    let mut h = Harness::builder()
+        // A worker may ask for a frame at any time.
+        .with_max_steps(20)
+        .with_size([1360.0, 860.0])
+        .with_pixels_per_point(1.5)
+        .with_theme(egui::Theme::Dark)
+        .wgpu()
+        .build_eframe(move |cc| {
+            imai_app::gpu::install(cc);
+            ImaiApp::new(&cc.egui_ctx, options.clone())
+        });
+    h.input_mut().max_texture_side = Some(8192);
+    let s = &mut h.state_mut().settings;
+    s.keepers_home = Some(settings.path().to_string_lossy().into());
+    s.cull_by = Some(imai_app::settings::CullBy::All);
+    s.finish_by_itself = false;
+    let until = |h: &mut Harness<'_, ImaiApp>, done: &dyn Fn(&ImaiApp) -> bool| {
+        let t = Instant::now();
+        while !done(h.state()) && t.elapsed().as_secs() < 200 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        t.elapsed()
+    };
+    until(&mut h, &ImaiApp::asks_for_key);
+    h.get_by_label("How do I get a key?").click();
+    save(&mut h, "showcase-20-key.png");
+    h.key_press(egui::Key::Escape);
+    h.step();
+    h.key_press(egui::Key::Escape);
+    h.step();
+    let begun = Instant::now();
+    for i in 0..6 {
+        until(&mut h, &|a| {
+            let v = a.viewer.as_ref();
+            v.is_some_and(|v| v.closeup_is_ready(i))
+        });
+        println!("close-up {i} ready after {:?}", begun.elapsed());
+    }
+    until(&mut h, &|a| {
+        a.viewer
+            .as_ref()
+            .is_some_and(imai_app::viewer::Viewer::scores_complete)
+    });
+    println!("all after {:?}", begun.elapsed());
+    save(&mut h, "showcase-21-closeup.png");
+    let name = |common: &str| {
+        Some(imai_app::naming::Name {
+            group: "birds".into(),
+            common: common.into(),
+            ..imai_app::naming::Name::default()
+        })
+    };
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    v.keep_everything();
+    let last = v.len() - 1;
+    for i in [2, last] {
+        v.go(i);
+        v.decide(Some(Decision::Reject), false);
+    }
+    for (n, r) in v.name_rows().iter().enumerate() {
+        let common = ["Steppe Eagle", "Eastern Imperial Eagle"][n % 2];
+        v.names.confirm(&r.ids, name(common));
+    }
+    v.settle_names();
+    for i in [2, last] {
+        v.go(i);
+        v.decide(Some(Decision::Pick), false);
+    }
+    h.state_mut().wait_writes(Duration::from_mins(2));
+    save(&mut h, "showcase-22-next.png");
+    h.get_by_label("1  Field Notes").click();
+    save(&mut h, "showcase-23-notes.png");
+    h.key_press(egui::Key::Escape);
+    h.step();
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    for r in v.name_rows().iter() {
+        if v.names.of_moment(&r.ids).is_none() {
+            v.names.confirm(&r.ids, name("Greater Spotted Eagle"));
+        }
+    }
+    let ctx = h.ctx.clone();
+    h.state_mut().sort_keepers(&ctx);
+    until(&mut h, &|a| {
+        a.finish_step() == Some(imai_app::app::finish::Step::Sorted)
+    });
+    h.state_mut().wait_writes(Duration::from_mins(2));
+    save(&mut h, "showcase-24-sorted.png");
+    h.get_by_label("Look over each species").click();
+    for _ in 0..200 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    save(&mut h, "showcase-25-review.png");
 }

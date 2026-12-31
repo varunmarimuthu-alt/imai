@@ -210,7 +210,7 @@ pub struct Viewer {
     /// What Field Notes measured.
     pub notes: crate::notes::Notes,
     notes_report: Option<([u64; 4], Arc<crate::notes::report::Report>)>,
-    notes_todo: Option<([u64; 3], Arc<Vec<crate::notes::assess::Job>>, usize)>,
+    notes_todo: Option<([u64; 4], Arc<Vec<crate::notes::assess::Job>>, usize)>,
     /// The Field Notes' generation the focus comparison was last worked out from, and when.
     focus_from: Option<([u64; 2], Instant)>,
     /// What the parts of the quality score weigh.
@@ -218,7 +218,12 @@ pub struct Viewer {
     /// The Close-up shows 100 %, not the whole face.
     closeup_actual: bool,
     /// The Close-up was where the user put it, in the last frame.
-    closeup_hand: bool,
+    /// How much closer than usual the user looks in the Close-up.
+    closeup_zoom: f32,
+    /// Where the user last put the Close-up: the next bursts start there, until a face is found.
+    carried: Option<closeup::Hand>,
+    /// The Close-ups being made for the photos that come next.
+    parts_ahead: Vec<crate::closeup::Ask>,
     /// Makes the Close-up's pictures.
     closeup: crate::closeup::CloseUp,
     /// Those shown lately, the last one last.
@@ -236,7 +241,7 @@ pub struct Viewer {
     way: way::Way,
     /// Where the user put the Close-up, by photo id, as fractions of the frame: kept for every
     /// frame of the burst it was done in.
-    pub hands: HashMap<usize, Vec2>,
+    pub hands: HashMap<usize, closeup::Hand>,
     /// Thin circles around the face and the eye in the Close-up (a setting).
     pub circles: bool,
     /// When the analysis was last saved to Imai's data folder.
@@ -458,7 +463,9 @@ impl Viewer {
             focus_from: None,
             weights: imai_vision::quality::WEIGHTS,
             closeup_actual: false,
-            closeup_hand: false,
+            closeup_zoom: 1.0,
+            carried: None,
+            parts_ahead: Vec::new(),
             closeup,
             parts: Vec::new(),
             part_asked: None,

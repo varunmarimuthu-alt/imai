@@ -241,6 +241,7 @@ fn a_photo_that_cannot_be_read_again_does_not_hold_up_the_scores() {
         focus: Some((0.5, 0.5)),
         raw: false,
         told: None,
+        quick: false,
         more: None,
     };
     let seen = assess(&bytes, mode, &job, None, None).unwrap();

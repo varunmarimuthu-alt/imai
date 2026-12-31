@@ -332,7 +332,10 @@ impl Notes {
                             }
                         }
                     }
-                    if job.more.is_none() && !asked_tells {
+                    let needs_search = job.more.map_or(!job.quick, |(a, m)| {
+                        m == assess::More::Closer && a.doing.is_none()
+                    });
+                    if needs_search && !asked_tells {
                         asked_tells = true;
                         tells = m
                             .search(false)
@@ -646,6 +649,7 @@ mod tests {
             focus: None,
             raw: false,
             told: None,
+            quick: false,
             more: None,
         };
         let seen: Assessed = serde_json::from_value(serde_json::json!({

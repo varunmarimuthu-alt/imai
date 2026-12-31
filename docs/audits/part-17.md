@@ -349,3 +349,28 @@ sorting: no failure.
 - After a crash, a keeper the user has taken out of the folder in the meantime is copied again. After a normal end it is not.
 - Not tested: a real power cut on a real drive (the system's own cache is not lost when a program is killed), and large
   folders of full-size RAW files (the 10,000 were small ones).
+
+### After the owner's cull (1 January)
+
+His log of 31 December: the folder was opened at 17:47:08, faces were first looked for at 17:49:07, at 281 ms a photo,
+while he decided 1,220 photos in ten and a half minutes. Three causes, all of them ours: nothing was looked for until
+the sharpness of the whole folder was known; nothing was looked for while he was moving; photos behind counted as much as
+those ahead.
+
+| Asked for | How |
+| --- | --- |
+| The Close-up is centred when the photo appears | The next 24 photos' faces come before anything else (`score_jobs`, `faces_wanted_soon`) and wait only for the photo on screen; what the animal does is worked out later. The Close-ups of the next 3 to 11, by the time one takes on this computer, are made ahead, one at a time (`CloseUp::ask_ahead`) |
+| His own place goes with him | `Viewer::hand_in`: moved with the face or the animal in the burst; in later ones, within ten minutes, only where no sure face is found |
+| New picks | `Names::settle`: the keepers when sorting last ended; others are new. In the names record, so it outlives Imai |
+
+**Risks and what is not tested**
+
+- Looking for faces while he moves takes processor time from decoding. It waits while the photo on screen is not there
+  yet; how this feels on his computer only he can say. Not measured there.
+- Found by the full test run before this went up: with behaviour moved to the second look, a photo without a face (a bird
+  far off in flight) got none. Mended in `closer`. The test that nothing is measured while the user moves now holds the
+  new rule: only the coming faces, neither the slower look nor photos far off.
+- The same place on another animal: a burst after the first may be of something else. It then shows that part of it until
+  a face is found or he double-clicks.
+- A folder sorted with an earlier Imai: everything that has a name counts as sorted.
+- The steps to get a key are those of the companies' own pages of December 2026, and may change.

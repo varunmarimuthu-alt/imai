@@ -143,6 +143,34 @@ impl Viewer {
         rows.iter().any(|r| self.names.of_moment(&r.ids).is_none())
     }
 
+    /// Keepers picked since the shoot was sorted.
+    pub fn new_picks(&mut self) -> Vec<usize> {
+        let rows = self.name_rows();
+        let all = rows.iter().flat_map(|r| r.frames.iter().zip(&r.ids));
+        let mut new: Vec<usize> = all
+            .filter(|(_, id)| self.names.is_unsettled(id))
+            .map(|(&i, _)| i)
+            .collect();
+        new.sort_unstable();
+        new
+    }
+
+    /// Everything kept was looked at and filed: from now on, other picks are new.
+    pub fn settle_names(&mut self) {
+        if self.has_unlooked() {
+            return;
+        }
+        let rows = self.name_rows();
+        let ids = rows.iter().flat_map(|r| r.ids.iter().cloned()).collect();
+        self.names.settle(ids);
+    }
+
+    /// Whether photo `i` is a keeper that came after the shoot was sorted.
+    pub fn is_new(&self, i: usize) -> bool {
+        let p = self.lib.photos.get(i);
+        p.is_some_and(|p| self.names.is_new(&session::photo_id(p)))
+    }
+
     /// The row of the photo shown, if it is a pick.
     pub fn name_row_here(&mut self) -> Option<usize> {
         let cur = self.cur;

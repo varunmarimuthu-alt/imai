@@ -94,7 +94,7 @@ impl ImaiApp {
             self.toggle_fullscreen(ctx);
         }
         let covered = self.show_settings || self.picker.is_some() || self.summary.is_some();
-        if self.review.is_some() && !covered && !self.show_cheatsheet {
+        if self.review.is_some() && !covered && !self.at_start_window() {
             self.review_keys(ctx, typing);
             return;
         }
@@ -107,6 +107,8 @@ impl ImaiApp {
                 } else {
                     self.picker = None;
                 }
+            } else if self.close_ask_key() {
+                // The shortcuts come next.
             } else if self.show_cheatsheet {
                 self.show_cheatsheet = false;
             } else if self.show_licences {
@@ -232,7 +234,7 @@ impl ImaiApp {
             self.open_last_pass();
         }
         // These pages cover the photo: nobody decides about one they cannot see.
-        if self.show_cheatsheet
+        if self.at_start_window()
             || self.notes_open
             || self.progress_open
             || self.search.open

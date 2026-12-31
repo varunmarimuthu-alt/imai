@@ -434,7 +434,11 @@ fn a_double_click_enlarges_a_photo_and_does_not_call_it_wrong() {
         h.step();
     }
     two(&mut h);
-    assert!(h.query_by_label("Back to all  (Space)").is_some(), "large");
+    assert!(
+        h.query_by_label("Back to all  (right-click or Space)")
+            .is_some(),
+        "large"
+    );
     assert_eq!(h.state().review_at().unwrap().1, 0, "not marked as wrong");
     h.state_mut().finish();
 }
@@ -666,4 +670,151 @@ fn a_sorted_shoot_has_three_folders_and_the_last_page_says_what_is_in_them() {
     assert_eq!(all["Picks/Others/Tree frog"].len(), 1, "{all:?}");
     h.state_mut().finish();
     assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn picks_after_sorting_are_filed_with_their_species_and_shown_as_new() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = folder(tmp.path(), "Rann");
+    let home = tmp.path().join("Keepers");
+    std::fs::create_dir(&home).unwrap();
+    let before = snapshot(&root);
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = app(Some(&root), settings.path(), &home);
+    h.state_mut().settings.finish_by_itself = false;
+    wait_ready(&mut h);
+    let decide = |h: &mut Harness<'_, ImaiApp>, picks: &[usize]| {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        for i in 0..v.len() {
+            let want = if picks.contains(&i) {
+                Decision::Pick
+            } else {
+                Decision::Reject
+            };
+            v.go(i);
+            if v.cull.decision(&v.lib.photos[i]) != Some(want) {
+                v.decide(Some(want), false);
+            }
+        }
+        two(h);
+    };
+    decide(&mut h, &[0, 1]);
+    let next = |h: &mut Harness<'_, ImaiApp>| h.state_mut().what_is_next().map(|n| n.0);
+    assert_eq!(next(&mut h).unwrap(), "Every photo is decided: 2 keepers");
+    h.get_by_label("1  Field Notes");
+    h.get_by_label("2  Sort the keepers").click();
+    pump(&mut h, |h| at(h, Step::Ask));
+    two(&mut h);
+    h.get_by_label("Start sorting").click();
+    pump(&mut h, |h| at(h, Step::Sorted));
+    two(&mut h);
+    assert!(h.query_by_label_contains("New: ").is_none(), "all of it is");
+    h.get_by_label("Accept all as they are").click();
+    pump(&mut h, |h| at(h, Step::Sorted));
+    two(&mut h);
+    h.get_by_label("Finish").click();
+    two(&mut h);
+    assert_eq!(next(&mut h), None, "done");
+    // Back in the filmstrip: another of the burst, one of the same species elsewhere, and one
+    // Imai cannot tell.
+    decide(&mut h, &[0, 1, 2, 4, 5]);
+    assert_eq!(next(&mut h).unwrap(), "3 new picks since you sorted");
+    h.get_by_label("1  Field Notes").click();
+    two(&mut h);
+    h.get_by_label("3 new picks since you sorted");
+    h.get_by_label("DSC_0003.JPG");
+    // Until each is looked at: the page grows while they come in.
+    pump(&mut h, |h| {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        !v.notes.is_running() && v.notes_jobs().0.is_empty()
+    });
+    two(&mut h);
+    h.get_by_label("Sort the new picks").click();
+    // The place is known: nothing is asked.
+    pump(&mut h, |h| at(h, Step::Sorted) && !h.state().is_saving());
+    pump(&mut h, |h| {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        v.new_picks().is_empty()
+    });
+    h.state_mut().wait_writes(Duration::from_mins(1));
+    two(&mut h);
+    h.get_by_label("New: 2 Oriental Magpie-Robin, 1 to name");
+    let out = std::fs::read_dir(&home).unwrap().next().unwrap().unwrap();
+    let all = sorted(&out.path());
+    assert_eq!(all[ROBIN].len(), 4, "{all:?}");
+    assert_eq!(all["Picks/Birds/To name"].len(), 1, "{all:?}");
+    assert_eq!(all.len(), 2, "{all:?}");
+    // The new ones come first, and only they are still to be looked over.
+    h.get_by_label("Look over the species first").click();
+    two(&mut h);
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    let kinds = v.kinds();
+    assert_eq!((kinds[0].new, kinds[0].reviewed), (2, 2));
+    assert_eq!(kinds[0].frames, [2, 4, 0, 1]);
+    assert!(!kinds[0].is_all_new());
+    h.state_mut().finish();
+    drop(h);
+    // Still new the next time, and nothing is left to do for them.
+    let mut h = app(Some(&root), settings.path(), &home);
+    wait_ready(&mut h);
+    two(&mut h);
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    assert_eq!(v.kinds()[0].new, 2);
+    assert_eq!(v.new_picks(), Vec::<usize>::new());
+    h.state_mut().finish();
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn the_right_button_enlarges_a_photo_and_brings_all_of_them_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = folder(tmp.path(), "Rann");
+    let home = tmp.path().join("Keepers");
+    std::fs::create_dir(&home).unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = app(None, settings.path(), &home);
+    h.state_mut().sort_folder(root);
+    pump(&mut h, |h| at(h, Step::Ask));
+    two(&mut h);
+    h.get_by_label("Start sorting").click();
+    pump(&mut h, |h| at(h, Step::Sorted));
+    two(&mut h);
+    h.get_by_label("Look over the species first").click();
+    two(&mut h);
+    let tile = "Wrong name: DSC_0002.JPG";
+    let back = "Back to all  (right-click or Space)";
+    pump(&mut h, |h| h.query_by_label(tile).is_some());
+    let on = h.get_by_label(tile).rect().center();
+    let right = |h: &mut Harness<'_, ImaiApp>| {
+        h.hover_at(on);
+        h.step();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: on,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+        two(h);
+    };
+    for _ in 0..3 {
+        right(&mut h);
+        assert!(h.query_by_label(back).is_some(), "large");
+        assert!(h.query_by_label(tile).is_none());
+        // The photo has to be there to be clicked.
+        pump(&mut h, |h| {
+            let v = h.state_mut().viewer.as_mut().unwrap();
+            v.current_screen_ready()
+        });
+        two(&mut h);
+        right(&mut h);
+        assert!(h.query_by_label(back).is_none());
+        assert!(h.query_by_label(tile).is_some(), "all of them again");
+    }
+    assert_eq!(h.state().review_at().unwrap().1, 0, "none is called wrong");
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(v.cull.decision(&v.lib.photos[1]), Some(Decision::Pick));
+    h.state_mut().finish();
 }

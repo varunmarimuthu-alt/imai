@@ -125,6 +125,19 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
 - **The season counts.** With the place and the date known, a bird that is hardly ever recorded there in that month,
   such as a winter visitor in June, is less likely to be suggested, and is left for you to check. Works without the
   internet, from GBIF's records.
+- **The Close-up is on the face when a photo comes up.** Imai looks for the faces of the next photos first, from the
+  moment a folder is open, instead of after the whole folder was measured, and has their Close-ups ready before you get
+  there: more of them on a slower computer.
+- **Where you put the Close-up, and how close, goes with you**: it follows the animal through the burst and on to the
+  next bursts, until a face is found there by itself. The mouse wheel zooms in it. The focus point is always shown, with
+  an arrow at the edge when it is elsewhere in the photo. Double-click goes back to finding the face.
+- **Picks after sorting are taken in.** Keep more photos of a sorted shoot, and a bar over the photo leads to Field Notes,
+  which looks at the new ones, and to sorting, which puts them with their species or in a folder of their own. They are
+  marked *New* and come first.
+- **What comes next is said at the top**, over the photo, after culling and while sorting is not done.
+- **A window for the key of an AI** opens before the shortcuts until there is a key, with the steps to get one from
+  Google, OpenAI or Claude.
+- When looking over a species, the right button enlarges a photo and brings all of them back.
 - **A sorted shoot has three folders: Birds, Mammals and Others**, with the species inside them. What still needs a name
   waits in *To name* inside the one it seems to belong in, no longer in a fourth folder, and folders left empty go. The
   last page of the sorting says how many photos and species are in each.

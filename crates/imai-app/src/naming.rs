@@ -616,6 +616,10 @@ pub struct Names {
     looks: Vec<Seen>,
     /// Photos whose name the user has looked over once sorted.
     reviewed: BTreeSet<String>,
+    /// The keepers when sorting last came to its end: any other is a new pick. Empty before that.
+    settled: BTreeSet<String>,
+    /// Those that came with the last sorting of new picks.
+    fresh: BTreeSet<String>,
     /// Moments (by their first photo) looked at again to learn from, in this run of Imai.
     tried: BTreeSet<String>,
     /// What the user confirmed or took back, not yet learned from.
@@ -644,6 +648,11 @@ struct Record {
     looks: Vec<Seen>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     reviewed: BTreeSet<String>,
+    /// Missing in records from before there were new picks.
+    #[serde(default)]
+    settled: Option<BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    fresh: BTreeSet<String>,
 }
 
 impl Names {
@@ -656,16 +665,26 @@ impl Names {
     /// folder, is ignored.
     pub fn new(root: &Path, saved: Option<&[u8]>) -> Self {
         let root = root.to_string_lossy().into_owned();
-        let (photos, looks, reviewed) = saved
+        let Some(r) = saved
             .and_then(|b| serde_json::from_slice::<Record>(b).ok())
             .filter(|r| r.root == root)
-            .map(|r| (r.photos, r.looks, r.reviewed))
-            .unwrap_or_default();
+        else {
+            return Self {
+                root,
+                ..Self::default()
+            };
+        };
+        // An older record: what it names was sorted.
+        let settled = r
+            .settled
+            .unwrap_or_else(|| r.photos.keys().cloned().collect());
         Self {
             root,
-            photos,
-            looks,
-            reviewed,
+            photos: r.photos,
+            looks: r.looks,
+            reviewed: r.reviewed,
+            settled,
+            fresh: r.fresh,
             ..Self::default()
         }
     }
@@ -677,6 +696,8 @@ impl Names {
             photos: self.photos.clone(),
             looks: self.looks.clone(),
             reviewed: self.reviewed.clone(),
+            settled: Some(self.settled.clone()),
+            fresh: self.fresh.clone(),
         })
         .unwrap_or_default()
     }
@@ -783,6 +804,33 @@ impl Names {
     /// Whether the user has looked a photo over once it was sorted.
     pub fn is_reviewed(&self, id: &str) -> bool {
         self.reviewed.contains(id)
+    }
+
+    /// Sorting has come to its end with these keepers. Those it had not seen before are the new
+    /// ones from now on, until there are others.
+    pub fn settle(&mut self, keepers: BTreeSet<String>) {
+        if self.settled == keepers {
+            return;
+        }
+        if !self.settled.is_empty() {
+            let fresh: BTreeSet<_> = keepers.difference(&self.settled).cloned().collect();
+            if !fresh.is_empty() {
+                self.fresh = fresh;
+            }
+        }
+        self.settled = keepers;
+        self.changed();
+    }
+
+    /// Sorting has come to its end before, and this keeper was not among them.
+    pub fn is_unsettled(&self, id: &str) -> bool {
+        !self.settled.is_empty() && !self.settled.contains(id)
+    }
+
+    /// Whether a keeper is one of the new ones: picked since the shoot was sorted, or sorted with
+    /// the last of those.
+    pub fn is_new(&self, id: &str) -> bool {
+        self.fresh.contains(id) || self.is_unsettled(id)
     }
 
     /// A moment the user named of which nothing is known to learn from.

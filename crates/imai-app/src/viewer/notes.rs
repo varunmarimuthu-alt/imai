@@ -52,6 +52,12 @@ pub(super) fn choose(mut ids: Vec<(usize, String)>, most: usize) -> Vec<usize> {
     ids.into_iter().map(|(i, _)| i).collect()
 }
 
+/// In so many of the next photos the face is looked for before anything else is measured, so the
+/// Close-up is on it when they come up.
+const LEAD: usize = 24;
+/// A photo behind the one shown is as urgent as one this many times as far ahead.
+const BEHIND: usize = 4;
+
 /// So much less sharp ([`crate::analysis::Place::clear`]) hardly shows.
 const NEARLY_AS_SHARP: f64 = 0.06;
 
@@ -156,6 +162,7 @@ impl Viewer {
             focus,
             raw,
             more: None,
+            quick: false,
         })
     }
 
@@ -165,6 +172,7 @@ impl Viewer {
             self.notes.generation,
             self.cull.generation,
             self.sort_generation,
+            self.names.generation,
         ];
         if let Some((k, jobs, all)) = &self.notes_todo
             && *k == key
@@ -183,18 +191,51 @@ impl Viewer {
                 ..j
             })
             .collect();
-        let jobs = Arc::new(jobs);
-        self.notes_todo = Some((key, Arc::clone(&jobs), chosen.len()));
-        (jobs, chosen.len())
+        // Those picked since the shoot was sorted are looked at one by one, whatever was drawn,
+        // and before anything else.
+        let new: Vec<usize> = self.new_picks();
+        let mut all = chosen.len();
+        let mut first = Vec::new();
+        for i in new {
+            let Some(j) = self.notes_job(i, false) else {
+                continue;
+            };
+            all += usize::from(!chosen.contains(&i));
+            let seen = self.notes.get(&j.id).copied();
+            if self.notes.is_unreadable(&j.id) {
+                continue;
+            }
+            match seen {
+                None => first.push(j),
+                Some(a) if !a.closer_tried => first.push(Job {
+                    more: Some((a, More::Closer)),
+                    ..j
+                }),
+                Some(_) => {}
+            }
+        }
+        first.extend(
+            jobs.into_iter()
+                .filter(|j| !first.iter().any(|f| f.id == j.id))
+                .collect::<Vec<_>>(),
+        );
+        let jobs = Arc::new(first);
+        self.notes_todo = Some((key, Arc::clone(&jobs), all));
+        (jobs, all)
     }
 
     /// What is still to measure for the scores of the whole folder: from the photo shown
     /// outwards, and the best frames of each burst again at full size.
     pub fn score_jobs(&self) -> Vec<Job> {
-        let mut out: Vec<((usize, usize), Job)> = Vec::new();
+        let mut out: Vec<((u8, usize, usize), Job)> = Vec::new();
+        // The user goes forward: what comes next is needed long before what is behind.
+        let far = |i: usize| match i.checked_sub(self.cur) {
+            Some(n) => n,
+            None => (self.cur - i).saturating_mul(BEHIND),
+        };
+        let soon = |i: usize| i >= self.cur && i - self.cur <= LEAD;
         for frames in self.analysis.moments() {
-            let near = frames.iter().map(|i| i.abs_diff(self.cur)).min();
-            let near = near.unwrap_or(usize::MAX);
+            let near = frames.iter().map(|&i| far(i)).min().unwrap_or(usize::MAX);
             let jobs: Vec<(usize, Job)> = frames
                 .iter()
                 .filter_map(|&i| Some((i, self.notes_job(i, false)?)))
@@ -203,8 +244,18 @@ impl Viewer {
             out.extend(
                 jobs.iter()
                     .filter(|(_, j)| self.notes.wants(j))
-                    // The photo shown first, then its neighbours.
-                    .map(|(i, j)| ((near, i.abs_diff(self.cur)), j.clone())),
+                    // The photo shown first and those about to be, then their neighbours.
+                    .map(|(i, j)| {
+                        let j = Job {
+                            quick: true,
+                            ..j.clone()
+                        };
+                        if soon(*i) {
+                            ((0, far(*i), 0), j)
+                        } else {
+                            ((2, near, far(*i)), j)
+                        }
+                    }),
             );
             if out.len() > before {
                 continue;
@@ -213,15 +264,23 @@ impl Viewer {
                 .iter()
                 .filter_map(|(i, j)| Some(((*i, j), *self.notes.get(&j.id)?)))
                 .collect();
+            let stage = if near <= LEAD { 1 } else { 2 };
             for ((_, j), a) in seen {
                 if !a.closer_tried && !self.notes.is_unreadable(&j.id) {
                     let more = Some((a, More::Closer));
-                    out.push(((near, usize::MAX), Job { more, ..j.clone() }));
+                    out.push(((stage, near, usize::MAX), Job { more, ..j.clone() }));
                 }
             }
         }
         out.sort_by_key(|j| j.0);
         out.into_iter().map(|j| j.1).collect()
+    }
+
+    /// Whether a face is still to be looked for in the photo shown or one of the next few.
+    pub fn faces_wanted_soon(&self) -> bool {
+        let next = self.lib.photos.iter().skip(self.cur).take(LEAD + 1);
+        next.map(id)
+            .any(|id| self.notes.get(&id).is_none() && !self.notes.is_unreadable(&id))
     }
 
     /// Changes when there may be something new to score.
@@ -243,6 +302,13 @@ impl Viewer {
             self.notes.get(&id).is_some() || self.notes.is_unreadable(&id)
         });
         (done.count(), self.lib.photos.len())
+    }
+
+    /// How many photos had the second, slower look at full size.
+    pub fn looked_closer_at(&self) -> usize {
+        let photos = self.lib.photos.iter();
+        let seen = photos.filter_map(|p| self.notes.get(&id(p)));
+        seen.filter(|a| a.closer_tried).count()
     }
 
     /// Nothing is left to score.

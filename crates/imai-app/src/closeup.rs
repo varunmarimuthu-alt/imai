@@ -63,6 +63,13 @@ struct State {
     next: Option<Ask>,
     /// Asked for all together ([`CloseUp::ask_all`]), the first first.
     later: VecDeque<Ask>,
+    /// Those in `later` are for photos not shown yet: one at a time, so a worker is free for the
+    /// photo the user turns to.
+    ahead: bool,
+    /// One of those is being made.
+    making: bool,
+    /// How long a part takes on this computer, in milliseconds.
+    each: Option<f32>,
     /// Photos being decoded: another part of one waits for it rather than decoding it again.
     decoding: HashSet<usize>,
     done: Vec<Part>,
@@ -150,8 +157,25 @@ impl CloseUp {
             .filter(|a| !failed.contains(&a.id))
             .collect();
         s.failed = failed;
+        s.ahead = false;
         drop(s);
         self.0.wake.notify_all();
+    }
+
+    /// Asks for the parts of the photos that come next, the next one first, instead of those
+    /// still waiting. What is shown now always goes before.
+    pub fn ask_ahead(&self, asks: Vec<Ask>) {
+        self.ask_all(asks);
+        self.0.lock().ahead = true;
+    }
+
+    /// For how many photos to have the part ready before they are shown: a slower computer has
+    /// to begin sooner.
+    pub fn how_far_ahead(&self) -> usize {
+        let each = self.0.lock().each.unwrap_or(0.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped
+        let more = (each / 50.0).clamp(0.0, 8.0) as usize;
+        3 + more
     }
 
     /// Lets go of a request nobody has begun: the user has moved on.
@@ -192,7 +216,7 @@ impl Drop for CloseUp {
 
 fn work(shared: &Shared) {
     loop {
-        let (ask, round) = {
+        let (ask, round, early) = {
             let mut s = shared.lock();
             loop {
                 if s.stop {
@@ -200,20 +224,24 @@ fn work(shared: &Shared) {
                 }
                 if let Some(a) = s.next.take() {
                     if s.decoding.insert(a.id) {
-                        break (a, s.round);
+                        break (a, s.round, false);
                     }
                     s.next = Some(a);
                 }
                 let free = s.later.iter().position(|a| !s.decoding.contains(&a.id));
+                let free = free.filter(|_| !(s.ahead && s.making));
                 if let Some(a) = free.and_then(|i| s.later.remove(i)) {
                     s.decoding.insert(a.id);
-                    break (a, s.round);
+                    let early = s.ahead;
+                    s.making |= early;
+                    break (a, s.round, early);
                 }
                 s = shared.wake.wait(s).unwrap_or_else(PoisonError::into_inner);
             }
         };
         let path = ask.path.clone();
         let id = ask.id;
+        let begun = std::time::Instant::now();
         let part = crate::logging::unharmed("close_up", &path, || {
             let whole = shared.held.of(&ask.path).map_or_else(
                 || {
@@ -227,12 +255,22 @@ fn work(shared: &Shared) {
         .flatten();
         let mut s = shared.lock();
         s.decoding.remove(&id);
+        if early {
+            s.making = false;
+            // Without what is cut out of a preview kept.
+            let took = begun.elapsed().as_secs_f32() * 1000.0;
+            s.each = Some(s.each.map_or(took, |e| e * 0.8 + took * 0.2));
+        }
         if s.round == round {
             match part {
                 Some((part, whole)) => {
                     // The other worker may be at a photo asked for later.
                     if s.latest == Some(id) {
                         *shared.held.lock() = Some((path, whole));
+                    }
+                    // Turned to while it was being made: there it is.
+                    if s.next.as_ref() == Some(&part.ask) {
+                        s.next = None;
                     }
                     s.done.push(part);
                 }

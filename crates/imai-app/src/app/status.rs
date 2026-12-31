@@ -111,6 +111,77 @@ impl ImaiApp {
         }
     }
 
+    /// What comes after culling, over the photo: Field Notes, then sorting. Once every photo is
+    /// decided, while sorting is not done, and when more is picked after it was.
+    fn next_steps(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        if self.finish.step.is_some() || self.names_window.is_some() || self.is_page_open() {
+            return;
+        }
+        let Some((text, sort)) = self.what_is_next() else {
+            return;
+        };
+        let p = theme::current(ctx);
+        let (mut notes, mut go) = (false, false);
+        Frame::new()
+            .fill(p.surface)
+            .stroke(egui::Stroke::new(tokens::HAIRLINE, p.accent))
+            .corner_radius(egui::CornerRadius::same(tokens::RADIUS))
+            .inner_margin(Margin::symmetric(grid(2), grid(1)))
+            .outer_margin(Margin::symmetric(grid(1), grid(1) / 2))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    super::state_dot(ui, Some(p.accent));
+                    ui.label(text);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let b = super::widgets::go_button(&p, &format!("2  {sort}"));
+                        go = ui.add(b).clicked();
+                        notes = ui
+                            .button("1  Field Notes")
+                            .on_hover_text("How your picks came out")
+                            .clicked();
+                    });
+                });
+            });
+        if notes {
+            self.open_notes();
+        } else if go {
+            self.go_on_sorting(ctx);
+        }
+    }
+
+    /// Where the shoot stands after culling, in words, and what the button to go on says.
+    pub fn what_is_next(&mut self) -> Option<(String, &'static str)> {
+        let sorting = self.sorting()?;
+        let v = self.viewer.as_mut()?;
+        let new = v.new_picks().len();
+        let culled = v.decided().1 >= v.len();
+        let kept = v.decided().0;
+        let n = session::thousands;
+        match sorting {
+            Sorting::Naming(..) => None,
+            _ if new == 1 => Some(("1 new pick since you sorted".into(), "Sort it")),
+            _ if new > 1 => Some((
+                format!("{} new picks since you sorted", n(new)),
+                "Sort them",
+            )),
+            Sorting::NotBegun if culled => {
+                let s = if kept == 1 { "" } else { "s" };
+                let text = format!("Every photo is decided: {} keeper{s}", n(kept));
+                Some((text, "Sort the keepers"))
+            }
+            Sorting::ToName(left) => {
+                let s = if left == 1 { "" } else { "s" };
+                let text = format!("Sorting: {} moment{s} left to name", n(left));
+                Some((text, "Go on sorting"))
+            }
+            Sorting::ToReview(left) => {
+                let text = format!("Sorting: {} species to look over", n(left));
+                Some((text, "Go on sorting"))
+            }
+            Sorting::NotBegun | Sorting::Done => None,
+        }
+    }
+
     /// What is left of the sorting, while its window is closed.
     fn sorting_in_short(&mut self) -> Option<String> {
         if self.names_window.is_some() || self.review.is_some() {
@@ -298,6 +369,6 @@ impl ImaiApp {
                 v.cull.stop_save();
             }
         }
-        let _ = ctx;
+        self.next_steps(ui, ctx);
     }
 }

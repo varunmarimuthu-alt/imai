@@ -165,6 +165,11 @@ impl ImaiApp {
         let Some(s) = self.sorting() else { return };
         self.finish.asked = true;
         self.clear_the_way();
+        let new = self.viewer.as_mut().map_or(0, |v| v.new_picks().len());
+        if new > 0 && !matches!(s, Sorting::Naming(..)) {
+            self.sort_new_picks(new);
+            return;
+        }
         // Closed in the middle of naming, or picked since: Imai has not looked at all of them, so
         // it goes on with those before it asks the user.
         let to_look = self.viewer.as_mut().is_some_and(Viewer::has_unlooked);
@@ -180,6 +185,19 @@ impl ImaiApp {
             }
             _ => Step::Sorted,
         });
+    }
+
+    /// The shoot was sorted, and more was picked since: those are saved, named, and put with the others of their species or into a folder of their own. The
+    /// place is known, so nothing is asked.
+    fn sort_new_picks(&mut self, new: usize) {
+        tracing::info!(
+            op = "sort_new",
+            photos = new,
+            "picked since the shoot was sorted"
+        );
+        self.finish.then_name = true;
+        self.finish.save_first = false;
+        self.begin_finish();
     }
 
     /// File → Sort the keepers: goes on, or begins with keepers that may not be saved yet.
@@ -422,6 +440,7 @@ impl ImaiApp {
         let keepers: usize = v.name_rows().iter().map(|r| r.frames.len()).sum();
         let kinds = v.kinds();
         let folders = v.three_folders();
+        let new = v.new_in_words();
         let named: usize = kinds.iter().map(|k| k.frames.len()).sum();
         let problem = v.names.problem.clone();
         let out = v.cull.output().is_some();
@@ -453,6 +472,12 @@ impl ImaiApp {
                 ui.horizontal(|ui| {
                     ui.add_space(3.0 * UNIT);
                     ui.label(RichText::new(format!("{}: {}", f.name, f.text())).color(p.text2));
+                });
+            }
+            if let Some(words) = &new {
+                ui.horizontal(|ui| {
+                    ui.add_space(3.0 * UNIT);
+                    ui.label(RichText::new(words).color(p.accent));
                 });
             }
             let left = kinds.iter().filter(|k| !k.is_done()).count();

@@ -17,7 +17,7 @@ use common::scene::{photo, taken_at};
 use common::{harness_with, pump, wait_ready};
 use egui::Key;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use imai_app::ImaiApp;
 use imai_app::session::Decision;
 use imai_app::viewer::passes::Facets;
@@ -149,28 +149,33 @@ fn field_notes_stay_closed_after_autopick_or_when_turned_off() {
 }
 
 #[test]
-fn nothing_is_measured_while_the_user_moves_through_the_photos() {
+fn only_the_next_faces_are_looked_for_while_the_user_moves_on() {
     let (_tmp, root) = folder();
     let settings = tempfile::tempdir().unwrap();
     let mut h = open(&root, settings.path());
-    let done = |h: &Harness<'_, ImaiApp>| h.state().viewer.as_ref().unwrap().scored().0;
-    let from = done(&h);
+    let far = |h: &Harness<'_, ImaiApp>| {
+        let v = h.state().viewer.as_ref().unwrap();
+        (30..PHOTOS)
+            .filter(|&i| v.face_in_words(i) != "measuring…")
+            .count()
+    };
     let t = Instant::now();
-    let mut slowest = Duration::ZERO;
     let mut i = 0;
     while t.elapsed() < Duration::from_secs(4) {
         i += 1;
-        h.state_mut().viewer.as_mut().unwrap().go(i % PHOTOS);
-        let step = Instant::now();
+        // Never past the fifth photo, so the last ones are not coming up.
+        h.state_mut().viewer.as_mut().unwrap().go(i % 5);
         h.step();
-        slowest = slowest.max(step.elapsed());
         std::thread::sleep(Duration::from_millis(60));
     }
-    // What had been begun may be finished, but nothing else is begun.
-    assert!(done(&h) <= from + 2, "{} while moving", done(&h) - from);
+    // What had been begun may be finished; the slower looks and the photos far off wait.
+    let slower = h.state().viewer.as_ref().unwrap().looked_closer_at();
+    assert!(slower <= 2, "{slower} looked at closer while moving");
+    assert!(far(&h) <= 2, "{} far off while moving", far(&h));
     // Then it goes on by itself.
     all_scored(&mut h);
-    assert_eq!(done(&h), PHOTOS);
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!((v.scored().0, v.looked_closer_at()), (PHOTOS, PHOTOS));
     h.state_mut().finish();
 }
 
@@ -255,9 +260,13 @@ fn hurrying_through_photos_always_ends_with_the_close_up_of_the_one_on_screen() 
             h.step();
         }
         // The panel open, the photo not zoomed, and a moment to look.
-        if h.query_by_label_contains(" at ").is_none()
-            && h.query_by_label_contains("loading…").is_none()
-        {
+        // "The face at 100 %", but not "not sure, look at the Close-up".
+        let shown = h.query_all_by_label_contains(" at ").any(|n| {
+            let n = n.accesskit_node();
+            let words = n.label().or_else(|| n.value());
+            words.is_some_and(|w| w.contains('%'))
+        });
+        if !shown && h.query_by_label_contains("loading…").is_none() {
             h.key_press(Key::Slash);
         }
         pump(&mut h, |h| {
@@ -509,5 +518,116 @@ fn the_wheel_zooms_where_the_pointer_is() {
         wheel(&mut h, -1.0);
     }
     assert_eq!(under(&h).1, None, "the whole photo again");
+    h.state_mut().finish();
+}
+
+#[test]
+fn the_close_ups_of_the_next_photos_are_ready_before_they_are_shown() {
+    let (_tmp, root) = folder();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = open(&root, settings.path());
+    // The faces of the photos that come next, without waiting for the whole folder.
+    pump(&mut h, |h| {
+        let v = h.state().viewer.as_ref().unwrap();
+        (0..3).all(|i| v.assessed(i).is_some() && v.closeup_is_ready(i))
+    });
+    for i in 1..4 {
+        h.state_mut().viewer.as_mut().unwrap().go(i);
+        h.step();
+        // In the first frame, not a quarter of a second later.
+        let v = h.state().viewer.as_ref().unwrap();
+        assert!(v.closeup_shows_current(), "photo {i}");
+        pump(&mut h, |h| {
+            h.state().viewer.as_ref().unwrap().closeup_is_ready(i + 1)
+        });
+    }
+    h.state_mut().finish();
+}
+
+#[test]
+fn the_wheel_zooms_the_close_up_and_it_stays_for_the_next_photos() {
+    let (_tmp, root) = folder();
+    let settings = tempfile::tempdir().unwrap();
+    let mut h = open(&root, settings.path());
+    all_scored(&mut h);
+    h.state_mut().viewer.as_mut().unwrap().go(0);
+    pump(&mut h, |h| {
+        h.query_by_label_contains("The face at").is_some()
+    });
+    let (full, shape) = (egui::Vec2::new(640.0, 480.0), egui::Vec2::new(40.0, 30.0));
+    let high = |h: &Harness<'_, ImaiApp>| {
+        let v = h.state().viewer.as_ref().unwrap();
+        v.closeup_at(full, shape).high
+    };
+    let usual = high(&h);
+    let at = closeup_middle(&h);
+    h.hover_at(at);
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::Vec2::new(0.0, 100.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    for _ in 0..30 {
+        h.step();
+    }
+    let closer = high(&h);
+    assert!(closer < usual * 0.9, "{usual} {closer}");
+    // On the next photo too, and still on its face.
+    h.state_mut().viewer.as_mut().unwrap().go(3);
+    h.step();
+    assert!(high(&h) < usual * 0.9);
+    h.get_by_label_contains("The face at");
+    h.state_mut().viewer.as_mut().unwrap().free_closeup();
+    assert!((high(&h) - usual).abs() < 1.0);
+    h.state_mut().finish();
+}
+
+#[test]
+fn where_the_user_puts_the_close_up_goes_on_to_the_next_bursts_without_a_face() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Card");
+    std::fs::create_dir_all(&root).unwrap();
+    // A burst, a photo ten seconds later, and one after a long time.
+    for (i, ms) in [0, 100, 200, 10_000, 3_600_000].into_iter().enumerate() {
+        let bytes = common::scene::taken_at(&photo("sharp", 3), ms);
+        std::fs::write(root.join(format!("DSC_{i:04}.JPG")), bytes).unwrap();
+    }
+    let settings = tempfile::tempdir().unwrap();
+    // Animals are found, and no head.
+    let mut h = harness_with(
+        egui::Theme::Dark,
+        Some(&root),
+        Some(settings.path()),
+        from(&Arc::new(Fake::default())),
+    );
+    wait_ready(&mut h);
+    pump(&mut h, |h| {
+        let v = h.state().viewer.as_ref().unwrap();
+        (0..5).all(|i| v.assessed(i).is_some_and(|a| a.animal.is_some()))
+    });
+    let what = |h: &mut Harness<'_, ImaiApp>, i: usize| {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        v.go(i);
+        let full = egui::Vec2::new(640.0, 480.0);
+        v.closeup_at(full, egui::Vec2::new(130.0, 100.0))
+    };
+    assert_eq!(what(&mut h, 3).what, "The animal, no face found");
+    what(&mut h, 0);
+    let place = egui::Vec2::new(0.45, 0.4);
+    h.state_mut().viewer.as_mut().unwrap().put_closeup(place);
+    for i in [0, 2, 3] {
+        let l = what(&mut h, i);
+        assert_eq!(l.what, "Where you put it", "photo {i}");
+        // The same spot of the animal, which has not moved here.
+        assert!((l.at - place * egui::Vec2::new(640.0, 480.0)).length() < 2.0);
+    }
+    assert_ne!(what(&mut h, 4).what, "Where you put it", "another scene");
+    // Taken back in one, it is over.
+    what(&mut h, 3);
+    h.state_mut().viewer.as_mut().unwrap().free_closeup();
+    assert_ne!(what(&mut h, 3).what, "Where you put it");
     h.state_mut().finish();
 }

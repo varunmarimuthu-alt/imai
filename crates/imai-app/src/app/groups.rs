@@ -39,7 +39,7 @@ impl ImaiApp {
             && self.settings.cull_by.is_none()
             && self.viewer.is_some()
             && self.picker.is_none()
-            && !self.show_cheatsheet // one window at a time
+            && !self.at_start_window() // one window at a time
             && !self.show_skipped
     }
 
@@ -105,7 +105,8 @@ impl ImaiApp {
 
     /// The last photo was reached and some were passed over.
     pub(super) fn draw_passed_over(&mut self, ctx: &egui::Context) {
-        if self.show_settings || self.show_cheatsheet || self.show_about || self.picker.is_some() {
+        if self.show_settings || self.at_start_window() || self.show_about || self.picker.is_some()
+        {
             return;
         }
         let Some(n) = self

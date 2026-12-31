@@ -147,3 +147,12 @@ fn standing(h: &Harness<'_, ImaiApp>) -> String {
         v.looked_at_for()
     )
 }
+
+/// Keys with one already saved: nobody is asked for one at the start.
+#[allow(dead_code)] // not in every test
+pub(crate) fn with_a_key() -> imai_app::ai::KeysFrom {
+    use imai_app::ai::Keys as _;
+    let keys = imai_app::ai::SessionKeys::default();
+    keys.set("gemini", Some("pretend")).unwrap();
+    imai_app::ai::KeysFrom(std::sync::Arc::new(keys))
+}

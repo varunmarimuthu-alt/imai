@@ -10,9 +10,11 @@ use egui::{Color32, Pos2, Rect, Sense, TextureHandle, TextureOptions, Ui, Vec2};
 use imai_vision::clarity::Verdict;
 
 use super::{CLOSEUP_DWELL, Viewer};
+use crate::analysis::captured_seconds;
 use crate::closeup::Ask;
 use crate::library::Photo;
 use crate::notes::assess::ToldFace;
+use crate::notes::report::Assessed;
 use crate::pipeline::Level;
 use crate::theme::{self, UNIT, tokens};
 
@@ -23,7 +25,25 @@ const AROUND_FOCUS: f32 = 0.2;
 /// The room left around everything in a wide view, as times its size.
 const ROOM: f32 = 1.25;
 /// Parts kept on the graphics card, each no bigger than the panel.
-const KEPT: usize = 12;
+const KEPT: usize = 32;
+
+/// The Close-up can be this much closer than usual, and this much wider.
+const ZOOM: (f32, f32) = (0.5, 12.0);
+/// A turn of the wheel by this many points looks e times closer.
+const WHEEL: f32 = 250.0;
+/// With the wheel turned this near the middle (of the panel's size), the place stays the same.
+const MIDDLE: f32 = 0.15;
+/// Bursts this many seconds later are still of the same animal, as far as anyone knows.
+const SAME_SCENE: f64 = 600.0;
+
+/// Where the user put the Close-up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hand {
+    /// The photo it was in, by its id.
+    pub of: usize,
+    /// As fractions of the frame.
+    pub at: Vec2,
+}
 
 /// A part of a photo on the graphics card.
 pub(super) struct Shown {
@@ -155,14 +175,11 @@ impl Viewer {
             .and_then(focus_of)
             .map(|f| [f.x, f.y, f.width, f.height].map(|v| v as f32))
             .filter(|f| f.iter().all(|v| (0.0..=1.0).contains(v)));
-        let hand = photo
-            .and_then(|p| self.hands.get(&p.id))
-            .map(|v| [v.x, v.y])
-            .or_else(|| {
-                // Shown as the face, and not measured there yet.
-                let told = self.notes.told_face(&super::notes::id(photo?))?;
-                self.assessed(i).is_none().then_some(told.at)
-            });
+        let hand = self.hand_in(i).map(|v| [v.x, v.y]).or_else(|| {
+            // Shown as the face, and not measured there yet.
+            let told = self.notes.told_face(&super::notes::id(photo?))?;
+            self.assessed(i).is_none().then_some(told.at)
+        });
         let Some(a) = self.assessed(i) else {
             return Known {
                 focus,
@@ -180,11 +197,68 @@ impl Viewer {
         }
     }
 
+    /// Where the user's own place for the Close-up is in photo `i`: moved with the animal in the
+    /// other frames of its burst, and in the bursts after it until a face is found by itself.
+    fn hand_in(&self, i: usize) -> Option<Vec2> {
+        let photo = self.lib.photos.get(i)?;
+        let here = self.hands.get(&photo.id);
+        if let Some(h) = here.filter(|h| h.of == photo.id) {
+            return Some(h.at);
+        }
+        let hand = here.or(self.carried.as_ref())?;
+        let from = self.lib.photos.iter().position(|q| q.id == hand.of)?;
+        if here.is_none() {
+            let since = captured_seconds(photo)? - captured_seconds(self.lib.photos.get(from)?)?;
+            if !(0.0..=SAME_SCENE).contains(&since) {
+                return None;
+            }
+        }
+        let face = |a: &Assessed| a.face();
+        let animal = |a: &Assessed| {
+            let [x0, y0, x1, y1] = a.animal?;
+            let r = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+            (r.width() > 0.0 && r.height() > 0.0).then_some(r)
+        };
+        let (was, is) = (self.assessed(from), self.assessed(i));
+        let (was_face, is_face) = (was.as_ref().and_then(face), is.as_ref().and_then(face));
+        let to = match (was_face, is_face) {
+            // Another place than the face Imai found, in the same burst: beside the face again.
+            (Some(a), Some(b)) if here.is_some() && a[2] > 0.0 => {
+                let off = hand.at - Vec2::new(a[0], a[1]);
+                Vec2::new(b[0], b[1]) + off * (b[2] / a[2])
+            }
+            // Found here, though not where the user put it: what the user was looking for.
+            (_, Some(_)) => return None,
+            _ => {
+                let was = was.as_ref().and_then(animal);
+                let was = was.filter(|r| r.expand(0.05).contains(hand.at.to_pos2()));
+                match (was, is.as_ref().and_then(animal)) {
+                    (Some(a), Some(b)) => {
+                        b.min.to_vec2() + (hand.at - a.min.to_vec2()) / a.size() * b.size()
+                    }
+                    _ => hand.at,
+                }
+            }
+        };
+        Some(to.clamp(Vec2::ZERO, Vec2::splat(1.0)))
+    }
+
     /// Where the Close-up looks in a photo of size `full`, shown in `shape` screen pixels.
     pub fn closeup_at(&self, full: Vec2, shape: Vec2) -> Look {
-        let k = self.known();
-        let look = k.look(full, shape);
+        self.closeup_of(self.cur, full, shape)
+    }
+
+    fn closeup_of(&self, i: usize, full: Vec2, shape: Vec2) -> Look {
+        let k = self.known_of(i);
+        let mut look = k.look(full, shape);
         if !self.closeup_actual {
+            if (self.closeup_zoom - 1.0).abs() > 0.01 {
+                // Closer by the wheel: twice as large as the photo's own pixels at most.
+                let short = full.min_elem();
+                let least = (shape.y / 2.0).min(short);
+                look.high = (look.high / self.closeup_zoom).clamp(least, short.max(look.high));
+                look.wide &= self.closeup_zoom < 1.0;
+            }
             return look;
         }
         // 100 %, at one place rather than between two.
@@ -231,18 +305,42 @@ impl Viewer {
             .iter()
             .filter_map(|&i| self.lib.photos.get(i).map(|p| p.id))
             .collect();
+        let Some(of) = self.current().map(|p| p.id) else {
+            return;
+        };
         let at = at.clamp(Vec2::ZERO, Vec2::splat(1.0));
+        let hand = Hand { of, at };
         for id in ids {
-            self.hands.insert(id, at);
+            self.hands.insert(id, hand);
         }
-        self.closeup_hand = true;
+        self.carried = Some(hand);
+    }
+
+    /// The Close-up looks `factor` times closer, around `spot` (fractions of the photo) if that is
+    /// not near its middle. It stays so for the next photos.
+    fn zoom_closeup(&mut self, factor: f32, full: Vec2, screen: Vec2, spot: Option<Vec2>) {
+        let before = self.closeup_at(full, screen);
+        if self.closeup_actual {
+            // From 100 % on.
+            self.closeup_actual = false;
+            self.closeup_zoom = 1.0;
+            let usual = self.closeup_at(full, screen).high;
+            self.closeup_zoom = usual / before.high.max(1.0);
+        }
+        self.closeup_zoom = (self.closeup_zoom * factor).clamp(ZOOM.0, ZOOM.1);
+        let after = self.closeup_at(full, screen);
+        if let Some(spot) = spot {
+            // What is under the pointer stays there.
+            let middle = before.at / full;
+            self.put_closeup(spot - (spot - middle) * (after.high / before.high.max(1.0)));
+        }
     }
 
     /// The face is where the user put the Close-up: the burst is measured again there, and
     /// finding faces learns from it. In the other frames it is looked for around the same part of
     /// the animal.
     pub fn this_is_the_face(&mut self) {
-        let Some(at) = self.current().and_then(|p| self.hands.get(&p.id)).copied() else {
+        let Some(at) = self.hand_in(self.cur) else {
             return;
         };
         let mut frames = self.analysis.burst_frames(self.cur);
@@ -272,8 +370,8 @@ impl Viewer {
             self.hands.remove(&p.id);
         }
         self.notes.tell_faces(told);
+        self.carried = None;
         self.closeup_actual = false;
-        self.closeup_hand = false;
     }
 
     /// The Close-up finds its place by itself again in this burst, and a face shown is taken
@@ -291,7 +389,15 @@ impl Viewer {
                 self.hands.remove(&p.id);
             }
         }
+        self.carried = None;
+        self.closeup_zoom = 1.0;
         self.closeup_actual = false;
+    }
+
+    /// Whether the Close-up of photo `i` is ready to be shown (tests).
+    pub fn closeup_is_ready(&self, i: usize) -> bool {
+        let p = self.lib.photos.get(i);
+        p.is_some_and(|p| self.parts.iter().any(|s| s.ask.id == p.id))
     }
 
     /// Whether the Close-up shows the current photo in full detail (tests).
@@ -305,10 +411,41 @@ impl Viewer {
         self.closeup.forget();
         self.parts.clear();
         self.part_asked = None;
+        self.parts_ahead.clear();
+    }
+
+    /// Has the Close-ups of the next photos made before they are shown, each on its face. Only
+    /// once this one is there, and only where Imai has looked for the face.
+    fn prepare_parts(&mut self, screen: Vec2) {
+        let most = if self.removable {
+            AHEAD_ON_CARD
+        } else {
+            self.closeup.how_far_ahead()
+        };
+        let cur = self.cur;
+        let order = self.order();
+        let at = crate::pipeline::position_in(order, cur);
+        let next: Vec<usize> = order.iter().skip(at + 1).take(most).copied().collect();
+        let looks = self.notes.no_finder.is_none();
+        let asks: Vec<Ask> = next
+            .into_iter()
+            .filter(|&i| !looks || self.assessed(i).is_some())
+            .filter_map(|i| {
+                let photo = self.lib.photos.get(i)?;
+                let full = super::views::upright_size(photo).filter(|s| s.min_elem() >= 1.0)?;
+                let (corner, size) = cut_out(full, screen, self.closeup_of(i, full, screen));
+                Some(part_of(photo, full, corner, size, screen))
+            })
+            .filter(|a| !self.parts.iter().any(|p| p.ask == *a))
+            .collect();
+        if asks != self.parts_ahead {
+            self.closeup.ask_ahead(asks.clone());
+            self.parts_ahead = asks;
+        }
     }
 
     /// Takes in the parts that are ready, and asks for `ask` unless it is there or on its way.
-    fn fetch_part(&mut self, ctx: &egui::Context, ask: Ask) {
+    fn fetch_part(&mut self, ctx: &egui::Context, ask: Ask, screen: Vec2) {
         for part in self.closeup.take() {
             let texture = ctx.load_texture(
                 format!("close-up-{}", part.ask.id),
@@ -329,6 +466,10 @@ impl Viewer {
             });
         }
         let there = self.parts.iter().any(|p| p.ask == ask);
+        if there || self.closeup.has_failed(ask.id) {
+            #[allow(clippy::cast_precision_loss)] // a panel's pixels
+            self.prepare_parts(screen);
+        }
         if there || self.part_asked.as_ref() == Some(&ask) {
             return;
         }
@@ -365,12 +506,6 @@ impl Viewer {
         let Some(photo) = self.current().cloned() else {
             return;
         };
-        // Another burst: the close-up at 100 % ends with the place the user chose for it.
-        let hand = self.hands.contains_key(&photo.id);
-        if self.closeup_hand && !hand {
-            self.closeup_actual = false;
-        }
-        self.closeup_hand = hand;
         let whole = self
             .textures
             .get((photo.id, Level::Screen))
@@ -392,7 +527,11 @@ impl Viewer {
         let screen = shape * ui.ctx().pixels_per_point();
         let look = self.closeup_at(full, screen);
         let (corner, size) = cut_out(full, screen, look);
-        self.fetch_part(ui.ctx(), part_of(&photo, full, corner, size, screen));
+        self.fetch_part(
+            ui.ctx(),
+            part_of(&photo, full, corner, size, screen),
+            screen,
+        );
 
         // The photo as it is on screen already, and over it the part in full detail.
         let scale = shape.x / size.x;
@@ -419,6 +558,19 @@ impl Viewer {
             let middle = spot(rect.center());
             self.put_closeup(middle - response.drag_delta() / img.size());
         }
+        if response.hovered() {
+            let turned = ui.input(|i| i.smooth_scroll_delta.y);
+            if turned != 0.0 {
+                // The panel, not what is around it.
+                ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+                let aside = response.hover_pos().filter(|at| {
+                    let off = (*at - rect.center()) / rect.size();
+                    off.abs().max_elem() > MIDDLE
+                });
+                self.zoom_closeup((turned / WHEEL).exp(), full, screen, aside.map(spot));
+                ui.ctx().request_repaint();
+            }
+        }
         if response.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         } else if response.hovered() {
@@ -432,7 +584,7 @@ impl Viewer {
         }
 
         let (words, warn) = self.sharpness_in_words();
-        if look.wide {
+        if self.show_focus {
             self.mark_focus(&painter, img);
         }
         if self.circles {
@@ -447,19 +599,20 @@ impl Viewer {
         let dragged = response.dragged();
         ui.label(theme::fitted(ui, &note, wide, 1, colour));
         response.on_hover_text(if self.closeup_actual {
-            "Drag to move. Click to go back. Double-click: find the face again."
+            "Drag to move, wheel to zoom. Click to go back. Double-click: find the face again."
         } else {
-            "Drag to move. Click a spot to see it at 100 %. Double-click: find the face again."
+            "Drag to move, wheel to zoom. Click a spot to see it at 100 %. Both stay for the next \
+             photos. Double-click: find the face again."
         });
-        if self.can_be_shown && self.hands.contains_key(&photo.id) && !dragged {
+        if self.can_be_shown && self.hand_in(self.cur).is_some() && !dragged {
             self.face_button(ui, rect, img);
         }
     }
 
     /// "This is the face", over the bottom of the panel, and the spot it means.
     fn face_button(&mut self, ui: &mut Ui, rect: Rect, img: Rect) {
-        if let Some(at) = self.current().and_then(|p| self.hands.get(&p.id)) {
-            let at = img.min + *at * img.size();
+        if let Some(at) = self.hand_in(self.cur) {
+            let at = img.min + at * img.size();
             let line = Stroke::new(1.5, tokens::SUGGEST);
             let painter = ui.painter_at(rect);
             for d in [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)] {
@@ -502,6 +655,20 @@ impl Viewer {
         let k = self.known();
         let dark = Color32::from_black_alpha(130);
         if let Some([x, y, w, h]) = k.focus {
+            let middle = img.min + Vec2::new(x, y) * img.size();
+            let view = painter.clip_rect();
+            if !view.contains(middle) {
+                // The camera focused elsewhere: which way, at the edge.
+                let edge = view.shrink(1.25 * UNIT);
+                let at = middle.clamp(edge.min, edge.max);
+                let to = (middle - at).normalized() * UNIT;
+                let side = Vec2::new(-to.y, to.x) * 0.7;
+                let tip = [at + to, at - to * 0.3 + side, at - to * 0.3 - side];
+                let line = Stroke::new(1.0, dark);
+                let fill = theme::current(painter.ctx()).accent;
+                painter.add(egui::Shape::convex_polygon(tip.to_vec(), fill, line));
+                return;
+            }
             // As large as the camera's focus area, as over the photo itself.
             let size = (Vec2::new(w, h) * img.size()).max(Vec2::splat(1.5 * UNIT));
             let at = Rect::from_center_size(img.min + Vec2::new(x, y) * img.size(), size);
@@ -518,6 +685,9 @@ impl Viewer {
         }
     }
 }
+
+/// Close-ups made ahead while photos are read from a card, which is slow and shared.
+const AHEAD_ON_CARD: usize = 2;
 
 fn focus_of(p: &Photo) -> Option<imai_raw::FocusArea> {
     p.meta.as_ref()?.inspection.as_ref()?.metadata.focus.clone()

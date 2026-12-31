@@ -67,7 +67,7 @@ impl ImaiApp {
             && !self.show_about
             && !self.show_licences
             && !self.show_skipped
-            && !self.show_cheatsheet
+            && !self.at_start_window()
             && self.last_pass.is_none()
     }
 

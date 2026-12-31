@@ -32,12 +32,19 @@ pub struct Kind {
     pub frames: Vec<usize>,
     /// How many of them the user has looked over.
     pub reviewed: usize,
+    /// How many came after the shoot was sorted; they are the first of `frames`.
+    pub new: usize,
 }
 
 impl Kind {
     /// Whether that name is this species: one folder is one species, however the name came.
     pub fn is(&self, name: &Name) -> bool {
         self.name == *name || self.name.folder().is_some_and(|f| Some(f) == name.folder())
+    }
+
+    /// The species itself came with the new photos.
+    pub fn is_all_new(&self) -> bool {
+        self.new > 0 && self.new == self.frames.len()
     }
 
     /// Every photo was looked over.
@@ -120,6 +127,7 @@ impl Viewer {
                     name: name.clone(),
                     frames: Vec::new(),
                     reviewed: 0,
+                    new: 0,
                 });
                 kinds.len() - 1
             });
@@ -128,7 +136,8 @@ impl Viewer {
             kinds[at].reviewed += seen.count();
         }
         for k in &mut kinds {
-            k.frames.sort_unstable();
+            k.frames.sort_by_cached_key(|&i| (!self.is_new(i), i));
+            k.new = k.frames.iter().filter(|&&i| self.is_new(i)).count();
         }
         kinds.sort_by_cached_key(|k| {
             let others = k.name.group != "birds";
@@ -162,6 +171,31 @@ impl Viewer {
             }
         }
         all
+    }
+
+    /// What came with the last picks: "New: 2 House Crow, 1 Lion (a new species)".
+    pub fn new_in_words(&mut self) -> Option<String> {
+        let kinds = self.kinds();
+        let mut parts: Vec<String> = kinds
+            .iter()
+            .filter(|k| k.new > 0)
+            .map(|k| {
+                let first = if k.is_all_new() {
+                    " (a new species)"
+                } else {
+                    ""
+                };
+                format!("{} {}{first}", thousands(k.new), k.name.text())
+            })
+            .collect();
+        let named: usize = kinds.iter().map(|k| k.new).sum();
+        let rows = self.name_rows();
+        let all = rows.iter().flat_map(|r| &r.ids);
+        let new = all.filter(|id| self.names.is_new(id)).count();
+        if new > named {
+            parts.push(format!("{} to name", thousands(new - named)));
+        }
+        (!parts.is_empty()).then(|| format!("New: {}", parts.join(", ")))
     }
 
     /// What Imai took these photos for, the likeliest first.
@@ -387,6 +421,9 @@ impl Viewer {
         let at = Pos2::new(t.min.x + 2.0, y);
         tp.with_clip_rect(t)
             .text(at, Align2::LEFT_CENTER, short, font, ink);
+        if self.is_new(i) {
+            new_badge(&tp, pic.right_top() + Vec2::new(-UNIT / 2.0, UNIT / 2.0));
+        }
         if r.double_clicked() {
             return Some(Tile::Twice(i));
         }
@@ -395,4 +432,16 @@ impl Viewer {
         }
         r.clicked().then_some(Tile::Mark(i))
     }
+}
+
+/// "New", with its top right corner at `at`.
+fn new_badge(painter: &egui::Painter, at: Pos2) {
+    let p = theme::current(painter.ctx());
+    let font = FontId::proportional(tokens::SIZE_SMALL);
+    let words = painter.layout_no_wrap("New".to_owned(), font, theme::on_accent(&p));
+    let size = words.size() + Vec2::new(1.5 * UNIT, UNIT / 2.0);
+    let r = Rect::from_min_size(at - Vec2::new(size.x, 0.0), size);
+    painter.rect_filled(r, CornerRadius::same(tokens::RADIUS / 2), p.accent);
+    let ink = theme::on_accent(&p);
+    painter.galley(r.min + Vec2::new(0.75 * UNIT, UNIT / 4.0), words, ink);
 }

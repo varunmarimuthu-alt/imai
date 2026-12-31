@@ -233,7 +233,10 @@ impl ImaiApp {
             .show(ui, |ui| {
                 if r.large.is_some() {
                     v.loupe(ui);
-                    v.clicked = None;
+                    // The right button made it large, and brings all of them back.
+                    if v.clicked.take().is_some_and(|(_, left)| !left) {
+                        act = Some(Act::Large(None));
+                    }
                     return;
                 }
                 let rect = ui.available_rect_before_wrap();
@@ -309,9 +312,13 @@ fn species_list(ui: &mut Ui, kinds: &[Kind], r: &Review, unnamed: usize, act: &m
                         tokens::SUGGEST
                     };
                     state_dot(ui, Some(dot));
-                    let n = RichText::new(thousands(k.frames.len()))
-                        .small()
-                        .color(p.text2);
+                    let all = thousands(k.frames.len());
+                    let n = if k.new > 0 {
+                        let words = format!("{} new  ·  {all}", thousands(k.new));
+                        RichText::new(words).small().color(p.accent)
+                    } else {
+                        RichText::new(all).small().color(p.text2)
+                    };
                     let b = Button::new(k.name.text())
                         .right_text(n)
                         .selected(r.is_at(k))
@@ -358,7 +365,7 @@ fn bar(ui: &mut Ui, kind: &Kind, r: &mut Review, act: &mut Option<Act>) {
             if let Some(i) = r.large {
                 let wrong = r.marked.contains(&i);
                 if ui
-                    .add(go_button(&p, "Back to all  (Space)").min_size(tall))
+                    .add(go_button(&p, "Back to all  (right-click or Space)").min_size(tall))
                     .clicked()
                 {
                     *act = Some(Act::Large(None));

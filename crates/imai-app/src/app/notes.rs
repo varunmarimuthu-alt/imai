@@ -119,6 +119,7 @@ impl ImaiApp {
             self.notes_open = false;
             return;
         };
+        let new = v.new_picks();
         let report = if v.ready && v.notes.is_ready() {
             v.notes_report()
         } else {
@@ -144,7 +145,9 @@ impl ImaiApp {
                 ui.label(s);
                 ui.add_space(UNIT / 2.0);
             }
-            if decided >= v.len()
+            if !new.is_empty() {
+                new_picks(ui, v, &new, &mut act);
+            } else if decided >= v.len()
                 && let Some(s) = sorting
             {
                 next_step(ui, s, &mut act);
@@ -230,6 +233,45 @@ fn next_step(ui: &mut Ui, s: Sorting, act: &mut Option<Act>) {
         ui.label(RichText::new(about).color(p.text2));
     });
     ui.add_space(UNIT / 2.0);
+}
+
+/// So many new picks are listed; more are only counted.
+const LISTED: usize = 8;
+
+/// The photos picked since the shoot was sorted: what Imai saw in each, and the way on.
+fn new_picks(ui: &mut Ui, v: &Viewer, new: &[usize], act: &mut Option<Act>) {
+    let p = theme::current(ui.ctx());
+    ui.horizontal(|ui| {
+        if ui
+            .add(super::widgets::go_button(&p, "Sort the new picks"))
+            .clicked()
+        {
+            *act = Some(Act::Sort);
+        }
+        let words = match new.len() {
+            1 => "1 new pick since you sorted".to_owned(),
+            n => format!("{} new picks since you sorted", thousands(n)),
+        };
+        ui.label(theme::title(words));
+    });
+    for &i in new.iter().take(LISTED) {
+        let Some(photo) = v.lib.photos.get(i) else {
+            continue;
+        };
+        ui.horizontal(|ui| {
+            if ui.link(&photo.name).clicked() {
+                *act = Some(Act::Go(i));
+            }
+            let score = v.quality(i).map(|(s, _)| format!("score {s}  ·  "));
+            let words = format!("{}{}", score.unwrap_or_default(), v.face_in_words(i));
+            ui.label(RichText::new(words).small().color(p.text2));
+        });
+    }
+    if new.len() > LISTED {
+        let words = format!("and {} more", thousands(new.len() - LISTED));
+        ui.label(RichText::new(words).small().color(p.text2));
+    }
+    ui.add_space(UNIT);
 }
 
 fn status(

@@ -14,6 +14,7 @@ mod ai;
 mod chooser;
 pub mod finish;
 mod groups;
+mod key;
 mod keys;
 mod layout;
 mod learning;
@@ -216,6 +217,8 @@ pub struct ImaiApp {
     motion_pref: MotionPref,
     os_reduced_motion: bool,
     show_cheatsheet: bool,
+    /// The window for the key of an AI, before anything else.
+    ask_key: key::AskForKey,
     /// The last frame showed how far the reading is, and no photo.
     reading_shown: bool,
     /// The splash, until this long after the first frame.
@@ -344,6 +347,7 @@ pub struct ImaiApp {
 impl ImaiApp {
     /// Builds the app: installs the theme and the SVG loader, and reads the settings (a small
     /// file, before the first frame).
+    #[allow(clippy::too_many_lines)] // a list of what it begins with
     pub fn new(ctx: &egui::Context, options: AppOptions) -> Self {
         theme::install(ctx, options.reduced_motion);
         // Ctrl + plus, minus and 0 zoom the photo (handled in `handle_shortcuts`). egui would
@@ -380,6 +384,7 @@ impl ImaiApp {
             reading_shown: false,
             splash: options.splash.then(Splash::default),
             show_cheatsheet: options.ask_first && settings.keys_at_start,
+            ask_key: key::AskForKey::No,
             settings,
             store,
             available_memory: options.available_memory,
@@ -443,6 +448,9 @@ impl ImaiApp {
             asking_to_quit: false,
             quit_agreed: false,
         };
+        if options.ask_first {
+            app.look_for_key();
+        }
         if let Some(dir) = options.open {
             app.open_path(dir);
         }
@@ -1091,7 +1099,8 @@ impl eframe::App for ImaiApp {
                 self.central(ui, &ctx);
             }
         }
-        if self.show_cheatsheet {
+        // The key first, then the shortcuts.
+        if !self.draw_ask_key(&ctx) && self.show_cheatsheet {
             self.cheatsheet(&ctx);
         }
         if self.show_about {
@@ -1223,7 +1232,7 @@ impl ImaiApp {
             && self.viewer.is_none()
             && self.opening.is_none()
             && !self.is_page_open()
-            && !self.show_cheatsheet
+            && !self.at_start_window()
         {
             self.open_import();
         }

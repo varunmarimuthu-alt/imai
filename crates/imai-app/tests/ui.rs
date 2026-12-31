@@ -3,6 +3,8 @@
 
 //! Headless UI tests through the accessibility tree (no GPU needed).
 
+mod common;
+
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
@@ -373,6 +375,7 @@ fn the_keys_are_shown_at_the_start_until_turned_off_and_are_in_settings() {
         let options = AppOptions {
             jpeg_photos: true,
             ask_first: true,
+            keys: common::with_a_key(),
             settings_dir: Some(tmp.path().to_path_buf()),
             ..AppOptions::default()
         };
@@ -407,4 +410,87 @@ fn the_keys_are_shown_at_the_start_until_turned_off_and_are_in_settings() {
     h.run();
     h.get_by_label("Got it");
     drop(h);
+}
+
+#[test]
+fn without_a_key_an_ai_is_offered_before_the_shortcuts_until_there_is_one() {
+    use imai_app::ai::{Keys as _, KeysFrom, SessionKeys};
+    let tmp = tempfile::tempdir().unwrap();
+    let keys = std::sync::Arc::new(SessionKeys::default());
+    let start = || {
+        let options = AppOptions {
+            jpeg_photos: true,
+            ask_first: true,
+            keys: KeysFrom(std::sync::Arc::clone(&keys) as _),
+            settings_dir: Some(tmp.path().to_path_buf()),
+            ..AppOptions::default()
+        };
+        let mut h = Harness::builder()
+            .with_max_steps(20)
+            .with_size([960.0, 600.0])
+            .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()));
+        let t = std::time::Instant::now();
+        while !h.state().asks_for_key()
+            && h.query_by_label("Got it").is_none()
+            && t.elapsed().as_secs() < 20
+        {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h.run();
+        h
+    };
+    for _ in 0..2 {
+        // Every time, until there is a key.
+        let mut h = start();
+        assert!(h.state().asks_for_key());
+        assert!(h.query_by_label("Got it").is_none(), "the shortcuts wait");
+        h.get_by_label("How do I get a key?").click();
+        h.run();
+        for (service, step) in [
+            ("OpenAI", "2.  Under Billing, add your payment details"),
+            ("Claude", "1.  Open the Claude Console"),
+            ("Google Gemini", "1.  Open Google AI Studio"),
+        ] {
+            h.get_by_label(service).click();
+            h.run();
+            h.get_by_label_contains(step);
+            // All of it fits the smallest window.
+            for what in ["Not now", "Open the page in the browser", "Save key"] {
+                let r = h.get_by_label(what).rect();
+                assert!(r.min.y > 0.0 && r.max.y < 600.0, "{service} {what} {r:?}");
+            }
+        }
+        h.get_by_label("Not now").click();
+        h.run();
+        assert!(!h.state().asks_for_key());
+        assert!(!h.state().settings.ai.on, "nothing was chosen");
+        h.get_by_label("Got it");
+    }
+    let mut h = start();
+    h.get_by_label("Claude").click();
+    h.run();
+    h.get_by_role(Role::PasswordInput).click();
+    h.run();
+    h.get_by_role(Role::PasswordInput)
+        .type_text("sk-pretend-key");
+    h.run();
+    h.get_by_label("Save key").click();
+    let t = std::time::Instant::now();
+    while h.query_by_label("Done").is_none() && t.elapsed().as_secs() < 20 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // The window has grown by a line.
+    h.run();
+    h.get_by_label("Done").click();
+    h.run();
+    let ai = &h.state().settings.ai;
+    assert_eq!((ai.service.as_str(), ai.on), ("claude", true));
+    assert!(keys.get("claude").unwrap().is_some());
+    drop(h);
+    // Never again.
+    let h = start();
+    assert!(!h.state().asks_for_key());
+    h.get_by_label("Got it");
 }

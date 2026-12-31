@@ -239,6 +239,9 @@ impl ImaiApp {
                         self.finish.step = Some(Step::Sorting);
                     }
                 }
+                if self.finish.filed == Some(now) && self.finish.step == Some(Step::Sorted) {
+                    v.settle_names();
+                }
             }
             Step::Ask => {}
         }

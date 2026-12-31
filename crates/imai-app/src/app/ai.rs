@@ -53,7 +53,7 @@ impl AiSettings {
         }
     }
 
-    fn poll(&mut self) {
+    pub(super) fn poll(&mut self) {
         let Some(rx) = &self.rx else { return };
         let done = match rx.try_recv() {
             Ok(d) => d,
@@ -87,7 +87,7 @@ impl AiSettings {
     }
 
     /// Another AI: its own key and models, nothing carried over. Looks up whether it has a key.
-    fn follow(&mut self, ctx: &egui::Context, choice: &mut AiChoice, keys: &KeysFrom) {
+    pub(super) fn follow(&mut self, ctx: &egui::Context, choice: &mut AiChoice, keys: &KeysFrom) {
         if self.service != choice.service {
             // Not when Settings has just been opened.
             if !self.service.is_empty() {
@@ -220,6 +220,11 @@ impl AiSettings {
                 ui.spinner();
             }
         });
+        self.message(ui);
+    }
+
+    /// How the last thing asked for went.
+    pub(super) fn message(&self, ui: &mut Ui) {
         if let Some((good, text)) = &self.message {
             ui.horizontal(|ui| {
                 state_dot(ui, Some(if *good { tokens::PICK } else { tokens::REJECT }));
@@ -228,7 +233,12 @@ impl AiSettings {
         }
     }
 
-    fn key_row(&mut self, ui: &mut Ui, choice: &AiChoice, keys: &KeysFrom) {
+    /// There is a key for the AI chosen.
+    pub(super) fn has_key(&self) -> bool {
+        self.has_key == Some(true)
+    }
+
+    pub(super) fn key_row(&mut self, ui: &mut Ui, choice: &AiChoice, keys: &KeysFrom) {
         let p = theme::current(ui.ctx());
         ui.horizontal(|ui| {
             let label = ui.label("Key");
