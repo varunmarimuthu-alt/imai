@@ -1039,8 +1039,6 @@ fn the_question_at_the_end() {
     }
     h.state_mut().save_now();
     common::pump(&mut h, |h| h.state().is_notes_open());
-    // The list of skipped files.
-    h.key_press(egui::Key::Escape);
     h.step();
     save(&mut h, "finish-1-notes.png");
     h.key_press(egui::Key::Escape);
