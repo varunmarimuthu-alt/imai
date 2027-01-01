@@ -243,7 +243,7 @@ fn the_shortlist_shows_those_marked_large() {
 }
 
 /// Eight photos measured as `eyes` say (how clear the eye is; 0 for none seen), the faces all
-/// sharp, and known before their folder is opened.
+/// sharp, and known from the last time their folder was open.
 fn measured(view: BurstView, eyes: [f32; 8]) -> (tempfile::TempDir, Harness<'static, ImaiApp>) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("photos");
@@ -257,7 +257,7 @@ fn measured(view: BurstView, eyes: [f32; 8]) -> (tempfile::TempDir, Harness<'sta
         known.push((path, eye));
     }
     let home = tmp.path().join("settings");
-    common::models::known_before(&home, &known);
+    common::models::known_before(&home, &dir, &known);
     let fake = std::sync::Arc::new(Fake {
         head: true,
         ..Fake::default()
@@ -268,11 +268,6 @@ fn measured(view: BurstView, eyes: [f32; 8]) -> (tempfile::TempDir, Harness<'sta
     s.burst_view = Some(view);
     s.suggest_keepers = Some(true);
     s.keepers_home = Some(tmp.path().join("away").to_string_lossy().into());
-    // What is known is read at the start.
-    for _ in 0..20 {
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
     h.state_mut().open_path(dir);
     wait_ready(&mut h);
     pump(&mut h, |h| {

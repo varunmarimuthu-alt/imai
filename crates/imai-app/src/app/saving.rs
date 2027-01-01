@@ -24,14 +24,15 @@ impl ImaiApp {
                 let home = s.keepers_home.as_ref().or(s.last_output.as_ref());
                 s.library.last().or(home).cloned()
             }
-            Purpose::Import(t) => self
-                .import
-                .as_ref()
-                .and_then(|w| w.start_for(t))
-                .map(|p| p.to_string_lossy().into_owned()),
+            // The card that is in is found by itself.
+            Purpose::Card => None,
         }
         .map(PathBuf::from);
         self.show_cheatsheet = false; // it would lie over the folders
+        if purpose != Purpose::Home {
+            // Something else is wanted now; only where the keepers go is asked from there.
+            self.cards.asks = None;
+        }
         self.picker = Some(Picker::new(purpose, start, self.settings.recursive));
     }
 

@@ -689,6 +689,12 @@ impl Names {
         }
     }
 
+    /// Another card is in than the last time: its keepers are no new picks of that one.
+    pub fn another_card(&mut self) {
+        self.settled.clear();
+        self.fresh.clear();
+    }
+
     /// The record to save.
     pub fn json(&self) -> Vec<u8> {
         serde_json::to_vec(&Record {

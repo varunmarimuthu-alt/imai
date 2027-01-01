@@ -4,7 +4,7 @@
 //! Renders the window headless with wgpu and saves PNGs of both themes: the empty window, the
 //! menus and windows, and the viewer on a generated folder (loupe, filmstrip, panels, zoom,
 //! shortcuts sheet, folder chooser, a 1,000-photo filmstrip, a folded panel, save summary), and
-//! culling: the output dialog, stars and labels, filters, the list of writes, the Import window.
+//! culling: the output dialog, stars and labels, filters, the list of writes, the question about a card.
 //!
 //! Needs a GPU or a software renderer (Mesa lavapipe on Linux, WARP on Windows), so it is
 //! ignored by default. CI's screenshot job runs it:
@@ -369,44 +369,12 @@ fn screenshots_of_both_themes() {
         h.key_press(egui::Key::Escape);
         h.step();
 
-        // The Import window, empty and after an import.
+        // The question before culling from a card.
+        h.state_mut().card_found(Some(birds.clone()));
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::I);
         h.step();
         h.step();
-        save(&mut h, &format!("{name}-import.png"));
-        let work = tempfile::tempdir().unwrap();
-        {
-            let w = h.state_mut().import_window().unwrap();
-            w.set_folder(imai_app::import::Target::Card, birds.clone());
-            w.set_folder(
-                imai_app::import::Target::Working,
-                work.path().join("Photos"),
-            );
-            w.set_folder(imai_app::import::Target::Backup, work.path().join("Backup"));
-        }
-        h.step();
-        save(&mut h, &format!("{name}-import-cull.png"));
-        let w = h.state_mut().import_window().unwrap();
-        w.only = true;
-        w.set_folder(imai_app::import::Target::Keep, work.path().join("Cards"));
-        h.step();
-        h.step();
-        save(&mut h, &format!("{name}-import-backup.png"));
-        let ctx = h.ctx.clone();
-        h.state_mut().import_window().unwrap().start(&ctx);
-        let t = Instant::now();
-        while h
-            .state_mut()
-            .import_window()
-            .is_some_and(|w| w.report().is_none())
-        {
-            h.step();
-            assert!(t.elapsed() < Duration::from_mins(1));
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        h.step();
-        h.step();
-        save(&mut h, &format!("{name}-import-done.png"));
+        save(&mut h, &format!("{name}-card.png"));
         drop(h);
 
         // A thousand photos, deep in the filmstrip.

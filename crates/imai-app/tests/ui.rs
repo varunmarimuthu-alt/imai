@@ -47,7 +47,7 @@ fn open_shortcut_is_handled_without_blocking() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
     h.run();
     // Imai's folder chooser opens; listing happens on a worker.
-    h.get_by_role_and_label(Role::Button, "Open");
+    h.get_by_role_and_label(Role::Button, "Cull this folder");
     h.get_by_label("Include subfolders");
 }
 
@@ -85,7 +85,7 @@ fn open_button_is_reachable_by_role() {
     h.run();
     let by = egui_kittest::kittest::by()
         .role(Role::Button)
-        .label_contains("Open folder");
+        .label_contains("Cull a folder");
     assert!(
         h.query_all(by).count() >= 1,
         "an 'Open folder' button exists"
@@ -113,8 +113,8 @@ fn toolbar_icon_buttons_have_accessible_names() {
     let mut h = harness(egui::Theme::Dark);
     h.run();
     for name in [
-        "Open folder (Ctrl+O)",
-        "Import from a card (Ctrl+I)",
+        "Cull a folder (Ctrl+O)",
+        "Cull from a card (Ctrl+I)",
         "Pick (P)",
         "Reject (X)",
         "Clear decision (U)",
@@ -140,9 +140,9 @@ fn menu_bar_has_file_options_preferences_about() {
     let open_buttons = || {
         egui_kittest::kittest::by()
             .role(Role::Button)
-            .label_contains("Open folder")
+            .label_contains("Cull a folder")
     };
-    // The empty state's button and the toolbar's "Open folder (Ctrl+O)".
+    // The empty state's button and the toolbar's "Cull a folder (Ctrl+O)".
     assert_eq!(h.query_all(open_buttons()).count(), 2);
     h.get_by_role_and_label(Role::Button, "File").click();
     h.run();
@@ -161,7 +161,7 @@ fn menu_bar_has_file_options_preferences_about() {
     h.run();
     h.get_by_label("Include subfolders");
     assert!(
-        h.query_by_label_contains("Import card…").is_some(),
+        h.query_by_label_contains("Sort a folder…").is_some(),
         "the empty state's own button is still there"
     );
 }
@@ -298,7 +298,7 @@ fn shortcuts_read_cmd_on_macos_everywhere() {
     h.ctx.set_os(egui::os::OperatingSystem::Mac);
     h.run();
     // Toolbar names, the Shortcuts panel and the empty state all follow the platform.
-    for name in ["Import from a card (Cmd+I)", "Settings (Cmd+,)"] {
+    for name in ["Cull from a card (Cmd+I)", "Settings (Cmd+,)"] {
         let by = egui_kittest::kittest::by().role(Role::Button).label(name);
         assert!(h.query(by).is_some(), "no button named {name:?}");
     }

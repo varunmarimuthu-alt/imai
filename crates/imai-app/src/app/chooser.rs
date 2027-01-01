@@ -111,11 +111,8 @@ impl ImaiApp {
             Purpose::Save => self.start_save(ctx, &dir),
             Purpose::Home => self.set_keepers_home(&dir),
             Purpose::Library => self.add_to_library(ctx, &dir),
-            Purpose::Import(target) => {
-                if let Some(w) = &mut self.import {
-                    w.set_folder(target, dir);
-                }
-            }
+            // The card's own window comes next, whatever this folder is.
+            Purpose::Card => self.ask_about_card(dir),
         }
     }
 
@@ -129,30 +126,17 @@ impl ImaiApp {
             reading.push(v.lib.root.clone());
             writing.extend(v.cull.output().map(std::path::Path::to_path_buf));
         }
-        if let Some(w) = &self.import {
-            reading.extend(w.card.clone());
-            if w.running() {
-                let into = w.went().into_iter();
-                writing.extend(into.chain(w.backup.as_ref()).cloned());
-            }
-        }
+        reading.extend(self.cards.asks.clone());
         (reading, writing)
     }
 
     /// Settings that name a folder that has another name now, or one inside it.
     fn follow_rename(&mut self, old: &std::path::Path, new: &std::path::Path) {
         let s = &mut self.settings;
-        for path in [
-            &mut s.keepers_home,
-            &mut s.last_output,
-            &mut s.last_input,
-            &mut s.import_working,
-            &mut s.import_backup,
-            &mut s.card_backups,
-        ]
-        .into_iter()
-        .flatten()
-        .chain(&mut s.library)
+        for path in [&mut s.keepers_home, &mut s.last_output, &mut s.last_input]
+            .into_iter()
+            .flatten()
+            .chain(&mut s.library)
         {
             if let Ok(rest) = std::path::Path::new(path.as_str()).strip_prefix(old) {
                 let now = if rest.as_os_str().is_empty() {
@@ -161,16 +145,6 @@ impl ImaiApp {
                     new.join(rest)
                 };
                 *path = now.to_string_lossy().into_owned();
-            }
-        }
-        if let Some(w) = &mut self.import {
-            for path in [&mut w.working, &mut w.backup, &mut w.keep]
-                .into_iter()
-                .flatten()
-            {
-                if let Ok(rest) = path.strip_prefix(old) {
-                    *path = new.components().chain(rest.components()).collect();
-                }
             }
         }
     }
@@ -379,7 +353,11 @@ fn bottom(ui: &mut Ui, p: &Palette, picker: &mut Picker, did: &mut Did) {
                 ui,
                 "A shoot, or the folder its keepers are in: sorting goes on where it was left.",
             ),
-            Purpose::Save | Purpose::Import(_) => {}
+            Purpose::Card => small(
+                ui,
+                "The card, or a folder on it. Its subfolders are read too.",
+            ),
+            Purpose::Save => {}
             Purpose::Open => {
                 ui.checkbox(&mut picker.recursive, "Include subfolders");
             }

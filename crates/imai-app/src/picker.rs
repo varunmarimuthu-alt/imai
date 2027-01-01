@@ -20,8 +20,8 @@ pub enum Purpose {
     Home,
     /// Choose where keepers are saved.
     Save,
-    /// Choose a folder for the Import window.
-    Import(crate::import::Target),
+    /// Choose the card to cull from.
+    Card,
     /// Add a folder to the searchable library.
     Library,
 }
@@ -30,11 +30,11 @@ impl Purpose {
     /// The window title.
     pub fn title(self) -> &'static str {
         match self {
-            Self::Open => "Open folder",
+            Self::Open => "Cull a folder",
             Self::Sort => "Sort a folder by species",
             Self::Save => "Save keepers to",
             Self::Home => "Where should your keepers go?",
-            Self::Import(t) => t.title(),
+            Self::Card => "Which card?",
             Self::Library => "Add a folder to the library",
         }
     }
@@ -42,22 +42,19 @@ impl Purpose {
     /// The confirm button.
     pub fn action(self) -> &'static str {
         match self {
-            Self::Open => "Open",
+            Self::Open => "Cull this folder",
             Self::Sort => "Sort this folder",
             Self::Save | Self::Home => "Save here",
-            Self::Import(_) => "Use this folder",
+            Self::Card => "Use this card",
             Self::Library => "Add",
         }
     }
 
     /// Folders can be made and renamed here: where photos go, never where they come from.
     pub fn arranges(self) -> bool {
-        use crate::import::Target;
         match self {
-            Self::Save
-            | Self::Home
-            | Self::Import(Target::Working | Target::Backup | Target::Keep) => true,
-            Self::Open | Self::Sort | Self::Library | Self::Import(Target::Card) => false,
+            Self::Save | Self::Home => true,
+            Self::Open | Self::Sort | Self::Library | Self::Card => false,
         }
     }
 }
@@ -126,8 +123,6 @@ pub struct Picker {
     pub back: Vec<PathBuf>,
     /// To be selected once it is listed.
     find: Option<String>,
-    /// It began at a folder chosen before.
-    started: bool,
     arranging: Option<mpsc::Receiver<Result<Arranged, String>>>,
     tx: mpsc::Sender<Listing>,
     rx: mpsc::Receiver<Listing>,
@@ -146,7 +141,6 @@ impl Picker {
             })
             .map_err(|e| tracing::error!(op = "list_places", error = %e, "places not listed"))
             .ok();
-        let started = start.is_some();
         let dir = start
             .filter(|p| p.is_absolute())
             .or_else(home)
@@ -164,7 +158,6 @@ impl Picker {
             refused: None,
             back: Vec::new(),
             find: None,
-            started,
             arranging: None,
             tx,
             rx,
@@ -336,9 +329,8 @@ impl Picker {
             self.places = p;
             self.places_rx = None;
             changed = true;
-            // Import card: go straight to the first card, if there is one.
-            if self.purpose == Purpose::Import(crate::import::Target::Card)
-                && !self.started
+            // Go straight to the first card, if there is one.
+            if self.purpose == Purpose::Card
                 && let Some(card) = self.places.iter().find(|p| p.removable)
             {
                 let path = card.path.clone();

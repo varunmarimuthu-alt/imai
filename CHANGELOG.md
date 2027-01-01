@@ -49,8 +49,7 @@ The identification engine and its test tool; the app shows its suggestions in Pa
   on, not the first one found; the others are understood too.
 - **Fixes from a whole-code audit.** Cleaning up leftover temporary files no longer looks
   inside a folder mounted within the output folder (it could have removed a file from the
-  card if the card was mounted there). When an import has to number a copy because the name
-  is taken, the backup copy gets the same number.
+  card if the card was mounted there).
 
 ## Unreleased — 2.0.0-alpha.5 photographer's aids
 
@@ -66,13 +65,14 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   small picture beside Info shows the frame with the clearest eye in the sharpest face, and stays until the burst is over.
   Enter keeps it and rejects the rest, in one step you can undo; nothing is decided by itself. Without a frame whose face
   and eye are both sharp, Imai says so instead of guessing. Among the good ones it learns which you like.
-- **Back up a card, a folder or a whole drive.** Copies everything to a folder you choose, with its own names, folders and
-  dates, each copy checked. It starts only if everything fits. Run again, it copies only what is new. After a card it says
-  where the photos are and asks whether to cull them, once every file is safe.
-- **Cull from the card itself**, if you choose to, without a copy. The card is only read.
-- **Fixed:** keys pressed while a box lay over the photo could decide the photo behind it. Stop now stops within a large
-  file. Imported files keep their own dates.
-- **Faces are found while the card is still copying**, so more is ready when you start to cull.
+- **Two things to do: cull or sort.** Imai starts with these. Cull a folder on your computer, or cull straight from the
+  card; or sort a folder by species. Your keepers go to the folder you choose.
+- **Cull straight from the card** (Ctrl+I), SD or CFexpress in a reader. Imai tells you first what that means: it is slower,
+  the card may get warm, and it has to stay in. Nothing on the card is written, moved, renamed or deleted; only your
+  keepers are copied, each checked, and rejects stay as they are. An output folder on a card is refused. The next card gets
+  a keepers folder of its own, and a card put in again finds its marks.
+- **Importing and backing up are gone.** Backing up is left to you; copy the card where you like and cull that folder.
+- **Fixed:** keys pressed while a box lay over the photo could decide the photo behind it.
 - **RAW or JPEG.** Cull RAW and keep RAW, cull RAW and keep RAW with the camera's JPEG, or cull JPEG and keep JPEG.
   A folder that holds only the other kind offers to change over.
 - **Told of a newer Imai.** Imai looks for one at every start and offers the installer for download in your browser. Turn it
@@ -83,8 +83,8 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   another name or type your own. Up and Down go from moment to moment. Type a town, or leave it
   empty to use the photos' GPS, and species seen there are preferred. Names are remembered, and
   you can stop at any time. Needs the full package with the species models inside.
-- **A folder with a folder for each day opens with all its photos.** Opening the folder an import had filled showed
-  nothing, and called Imai's own two lists "skipped files". Photos in the folders inside are now found by themselves.
+- **A folder with a folder for each day opens with all its photos.** Opening such a folder showed
+  nothing. Photos in the folders inside are now found by themselves.
 - **Sharpness is judged on the animal's face, at full size.** It was measured on a smaller picture and took in the ground
   behind the animal, so a blurred bird on crisp gravel was called sharp. The face is now told from what is behind it by
   its colour. Imai says *the face is sharp*, *soft*, or *not sure*; without a face it says nothing.
@@ -195,13 +195,9 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
 - **No false alarm above the histogram.** For Nikon's High Efficiency files, whose RAW data Imai cannot open, it said
   *Embedded JPEG (RAW could not be read)* in orange, as if a JPEG were being culled. It says now that the photo is the RAW
   file, seen through the preview inside it.
-- **A card is always copied first, then culled.** Put a card in and Imai offers to import it; a card opened as a folder
-  brings up the import too. Everything on it is copied: the photos, videos into a *Videos* folder, and anything else into
-  *Others*. When every copy is checked, Imai shows the folder the photos are in, and *Start culling* opens it. A folder on
-  the computer is culled directly, as before. *Open card* is gone from the menu.
 - **The folder is read first, then the photos are shown**, in their order, with a bar that says how far it is.
 - **Videos and other files in a folder are not mentioned any more.** Only a photo that cannot be read is.
-- **Folders can be made and renamed** where you choose where keepers and imports go (Ctrl+Shift+N, F2, right click), with
+- **Folders can be made and renamed** where you choose where keepers go (Ctrl+Shift+N, F2, right click), with
   Back, Documents, Downloads and OneDrive, and a button to open the place in File Explorer. The folder you select is the
   one that is taken. Nothing can be changed on a card or in the folder you cull.
 - **Settings fill the window**, with *Save settings*, which asks whether to go back to the photos, and *Undo changes*.
@@ -223,9 +219,7 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   filter hides. With suggested rejects put last, bursts stay whole when you cull group by group. A damaged
   photo can no longer stop the others from being measured. If saving breaks off, Imai says so
   instead of showing "Saving…" for ever.
-- **An import no longer says "Verified" when it could not read the whole card.** A folder on the card that could
-  not be read was left out with a line in the log only. The import now names it and says it is not complete. Such
-  folders are named under the skipped files when you open a folder to cull, too.
+- **A folder that could not be read is named** under the skipped files when you open a folder to cull.
 - **A better culling log.** It now says how each photo was decided (key, mouse, or K), how long you looked at
   it, and whether it was the starred one. File names only, on your computer only, as before.
 - **Cull with the mouse (M).** Left click on the photo keeps it, right click rejects it, and the next
@@ -334,7 +328,7 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   Imai moves its own copies, so it takes a moment even for large RAWs and the card need not be
   in. A photo you have already edited stays where it is with its edits, and Undo sorting puts
   everything back. The originals are never touched. A session with sorted photos cannot be opened by an older Imai 2 alpha.
-- **Quit asks first** when keepers are still being copied or imported, or when your picks have
+- **Quit asks first** when keepers are still being copied, or when your picks have
   not been copied to an output folder yet, whether you use the menu, Ctrl+Q or the window's own
   close button. Your marks are always kept.
 - Settings and About open side by side instead of one covering the other, and the Options menu
@@ -392,11 +386,6 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
 - **Pick up where you left off:** the marks and the list of copies live in the output folder
   (`imai-session.json`), so reopening the folder or card resumes there, and photos marked while
   the drive was unplugged are copied when it is back. Decisions from 2.0.0-alpha.3 carry over.
-- **Import from a card** (Ctrl+I): copy a card to your photo folder and, if you like, a backup
-  folder, renamed `2026-12-01_0001_DSC_0001.NEF` (or your own pattern from {date}, {seq} and
-  {name}), a folder for each day, RAW and JPEG kept together. Photos imported before are skipped.
-  Progress, speed and a verify result are shown, and the card is never changed. Opening a card
-  to cull it directly is now File → Open card.
 - **Safer copies:** Imai only ever replaces or removes files it wrote itself and that nobody has
   changed since; a file of the same name that isn't Imai's gets the next free number
   (`DSC_0001-2.NEF`) instead of being touched. Every pick is saved, including pre-capture JPEGs
@@ -437,12 +426,11 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
 - **Fixes from an independent review:** a second card with the same file names no longer takes
   over the first card's marks or copies; Imai never removes anything outside `Picks/` and
   `Rejects/`; an output folder that is a drive's mount point is refused; a sidecar Imai wrote
-  and you deleted is written again; an import stopped part-way keeps its numbering, and a backup
-  that failed is retried next time; opening an output folder no longer pauses the window.
+  and you deleted is written again; opening an output folder no longer pauses the window.
 
 ## Unreleased — 2.0.0-alpha.3 viewer
 
-- **Open a folder or a card** (File → Open folder, Import card, or `imai <folder>`), with
+- **Open a folder or a card** (File → Cull a folder, or `imai <folder>`), with
   subfolders if you like, in Imai's own folder chooser that lists your cards and drives.
 - **Every RAW, and every JPEG without a RAW**, so pre-capture bursts saved as JPEG are always
   there, in time order with the RAWs, marked JPEG and Pre-capture. A RAW's same-name JPEG stays
@@ -523,7 +511,7 @@ Imai 2, a rewrite in Rust for Windows and Linux, begins. Imai 1.x stays the vers
 - A new Imai window with its own look: Inter type, graphite dark and light themes that follow
   your system, one muted-blue accent, and the Imai 2 logo and icons. Animations stay off when
   your system asks for reduced motion.
-- A menu bar across the top: **File** (Open folder, Import card, Quit), **Options** (Shortcuts
+- A menu bar across the top: **File** (Open folder, Quit), **Options** (Shortcuts
   panel, toolbar, status bar, full screen), **Preferences** (theme and motion, plus a Preferences
   window with Ctrl+,) and **About** (version, licence and credits). Shortcuts are shown spelled
   out, such as Ctrl+O, or Cmd+O on a Mac. Escape closes the Preferences and About windows.

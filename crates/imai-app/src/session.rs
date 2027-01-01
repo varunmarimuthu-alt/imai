@@ -47,9 +47,42 @@ pub struct Pointer {
     /// away): their old marks in the output's session must not come back.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub cleared: std::collections::BTreeSet<String>,
+    /// What was culled here before, when the folder is on a card: every card has the same drive
+    /// letter, and the keepers of one never go to the folder of another.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<Earlier>,
     /// Imai 2.0-alpha.3 kept decisions here as `photos`; read once and carried over.
     #[serde(default, skip_serializing)]
     photos: BTreeMap<String, OldEntry>,
+}
+
+/// Another card that was culled at the same place.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Earlier {
+    /// Where its keepers are.
+    #[serde(default)]
+    pub output: Option<String>,
+    /// Its marks.
+    #[serde(default)]
+    pub marks: BTreeMap<String, Entry>,
+    /// Unmarked there, and not yet sent to the output folder.
+    #[serde(default)]
+    pub cleared: std::collections::BTreeSet<String>,
+}
+
+/// So many earlier cards are remembered.
+const EARLIER: usize = 20;
+
+impl Earlier {
+    fn is_empty(&self) -> bool {
+        self.output.is_none() && self.marks.is_empty() && self.cleared.is_empty()
+    }
+
+    /// How many of its photos are among `ids`.
+    fn among(&self, ids: &std::collections::HashSet<String>) -> usize {
+        let all = self.marks.keys().chain(&self.cleared);
+        all.filter(|id| ids.contains(*id)).count()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -90,6 +123,40 @@ impl Pointer {
             }
         }
         p
+    }
+
+    /// Goes on with what belongs to the card that is in, by the photos (`ids`) on it: the marks
+    /// and the output folder of the last one stay its own. Whether it is another card than the
+    /// last time.
+    pub fn for_card(&mut self, ids: &std::collections::HashSet<String>) -> bool {
+        let last = Earlier {
+            output: self.output.take(),
+            marks: std::mem::take(&mut self.marks),
+            cleared: std::mem::take(&mut self.cleared),
+        };
+        let here = last.among(ids);
+        let best = self.earlier.iter().enumerate();
+        let best = best
+            .map(|(i, e)| (e.among(ids), i))
+            .filter(|(n, _)| *n > here)
+            .max();
+        // An empty card says nothing about whose it is.
+        let same = last.is_empty() || here > 0 || ids.is_empty();
+        let now = match best {
+            Some((_, i)) => self.earlier.remove(i),
+            None if same => {
+                (self.output, self.marks, self.cleared) = (last.output, last.marks, last.cleared);
+                return false;
+            }
+            None => Earlier::default(),
+        };
+        if !last.is_empty() {
+            self.earlier.push(last);
+            let over = self.earlier.len().saturating_sub(EARLIER);
+            self.earlier.drain(..over);
+        }
+        (self.output, self.marks, self.cleared) = (now.output, now.marks, now.cleared);
+        true
     }
 }
 
@@ -419,6 +486,10 @@ pub struct Cull {
     pub totals: (usize, usize, usize),
     /// Commands sent to the writer and not yet finished.
     pending: usize,
+    /// The photos are on a card: nothing is written anywhere on it.
+    pub on_card: bool,
+    /// Whether a folder is on a camera's card (tests put in their own answer).
+    pub is_card: fn(&Path) -> bool,
 }
 
 /// Status lines kept.
@@ -457,6 +528,8 @@ impl Cull {
             generation: 0,
             totals: (0, 0, 0),
             pending: 0,
+            on_card: false,
+            is_card: imai_raw::media::is_camera_card,
         }
     }
 
@@ -558,6 +631,7 @@ impl Cull {
         let (tx, rx) = std::sync::mpsc::channel();
         let input = input.to_path_buf();
         let (mode, settings) = (self.mode, self.settings());
+        let (on_card, is_card) = (self.on_card, self.is_card);
         let r2 = Arc::clone(&repaint);
         std::thread::Builder::new()
             .name("imai-cull-open".into())
@@ -570,6 +644,20 @@ impl Cull {
                         return;
                     }
                 };
+                // Before anything is made there.
+                if is_on_card(&out, on_card.then_some(input.as_path()), is_card) {
+                    let e = imai_cull::worker::StartError {
+                        user: format!(
+                            "{} is on a card, and Imai writes nothing on cards. Choose a folder \
+                             on your computer",
+                            out.display()
+                        ),
+                        log: "the output folder is on a card".to_owned(),
+                    };
+                    let _ = tx.send((out, Err(e)));
+                    repaint();
+                    return;
+                }
                 // A writer for this folder still finishing (the folder was closed a moment
                 // ago) must be done before a new one reads the session.
                 closers::wait_for(&out);
@@ -1063,6 +1151,17 @@ struct Attaching {
 
 type Started = Result<(CullWorker, imai_cull::ledger::SessionDoc), imai_cull::worker::StartError>;
 
+/// Whether `out`, which may not be there yet, is on the card that is being culled (`open` is the
+/// folder opened on it) or on any other camera's card.
+fn is_on_card(out: &Path, open: Option<&Path>, is_card: fn(&Path) -> bool) -> bool {
+    // As the system names it, so that a link or another spelling leads to the same place.
+    let real = out.ancestors().find_map(|a| a.canonicalize().ok());
+    let Some(real) = real else { return false };
+    let top = open.and_then(|o| o.canonicalize().ok());
+    let same = top.is_some_and(|t| real.starts_with(imai_raw::media::top_of_card(&t)));
+    same || is_card(&real)
+}
+
 /// A folder that is not there, and what to say about it.
 type Unavailable = (PathBuf, imai_cull::worker::StartError);
 
@@ -1171,6 +1270,47 @@ mod tests {
         // And it writes the new form.
         let json = serde_json::to_string(&p).unwrap();
         assert!(json.contains("\"marks\"") && !json.contains("\"photos\""));
+    }
+
+    #[test]
+    fn each_card_finds_its_own_marks_and_folder() {
+        let ids = |v: &[&str]| -> std::collections::HashSet<String> {
+            v.iter().map(ToString::to_string).collect()
+        };
+        let mark = |p: &mut Pointer, id: &str, out: &str| {
+            p.marks.insert(
+                id.into(),
+                Entry {
+                    bytes: 1,
+                    captured: None,
+                    marks: Marks::default(),
+                },
+            );
+            p.output = Some(out.into());
+        };
+        let mut p = Pointer::parse(Path::new("/cards/A"), None);
+        assert!(!p.for_card(&ids(&["a|1", "b|1"])), "the first ever");
+        mark(&mut p, "a|1", "one");
+        assert!(!p.for_card(&ids(&["a|1", "new|1"])), "more was taken on it");
+        assert!(!p.for_card(&ids(&[])), "an empty card is nobody's");
+        assert!(p.for_card(&ids(&["c|1"])));
+        assert!(p.marks.is_empty() && p.output.is_none());
+        mark(&mut p, "c|1", "two");
+        assert!(p.for_card(&ids(&["a|1"])));
+        assert_eq!(p.output.as_deref(), Some("one"));
+        assert!(p.for_card(&ids(&["c|1"])));
+        assert_eq!(p.output.as_deref(), Some("two"));
+        assert_eq!(p.earlier.len(), 1);
+        // It lasts, and the oldest go first.
+        let saved = serde_json::to_vec(&p).unwrap();
+        assert_eq!(Pointer::parse(Path::new("/cards/A"), Some(&saved)), p);
+        for i in 0..EARLIER + 5 {
+            let id = format!("x{i}|1");
+            p.for_card(&ids(&[&id]));
+            mark(&mut p, &id, &id);
+        }
+        assert_eq!(p.earlier.len(), EARLIER);
+        assert!(!p.earlier.iter().any(|e| e.output.as_deref() == Some("one")));
     }
 
     #[test]

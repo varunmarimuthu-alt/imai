@@ -6,7 +6,7 @@
 use egui::{Align2, KeyboardShortcut, RichText, Ui, Vec2};
 
 use super::{
-    AUTOPICK, CHANGE_OUTPUT, CLEAR_FILTERS, FILTERS, FIRST_PASS, GO_BACK, IMPORT, ImaiApp,
+    AUTOPICK, CHANGE_OUTPUT, CLEAR_FILTERS, FILTERS, FIRST_PASS, FROM_CARD, GO_BACK, ImaiApp,
     LAST_PASS, NAMES, NOTES, OPEN, PREFERENCES, REDO, SAVE, SEARCH, SHOW_OUTPUT, SORT, UNDO,
     ZOOM_50, ZOOM_100, ZOOM_200, floating, keycap, section, shortcut_text, state_dot,
 };
@@ -100,8 +100,8 @@ fn columns(ctx: &egui::Context) -> [Vec<(&'static str, Vec<Row>)>; 3] {
             (
                 "Folders",
                 vec![
-                    s(&[OPEN], "Open folder"),
-                    s(&[IMPORT], "Import from a card"),
+                    s(&[OPEN], "Cull a folder"),
+                    s(&[FROM_CARD], "Cull from a card"),
                     s(&[SAVE], "Save keepers"),
                     s(&[SHOW_OUTPUT], "Show the output folder"),
                     s(&[CHANGE_OUTPUT], "Change the output folder"),

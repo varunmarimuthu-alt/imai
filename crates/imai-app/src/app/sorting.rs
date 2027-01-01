@@ -132,7 +132,7 @@ impl PlaceLook {
 #[derive(Default)]
 pub(super) struct ToSort {
     /// Whose keepers it holds is being looked up.
-    looking: Option<(PathBuf, Receiver<Option<PathBuf>>)>,
+    looking: Option<(PathBuf, Receiver<Option<crate::storage::Shoot>>)>,
     /// The folder being opened is to be sorted once it is read.
     pub(super) opening: bool,
 }
@@ -230,7 +230,7 @@ impl ImaiApp {
     /// Sorts a folder that may never have been culled: a shoot, any folder of photos, or the
     /// folder Imai put a shoot's keepers in.
     pub fn sort_folder(&mut self, dir: PathBuf) {
-        self.to_sort.looking = Some((dir.clone(), self.store.shoot_of(dir)));
+        self.to_sort.looking = Some((dir.clone(), self.store.shoot_of(dir, self.is_card)));
     }
 
     /// Moves a folder chosen for sorting along until it is open.
@@ -241,11 +241,16 @@ impl ImaiApp {
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => None,
             };
-            let dir = shoot.unwrap_or_else(|| dir.clone());
+            let (dir, card) = shoot.unwrap_or_else(|| (dir.clone(), false));
             self.to_sort.looking = None;
             let open = self.viewer.as_ref().is_some_and(|v| v.lib.root == dir);
             if !open {
-                self.open_path(dir);
+                if card {
+                    // Culled from it before, so the warning was read then.
+                    self.open_from_card(dir);
+                } else {
+                    self.open_path(dir);
+                }
                 // Refused while a save runs.
                 if !self.is_opening() {
                     return;

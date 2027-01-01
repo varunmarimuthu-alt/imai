@@ -12,11 +12,9 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 
 use imai_cull::GuardedWriter;
 use imai_cull::book::{Decision, Marks};
-use imai_cull::import::{ImportFile, ImportPlan, import};
 use imai_cull::ledger::{Ledger, SessionSettings, Source};
 use imai_cull::xmp::{self, Label, XmpMarks};
 
@@ -166,40 +164,6 @@ fn merge_writes_unbound_prefix_on_first_description() {
     );
 }
 
-/// Backup folder = working folder: the "second copy" is the same file, yet counted.
-#[test]
-fn backup_same_as_working_counts_as_backed_up() {
-    let t = tempfile::tempdir().unwrap();
-    let card = t.path().join("card");
-    fs::create_dir_all(&card).unwrap();
-    let f = card.join("DSC_1.NEF");
-    fs::write(&f, b"raw").unwrap();
-    let work = t.path().join("work");
-    let plan = ImportPlan {
-        card: card.clone(),
-        working: work.clone(),
-        backup: Some(work.clone()),
-        template: "{name}".into(),
-        date_folders: false,
-        free: imai_cull::space::free,
-    };
-    let r = import(
-        &plan,
-        &[ImportFile {
-            kind: imai_cull::import::FileKind::Photo,
-            path: f,
-            bytes: 3,
-        }],
-        &|_| Some("2026-12-01".into()),
-        &mut |_| {},
-        &AtomicBool::new(false),
-    );
-    assert!(
-        r.is_err(),
-        "a backup in the photo folder is no second copy: {r:?}"
-    );
-}
-
 /// Needs root: `mount --bind /tmp/bm/in/sub /tmp/bm/out/x` beforehand.
 #[test]
 #[ignore = "needs root and `mount --bind /tmp/bm/in/sub /tmp/bm/out/x`"]
@@ -259,134 +223,6 @@ fn session_deleted_by_user_can_never_be_saved_again() {
     let r = l.save(&w);
     eprintln!("{r:?}");
     assert!(r.is_ok());
-}
-
-/// The backup copy fails (drive full); the user runs the import again to fix it. The file is
-/// skipped as already imported (the working copy exists), the backup never gets it, and the
-/// second report says everything was verified.
-#[test]
-fn failed_backup_is_never_retried_and_rerun_reports_success() {
-    let t = tempfile::tempdir().unwrap();
-    let card = t.path().join("card");
-    fs::create_dir_all(&card).unwrap();
-    let f = card.join("DSC_1.NEF");
-    fs::write(&f, b"raw").unwrap();
-    let (work, backup) = (t.path().join("work"), t.path().join("backup"));
-    let plan = ImportPlan {
-        card,
-        working: work,
-        backup: Some(backup.clone()),
-        template: "{name}".into(),
-        date_folders: false,
-        free: imai_cull::space::free,
-    };
-    let files = [ImportFile {
-        kind: imai_cull::import::FileKind::Photo,
-        path: f,
-        bytes: 3,
-    }];
-    let b2 = backup.clone();
-    imai_cull::writer::hooks::set(move |s| match s {
-        imai_cull::writer::hooks::Stage::Copying { tmp, .. } if tmp.starts_with(&b2) => {
-            Err(std::io::Error::other("drive full"))
-        }
-        _ => Ok(()),
-    });
-    let r1 = import(
-        &plan,
-        &files,
-        &|_| None,
-        &mut |_| {},
-        &AtomicBool::new(false),
-    )
-    .unwrap();
-    imai_cull::writer::hooks::clear();
-    eprintln!("first: {r1:?}");
-    let r2 = import(
-        &plan,
-        &files,
-        &|_| None,
-        &mut |_| {},
-        &AtomicBool::new(false),
-    )
-    .unwrap();
-    eprintln!("second: {r2:?}");
-    let in_backup = fs::read_dir(&backup)
-        .unwrap()
-        .filter(|e| {
-            e.as_ref()
-                .unwrap()
-                .path()
-                .extension()
-                .is_some_and(|x| x == "NEF")
-        })
-        .count();
-    assert!(
-        !(r2.all_verified() && in_backup == 0),
-        "rerun reports all verified, but the backup has no copy"
-    );
-}
-
-#[test]
-fn stop_mid_group_splits_the_pair_on_resume() {
-    let t = tempfile::tempdir().unwrap();
-    let card = t.path().join("card");
-    fs::create_dir_all(&card).unwrap();
-    let (n, j) = (card.join("DSC_1.NEF"), card.join("DSC_1.JPG"));
-    fs::write(&n, b"raw").unwrap();
-    fs::write(&j, b"jpeg").unwrap();
-    let work = t.path().join("work");
-    let plan = ImportPlan {
-        card,
-        working: work.clone(),
-        backup: None,
-        template: "{seq}".into(),
-        date_folders: false,
-        free: imai_cull::space::free,
-    };
-    let files = [
-        ImportFile {
-            kind: imai_cull::import::FileKind::Photo,
-            path: n,
-            bytes: 3,
-        },
-        ImportFile {
-            kind: imai_cull::import::FileKind::Photo,
-            path: j,
-            bytes: 4,
-        },
-    ];
-    let stop = AtomicBool::new(false);
-    let r1 = import(
-        &plan,
-        &files,
-        &|_| None,
-        &mut |_| stop.store(true, std::sync::atomic::Ordering::Relaxed),
-        &stop,
-    )
-    .unwrap();
-    eprintln!("{r1:?}");
-    let r2 = import(
-        &plan,
-        &files,
-        &|_| None,
-        &mut |_| {},
-        &AtomicBool::new(false),
-    )
-    .unwrap();
-    eprintln!("{r2:?}");
-    let mut names: Vec<_> = fs::read_dir(&work)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|s| !s.starts_with("imai-"))
-        .collect();
-    names.sort();
-    eprintln!("{names:?}");
-    let stems: std::collections::BTreeSet<_> = names
-        .iter()
-        .map(|s| s.split('.').next().unwrap().to_owned())
-        .collect();
-    assert_eq!(stems.len(), 1, "pair split: {names:?}");
 }
 
 /// Two photos with one name and one size (uncompressed RAWs are all one size, and the camera's

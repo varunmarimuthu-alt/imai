@@ -10,7 +10,7 @@ touched.
 ## Imai 2 beta
 
 Imai 2 is a rewrite in Rust, for Windows only for now, in beta: it culls as Imai
-1.x does, starts and decodes faster, and the folder you cull, and the card you import, are still only ever read.
+1.x does, starts and decodes faster, and the folder or card you cull is still only ever read.
 [Release notes for 2.0.0-beta.1](docs/releases/2.0.0-beta.1.md) ·
 [What maps to what from 1.x](docs/PARITY.md).
 
@@ -24,7 +24,7 @@ Imai 2 is a rewrite in Rust, for Windows only for now, in beta: it culls as Imai
 - **First and last pass:** soft frames suggested as rejects (copied only when you confirm), and
   a review of picks that are soft, blown or beaten by a sharper pick.
 - **Sidecars for your editor** (Lightroom, Capture One, darktable, digiKam and others), a
-  session scorecard, card import with a backup, and panels that keep their share of the window and always show everything.
+  session scorecard, culling straight from a card (only read), and panels that keep their share of the window and always show everything.
 - **Names for your picks (Ctrl+N):** species suggested on your computer, confirmed by you, and
   sorted into folders if you like.
 - **The animal's face** beside every photo, found by Imai, with its sharpness judged there.

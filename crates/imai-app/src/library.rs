@@ -109,8 +109,6 @@ pub struct Listed {
     /// Folders that could not be read (to the end): there may be photos in them, so the user
     /// has to know.
     pub unread: Vec<Skipped>,
-    /// Links to other places, which are not followed.
-    pub links: usize,
 }
 
 /// The photos of a folder, in order, and the skipped files.
@@ -182,7 +180,6 @@ pub struct Entry {
 pub fn list(root: &Path, recursive: bool) -> std::io::Result<Listed> {
     let mut out = Vec::new();
     let mut unread = Vec::new();
-    let mut links = 0;
     let mut cannot = |rel: &[String], e: &std::io::Error| {
         tracing::warn!(op = "list_folder", error = %e, "folder could not be read to the end");
         let rel = if rel.is_empty() {
@@ -235,16 +232,10 @@ pub fn list(root: &Path, recursive: bool) -> std::io::Result<Listed> {
             } else if ft.is_file() {
                 let bytes = e.metadata().map_or(0, |m| m.len());
                 out.push(Entry { rel, bytes });
-            } else if ft.is_symlink() {
-                links += 1;
             }
         }
     }
-    Ok(Listed {
-        files: out,
-        unread,
-        links,
-    })
+    Ok(Listed { files: out, unread })
 }
 
 /// Builds the library from folder entries: pairs RAW + JPEG, keeps standalone JPEGs, leaves out

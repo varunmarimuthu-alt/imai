@@ -109,10 +109,13 @@ fn lock(dir: &Path, name: &str) -> Result<Option<std::fs::File>, ()> {
     }
 }
 
+/// A folder that was culled, and whether it is a card.
+pub type Shoot = (PathBuf, bool);
+
 /// Files of the whole app, not of one folder: only the first window writes them, or two would
 /// take turns losing what the other has learned.
 fn is_shared(sub: Option<&str>, name: &str) -> bool {
-    sub.is_none_or(|s| s == "learned") || ["history.json", "ahead.json"].contains(&name)
+    sub.is_none_or(|s| s == "learned") || name == "history.json"
 }
 
 impl Store {
@@ -244,27 +247,50 @@ impl Store {
     }
 
     /// The folder whose keepers are in `dir` (or in a folder `dir` is in), if Imai put them there
-    /// and it still exists. Looked up on a thread of its own; at most a few hundred records.
-    pub fn shoot_of(&self, dir: PathBuf) -> mpsc::Receiver<Option<PathBuf>> {
+    /// and it still exists, and whether it is a card (as `is_card` tells). A card has to be the
+    /// one they came from: others have the same drive letter. Looked up on a thread of its own; at
+    /// most a few hundred records.
+    pub fn shoot_of(
+        &self,
+        dir: PathBuf,
+        is_card: fn(&Path) -> bool,
+    ) -> mpsc::Receiver<Option<Shoot>> {
+        /// Only what is needed of a cull.
+        #[derive(serde::Deserialize)]
+        struct Cull {
+            output: Option<PathBuf>,
+            #[serde(default)]
+            marks: std::collections::BTreeMap<String, imai_cull::book::Entry>,
+        }
         /// Only what is needed of a session record.
         #[derive(serde::Deserialize)]
         struct Where {
             root: PathBuf,
-            output: Option<PathBuf>,
+            #[serde(flatten)]
+            last: Cull,
+            #[serde(default)]
+            earlier: Vec<Cull>,
         }
         let (reply, rx) = mpsc::channel();
         let records = self.dir.as_ref().map(|d| d.join("sessions"));
-        let find = move || -> Option<PathBuf> {
+        let find = move || -> Option<Shoot> {
             let files = std::fs::read_dir(records?).ok()?.flatten();
             files
                 .filter(|f| f.path().extension().is_some_and(|e| e == "json"))
                 .filter_map(|f| {
                     let bytes = std::fs::read(f.path()).ok()?;
-                    serde_json::from_slice::<Where>(&bytes).ok()
+                    let w = serde_json::from_slice::<Where>(&bytes).ok()?;
+                    let mut culls = std::iter::once(w.last).chain(w.earlier);
+                    let cull =
+                        culls.find(|c| c.output.as_ref().is_some_and(|o| dir.starts_with(o)))?;
+                    Some((w.root, cull))
                 })
-                .find(|w| w.output.as_ref().is_some_and(|o| dir.starts_with(o)))
-                .map(|w| w.root)
-                .filter(|r| r.is_dir())
+                .filter(|(root, _)| root.is_dir())
+                .find_map(|(root, cull)| {
+                    let card = is_card(&root);
+                    let here = |id: &String| root.join(imai_cull::book::rel_of(id)).is_file();
+                    (!card || cull.marks.keys().any(here)).then_some((root, card))
+                })
         };
         let spawned = std::thread::Builder::new()
             .name("imai-shoot".into())

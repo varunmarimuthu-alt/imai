@@ -24,15 +24,22 @@ pub fn is_removable(path: &Path) -> bool {
     imp::is_removable(&path)
 }
 
+/// `\\?\E:\DCIM` as `E:\DCIM`. Windows gives the first form for a path made canonical, and the
+/// second for its drives; to Rust, one is never inside the other.
+#[cfg(any(test, not(target_os = "linux")))]
+fn without_verbatim(path: &Path) -> &Path {
+    let plain = path.to_str().and_then(|p| p.strip_prefix(r"\\?\"));
+    plain
+        .filter(|p| p.as_bytes().get(1) == Some(&b':'))
+        .map_or(path, Path::new)
+}
+
 /// The folder every camera makes on a card (the DCF standard).
 const CAMERA: &str = "DCIM";
-/// What Imai writes beside the folders it makes for cards.
-const OURS: &str = "imai-checksums.csv";
 
 /// True if `path` is on a camera's card: a removable volume with a `DCIM` folder. Some readers for
 /// fast cards show them as fixed drives, so there a drive's own top folder and what is in its
-/// `DCIM` count too; other folders of a fixed drive never do. A card's backup made by Imai has a
-/// `DCIM` folder as well, and is none, on whatever drive it is.
+/// `DCIM` count too; other folders of a fixed drive never do.
 ///
 /// It asks the system, so not on a UI thread.
 #[must_use]
@@ -40,10 +47,19 @@ pub fn is_camera_card(path: &Path) -> bool {
     camera_card(path, is_removable)
 }
 
+/// The top of the card that `path` is on: the highest folder with a `DCIM`, or `path` itself if
+/// there is none.
+#[must_use]
+pub fn top_of_card(path: &Path) -> &Path {
+    path.ancestors()
+        .filter(|a| !a.as_os_str().is_empty() && a.join(CAMERA).is_dir())
+        .last()
+        .unwrap_or(path)
+}
+
 fn camera_card(path: &Path, removable: impl Fn(&Path) -> bool) -> bool {
     path.ancestors()
         .filter(|a| !a.as_os_str().is_empty() && a.join(CAMERA).is_dir())
-        .filter(|a| !a.parent().is_some_and(|p| p.join(OURS).is_file()))
         .any(|a| {
             let inside = path
                 .strip_prefix(a)
@@ -135,6 +151,7 @@ mod imp {
         let Ok(disks) = Disks::new_with_refreshed_list() else {
             return false;
         };
+        let path = super::without_verbatim(path);
         // The disk whose mount point is the longest prefix of the path holds it.
         disks
             .iter()
@@ -161,6 +178,30 @@ mod tests {
     }
 
     #[test]
+    fn a_canonical_windows_path_is_found_on_its_drive() {
+        use std::path::Path;
+        for (from, to) in [
+            (r"\\?\E:\DCIM\100NZ8__", r"E:\DCIM\100NZ8__"),
+            (r"E:\DCIM", r"E:\DCIM"),
+            (r"\\?\UNC\nas\photos", r"\\?\UNC\nas\photos"),
+            ("/media/card", "/media/card"),
+        ] {
+            assert_eq!(super::without_verbatim(Path::new(from)), Path::new(to));
+        }
+    }
+
+    #[test]
+    fn the_top_of_a_card_is_found_from_within() {
+        let t = tempfile::tempdir().unwrap();
+        let card = t.path().join("card");
+        let folder = card.join("DCIM/100NZ8__");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(super::top_of_card(&folder), card);
+        assert_eq!(super::top_of_card(&card), card);
+        assert_eq!(super::top_of_card(t.path()), t.path());
+    }
+
+    #[test]
     fn a_camera_s_card_is_told_from_other_places() {
         use super::camera_card;
         let t = tempfile::tempdir().unwrap();
@@ -175,12 +216,5 @@ mod tests {
         }
         // A stick or an external drive with photos, but not from a camera.
         assert!(!camera_card(&t.path().join("stick/Kabini"), |_| true));
-        // Nor Imai's backup of a card, on a stick.
-        let copy = t.path().join("stick/Card 2026-12-26");
-        std::fs::create_dir_all(copy.join("DCIM/100NZ8__")).unwrap();
-        assert!(camera_card(&copy, |_| true));
-        std::fs::write(t.path().join("stick/imai-checksums.csv"), "").unwrap();
-        assert!(!camera_card(&copy, |_| true));
-        assert!(!camera_card(&copy.join("DCIM/100NZ8__"), |_| true));
     }
 }

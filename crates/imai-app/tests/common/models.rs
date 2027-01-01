@@ -213,9 +213,9 @@ fn detector_spec() -> DetectorSpec {
     }
 }
 
-/// Writes that these photos were measured before their folder is opened: the faces all sharp, the
-/// eyes as clear as said (0: none seen).
-pub(crate) fn known_before(settings: &Path, photos: &[(std::path::PathBuf, f32)]) {
+/// Writes that these photos of `root` were measured the last time it was open: the faces all sharp,
+/// the eyes as clear as said (0: none seen).
+pub(crate) fn known_before(settings: &Path, root: &Path, photos: &[(std::path::PathBuf, f32)]) {
     use imai_app::notes::report::{Assessed, Eye};
     let mut known = serde_json::Map::new();
     for (path, eye) in photos {
@@ -240,11 +240,31 @@ pub(crate) fn known_before(settings: &Path, photos: &[(std::path::PathBuf, f32)]
             room: None,
             room_tried: true,
         };
-        let id = path.to_string_lossy().replace('\\', "/");
         let bytes = std::fs::metadata(path).unwrap().len();
-        known.insert(id, serde_json::json!({"bytes": bytes, "seen": seen}));
+        // The same photo as Imai files it.
+        let mut lib = imai_app::library::build(
+            root,
+            vec![imai_app::library::Entry {
+                rel: vec![path.file_name().unwrap().to_string_lossy().into_owned()],
+                bytes,
+            }],
+            imai_app::library::StandaloneJpegs::All,
+        );
+        let mut photo = lib.photos.remove(0);
+        photo.meta = Some(imai_app::library::read_metadata(
+            path,
+            imai_raw::ReadMode::Copied,
+        ));
+        let when = imai_app::session::captured(&photo).unwrap_or_default();
+        let id = format!("{} {when}", imai_app::session::photo_id(&photo));
+        known.insert(id, serde_json::json!(seen));
     }
     std::fs::create_dir_all(settings.join("notes")).unwrap();
-    let all = serde_json::json!({"version": imai_app::notes::VERSION, "photos": known});
-    std::fs::write(settings.join("notes/ahead.json"), all.to_string()).unwrap();
+    let all = serde_json::json!({
+        "version": imai_app::notes::VERSION,
+        "root": root.to_string_lossy(),
+        "photos": known,
+    });
+    let name = imai_app::session::record_name(root).replacen("session-", "notes-", 1);
+    std::fs::write(settings.join("notes").join(name), all.to_string()).unwrap();
 }

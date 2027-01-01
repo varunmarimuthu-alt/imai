@@ -19,7 +19,7 @@ Imai 2 is a Cargo workspace. Arrows point from a crate to what it uses.
 | Crate | Kind | Responsibility | Unsafe |
 | --- | --- | --- | --- |
 | `imai-raw` | lib | Read-only RAW engine: format detection, embedded previews, EXIF and maker notes (focus, burst, pre-release), preview decode and resize; optional rawler full decode (true histogram, developed previews, other formats) | only in `mmap`, documented |
-| `imai-cull` | lib | Marks and undo (`book`), the session scorecard (`scorecard`, pure arithmetic), the output folder's ledger and reconciler (`ledger`), its writer thread (`worker`), XMP merge (`xmp`), card import (`import`) and backup (`backup`), and `GuardedWriter`, the only code that writes files | forbidden |
+| `imai-cull` | lib | Marks and undo (`book`), the session scorecard (`scorecard`, pure arithmetic), the output folder's ledger and reconciler (`ledger`), its writer thread (`worker`), XMP merge (`xmp`), and `GuardedWriter`, the only code that writes files | forbidden |
 | `imai-vision` | lib | Sharpness (Tenengrad at the focus point and across the frame, normalised per camera), bursts and moments, ranking, the first and last pass, the peaking and clipping rules | forbidden |
 | `imai-id` | lib | Offline wildlife identification, suggestions only: model packs (`pack`, SHA-256 checked), Pillow-exact image preparation (`image`), the detector, the router and group scoring (`engine`), places and soft priors (`places`, `lists`, `locality`), the workflow for a culled list (`workflow`: moments in, names out, frames of a moment deciding together), what a second opinion is worth (`second`) and the opt-in one from an AI the user chooses (`ai`: Google's, Anthropic's and the common `chat/completions` form, hosted or on this computer), session embeddings (`embeddings`); ONNX Runtime behind the `onnx` feature, the opt-in network behind `online` | forbidden |
 | `imai-app` | lib + bin `imai` | The window: eframe/egui, design system (`theme.rs`), logging, OS settings | forbidden |
@@ -72,7 +72,7 @@ Book: marks + undo/redo             Ledger: marks + every file Imai wrote (path,
 
 `GuardedWriter` is the only writer: `copy_file` (verified, never overwrites), `replace_own`
 and `remove_own` (Imai's recorded files only, refused if changed since), `append_checksums`,
-`clean_stale_temps`. `import` is the same writer with the card as its input.
+`clean_stale_temps`.
 
 ## Threads
 
@@ -83,7 +83,7 @@ and `remove_own` (Imai's recorded files only, refused if changed since), `append
 - **Metadata** (`imai-meta-N`, up to 4): read every photo's metadata once; the filmstrip is then
   sorted by capture time. On a card, every reader shares one open photo
   (`decoder::CardBytes`, a quarter of the image cache), which is read in parts (`imai-raw`'s `parts`: the parsers run
-  on the parts read so far and note what they miss, until nothing is missing). Reading metadata and importing wait
+  on the parts read so far and note what they miss, until nothing is missing). Reading metadata waits
   on `pace::Pace` while a photo to look at is being decoded.
 - **Decoding** (`imai-decode-N`, cores − 1, 2–6): the image pipeline (`imai_app::pipeline`).
   Each frame the UI states what it wants, most urgent first: the current photo's screen
@@ -141,7 +141,6 @@ and `remove_own` (Imai's recorded files only, refused if changed since), `append
   develop), one at a time.
 - **File manager** (`imai-show-output`): Ctrl+E starts the system's file manager on the output
   folder (`explorer`, `xdg-open`, or `open` on macOS).
-- **Import** (`imai-import`): `imai_cull::import`, with progress sent to the Import window.
 - `imai_cull::save_keepers` (Part 3's pipelined saver, verifying keeper *k* while *k + 1* is
   written) stays in the library for scripting.
 - **Folder chooser** (`imai-list`, `imai-places`): folder listings and the list of drives.

@@ -10,8 +10,8 @@
 //! `storage`).
 
 mod about;
-mod ahead;
 mod ai;
+mod card;
 mod chooser;
 pub mod finish;
 mod groups;
@@ -57,11 +57,11 @@ use crate::session::{self, Summary};
 use crate::settings::{Files, Settings, ThemeSetting};
 use crate::storage::Store;
 use crate::theme::{self, UNIT, tokens};
-use crate::viewer::{NotOpened, Opening, PANELS, Viewer};
+use crate::viewer::{Card, NotOpened, Opening, PANELS, Viewer};
 use settings::{MOTIONS, THEMES};
 use splash::Splash;
 pub(crate) use widgets::go_button;
-use widgets::{apply, banner, dialog, floating, grid, keycap, panel_header, section, state_dot};
+use widgets::{apply, banner, floating, grid, keycap, panel_header, section, state_dot};
 pub use widgets::{shortcut_text, window_id};
 
 /// Options decided before the window opens.
@@ -103,7 +103,8 @@ pub enum MotionPref {
 }
 
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
-const IMPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::I);
+/// Cull from a card.
+const FROM_CARD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::I);
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 const GO_BACK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Backspace);
@@ -142,10 +143,18 @@ const HELP: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
 const FULLSCREEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F11);
 
 /// The text of the empty state's title, also used by tests.
-pub const EMPTY_TITLE: &str = "Open a folder or card";
+pub const EMPTY_TITLE: &str = "What would you like to do?";
+
+/// What Imai is for, in the words of its buttons and menus.
+pub const CULL_FOLDER: &str = "Cull a folder…";
+/// See [`CULL_FOLDER`].
+pub const CULL_CARD: &str = "Cull from a card…";
+/// See [`CULL_FOLDER`].
+pub const SORT_FOLDER: &str = "Sort a folder…";
 
 /// The card banner's text (addendum B.7), also used by tests.
-pub const CARD_BANNER: &str = "This card is not backed up. Imai copies only your keepers.";
+pub const CARD_BANNER: &str =
+    "Culling from the card. Leave it in: Imai only reads it, and copies only your keepers.";
 
 /// A toolbar icon: the brand SVG with `currentColor` made white, so egui can tint it.
 fn icon(uri: &'static str, svg: &'static str) -> ImageSource<'static> {
@@ -226,8 +235,6 @@ pub struct ImaiApp {
     ask_key: key::AskForKey,
     /// The windows after it.
     start: start::Start,
-    /// Faces looked for while a card is copied.
-    ahead: ahead::Ahead,
     /// Looking for a newer Imai.
     updates: updates::Updates,
     /// The last frame showed how far the reading is, and no photo.
@@ -264,18 +271,10 @@ pub struct ImaiApp {
     side_rect: Option<egui::Rect>,
     /// The output dialog was offered for this folder (it is not offered again on every mark).
     output_offered: bool,
-    /// The Import window.
-    import: Option<crate::import::ImportWindow>,
-    /// Tells of cards put in.
-    cards: std::sync::mpsc::Receiver<Option<PathBuf>>,
-    /// The camera's card that is in now.
-    card: Option<PathBuf>,
-    /// The card was just put in: offer to import it, when nothing else is going on.
-    card_new: bool,
+    /// The camera's card that is in, and the question before culling from it.
+    cards: card::Cards,
     /// Whether a folder is on a camera's card (tests put in their own answer).
     pub is_card: fn(&std::path::Path) -> bool,
-    /// Lets the photo on screen be read before what is imported.
-    pace: Arc<crate::pace::Pace>,
     /// The settings as they were when Settings was opened, to go back to.
     settings_before: Option<(Settings, MotionPref)>,
     /// "Save settings" was pressed: asks whether to go back to the photos.
@@ -396,7 +395,6 @@ impl ImaiApp {
             show_cheatsheet: options.ask_first && settings.keys_at_start,
             ask_key: key::AskForKey::No,
             start: start::Start::default(),
-            ahead: ahead::Ahead::default(),
             updates: updates::Updates::new(options.updates),
             settings,
             store,
@@ -410,12 +408,8 @@ impl ImaiApp {
             scorecard: None,
             side_rect: None,
             output_offered: false,
-            import: None,
-            cards: crate::cards::watch(ctx.clone()),
-            card: None,
-            card_new: false,
+            cards: card::Cards::new(ctx),
             is_card: imai_raw::media::is_camera_card,
-            pace: Arc::default(),
             settings_before: None,
             settings_ask: false,
             panels_shown: false,
@@ -484,17 +478,17 @@ impl ImaiApp {
 
     /// Opens `dir` (listing on a worker; the viewer appears when it is done).
     pub fn open_path(&mut self, dir: PathBuf) {
-        let is_card = self.is_card;
-        self.open_folder(dir, is_card);
+        let card = Card::Ask(self.is_card);
+        self.open_folder(dir, card);
     }
 
-    /// Opens a camera's card itself, as the user asked: it is only read, as every folder is.
+    /// Culls from a camera's card, after the warning: it is only read, as every folder is.
     pub fn open_from_card(&mut self, dir: PathBuf) {
-        tracing::info!(op = "open_folder", "a card, without a copy");
-        self.open_folder(dir, |_| false);
+        tracing::info!(op = "open_folder", "culling from a card");
+        self.open_folder(dir, Card::Agreed);
     }
 
-    fn open_folder(&mut self, dir: PathBuf, is_card: fn(&std::path::Path) -> bool) {
+    fn open_folder(&mut self, dir: PathBuf, card: Card) {
         // A batch save in progress belongs to the open folder: wait for it.
         if self.is_saving() {
             tracing::warn!(op = "open_folder", "refused: keepers are being saved");
@@ -530,6 +524,7 @@ impl ImaiApp {
         self.scored = None;
         self.names_window = None;
         self.review = None;
+        self.cards.asks = None;
         self.to_sort.opening = false;
         self.summary = None;
         self.scorecard = None;
@@ -558,7 +553,7 @@ impl ImaiApp {
             analysis,
             names,
             self.store.claim(&session::record_name(&dir_name)),
-            is_card,
+            card,
         ));
     }
 
@@ -572,11 +567,14 @@ impl ImaiApp {
         if let Some(op) = &self.opening
             && let Some(result) = op.poll()
         {
-            let root = op.root.clone();
+            let (root, from_card) = (op.root.clone(), op.from_card);
             self.opening = None;
             match result {
                 Ok(opened) => {
-                    self.settings.last_input = Some(root.to_string_lossy().into_owned());
+                    // The next folder to cull is not looked for on a card.
+                    if !from_card {
+                        self.settings.last_input = Some(root.to_string_lossy().into_owned());
+                    }
                     let went_deeper = opened.went_deeper;
                     let mut viewer = Viewer::new(
                         ctx,
@@ -604,9 +602,8 @@ impl ImaiApp {
                     self.resume_output(ctx);
                 }
                 Err(NotOpened::Card) => {
-                    "This is a card: back it up or import it first, or cull from it as it is."
-                        .clone_into(&mut self.status);
-                    self.open_import_from(Some(root));
+                    self.status.clear();
+                    self.ask_about_card(root);
                 }
                 Err(NotOpened::Failed(e)) => {
                     self.status = format!("{} could not be opened: {e}", root.display());
@@ -693,15 +690,8 @@ impl ImaiApp {
         {
             ctx.request_repaint();
         }
-        self.poll_import();
-        self.poll_ahead(ctx);
         self.poll_cards();
-        if self.is_saving()
-            || self
-                .import
-                .as_ref()
-                .is_some_and(crate::import::ImportWindow::running)
-        {
+        if self.is_saving() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
@@ -1022,7 +1012,7 @@ impl ImaiApp {
             .frame(Frame::new().fill(p.bg))
             .show(ui, |ui| {
                 let column = 92.0 * UNIT;
-                let height = 34.0 * UNIT;
+                let height = 52.0 * UNIT;
                 let avail = ui.available_rect_before_wrap();
                 let rect = egui::Rect::from_center_size(avail.center(), Vec2::new(column, height));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -1058,51 +1048,7 @@ impl ImaiApp {
                             .color(p.text2),
                         );
                         ui.add_space(3.0 * UNIT);
-                        ui.horizontal(|ui| {
-                            // Centre the four buttons.
-                            let w = 4.0 * 21.0 * UNIT + 3.0 * ui.spacing().item_spacing.x;
-                            ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-                            let primary = Button::new(
-                                RichText::new("Open folder…").color(theme::on_accent(&p)),
-                            )
-                            .shortcut_text(
-                                RichText::new(shortcut_text(ui.ctx(), &OPEN))
-                                    .small()
-                                    .color(theme::on_accent(&p)),
-                            )
-                            .fill(p.accent)
-                            .stroke(Stroke::NONE)
-                            .min_size(Vec2::new(21.0 * UNIT, 5.0 * UNIT));
-                            if ui.add(primary).clicked() {
-                                self.choose(Purpose::Open);
-                            }
-                            let secondary = Button::new("Import card…")
-                                .shortcut_text(
-                                    RichText::new(shortcut_text(ui.ctx(), &IMPORT))
-                                        .small()
-                                        .color(p.text2),
-                                )
-                                .min_size(Vec2::new(21.0 * UNIT, 5.0 * UNIT));
-                            if ui.add(secondary).clicked() {
-                                self.open_import();
-                            }
-                            let backup = Button::new("Back up…")
-                                .min_size(Vec2::new(21.0 * UNIT, 5.0 * UNIT));
-                            let backup = ui.add(backup).on_hover_text(
-                                "A card, a folder or a drive, as it is, each copy checked. Not for culling.",
-                            );
-                            if backup.clicked() {
-                                self.open_backup();
-                            }
-                            let third = Button::new("Sort a folder…")
-                                .min_size(Vec2::new(21.0 * UNIT, 5.0 * UNIT));
-                            let third = ui.add(third).on_hover_text(
-                                "By species, without culling it. Sorting that was left goes on.",
-                            );
-                            if third.clicked() {
-                                self.choose(Purpose::Sort);
-                            }
-                        });
+                        self.first_choices(ui, &p);
                         ui.add_space(2.0 * UNIT);
                         ui.label(
                             RichText::new("Press ? for keyboard shortcuts.")
@@ -1194,7 +1140,7 @@ impl eframe::App for ImaiApp {
         if self.show_status_log {
             self.status_log_window(&ctx);
         }
-        self.draw_import_window(&ctx);
+        self.card_window(&ctx);
         if self.picker.is_some() {
             self.picker_window(&ctx);
         }
@@ -1231,10 +1177,6 @@ impl ImaiApp {
         self.keep_session();
         self.log_cull();
         self.search.library.finish(&self.store);
-        if let Some(w) = &mut self.import {
-            w.finish();
-        }
-        self.finish_ahead();
         self.save_session(true);
         if self.settings != self.settings_saved {
             self.store
@@ -1257,159 +1199,81 @@ impl ImaiApp {
         }
     }
 
-    /// The Import window, if open.
-    pub fn import_window(&mut self) -> Option<&mut crate::import::ImportWindow> {
-        self.import.as_mut()
-    }
-
     /// Shows or hides the list of writes.
     pub fn show_writes(&mut self) {
         self.show_status_log = !self.show_status_log;
     }
+}
 
-    /// Takes in how far the import is.
-    fn poll_import(&mut self) {
-        self.pace
-            .set(self.viewer.as_ref().is_some_and(Viewer::is_decoding));
-        if let Some(w) = &mut self.import
-            && w.poll()
-            && self.viewer.is_none()
-        {
-            // On to the culling; while another folder is culled, the status bar tells instead.
-            w.hidden = false;
-        }
-    }
-
-    /// A card put in is offered for import, unless the user is busy: then the status bar says it.
-    fn poll_cards(&mut self) {
-        while let Ok(card) = self.cards.try_recv() {
-            self.card_found(card);
-        }
-        if self.card_new
-            && self.import.is_none()
-            && self.viewer.is_none()
-            && self.opening.is_none()
-            && !self.is_page_open()
-            && !self.at_start_window()
-        {
-            self.show_import();
-        }
-    }
-
-    /// A card was put in, or taken out.
-    pub fn card_found(&mut self, card: Option<PathBuf>) {
-        self.card_new = card.is_some();
-        self.card = card;
-    }
-
-    /// Opens the Import window.
-    pub fn open_import(&mut self) {
-        self.show_import();
-        if let Some(w) = self.import.as_mut().filter(|w| !w.running()) {
-            w.only = false;
-        }
-    }
-
-    /// Opens it as it was last.
-    fn show_import(&mut self) {
-        self.open_import_from(self.card.clone());
-    }
-
-    /// Opens it for only backing up a card.
-    pub fn open_backup(&mut self) {
-        self.show_import();
-        if let Some(w) = self.import.as_mut().filter(|w| !w.running()) {
-            w.again();
-            w.only = true;
-        }
-    }
-
-    /// Opens the Import window for this card.
-    fn open_import_from(&mut self, card: Option<PathBuf>) {
-        self.card_new = false;
-        if let Some(w) = &mut self.import {
-            w.hidden = false;
-            if !w.running() && card.is_some() {
-                if w.card != card {
-                    w.again();
-                }
-                w.card = card;
-            }
-        } else {
-            self.import = Some(crate::import::ImportWindow::new(
-                &self.settings,
-                card,
-                Arc::clone(&self.pace),
-            ));
-        }
-    }
-
-    fn draw_import_window(&mut self, ctx: &egui::Context) {
-        let looked = self.looked_ahead();
-        let Some(w) = self.import.as_mut().filter(|w| !w.hidden) else {
-            return;
-        };
-        w.looked = looked;
-        let icon = self.icons.import.clone();
-        let mut pick = None;
-        let mut open_after = None;
-        let mut choose = None;
-        let (mut sort, mut show, mut from_card, mut close) = (None, None, None, false);
-        let open = dialog(ctx, "Import or back up", &icon, |ui| {
-            let out = w.ui(ui, ctx);
-            pick = out.pick;
-            open_after = out.open;
-            choose = out.choose;
-            (sort, show, from_card) = (out.sort, out.show, out.from_card);
-            close = out.close;
-        });
-        if let Some(w) = &self.import {
-            w.remember(&mut self.settings);
-        }
-        if let Some(target) = pick {
-            self.picker = Some(Picker::new(
-                Purpose::Import(target),
-                self.import.as_ref().and_then(|w| w.start_for(target)),
-                false,
-            ));
-        }
-        if let Some(dir) = open_after {
-            self.import = None;
-            self.open_path(dir);
-            return;
-        }
-        if let Some(dir) = from_card {
-            self.import = None;
-            self.open_from_card(dir);
-            return;
-        }
-        if let Some(dir) = sort {
-            self.import = None;
-            self.sort_folder(dir);
-            return;
-        }
-        if let Some(dir) = show {
-            saving::show_folder(dir);
-        }
-        if let Some(dir) = choose {
-            self.import = None;
-            self.picker = Some(Picker::new(
-                Purpose::Open,
-                Some(dir),
-                self.settings.recursive,
-            ));
-            return;
-        }
-        if (!open || close)
-            && let Some(w) = &mut self.import
-        {
-            if w.running() {
-                // It goes on; the status bar brings the window back.
-                w.hidden = true;
+impl ImaiApp {
+    /// The two things Imai is for, side by side: to cull, from a folder or a card, and to sort.
+    fn first_choices(&mut self, ui: &mut Ui, p: &theme::Palette) {
+        let button = |words: &str, key: Option<&KeyboardShortcut>, main: bool| {
+            let ink = if main { theme::on_accent(p) } else { p.text };
+            let b = Button::new(RichText::new(words).color(ink))
+                .min_size(Vec2::new(27.0 * UNIT, 5.0 * UNIT));
+            let b = match key.map(|k| shortcut_text(ui.ctx(), k)) {
+                Some(k) => b.shortcut_text(RichText::new(k).small().color(ink)),
+                None => b,
+            };
+            if main {
+                b.fill(p.accent).stroke(Stroke::NONE)
             } else {
-                self.import = None;
+                b
             }
-        }
+        };
+        let (folder, card, sort) = (
+            button(CULL_FOLDER, Some(&OPEN), true),
+            button(CULL_CARD, Some(&FROM_CARD), false),
+            button(SORT_FOLDER, None, false),
+        );
+        let frame = Frame::new()
+            .fill(p.surface)
+            .stroke(Stroke::new(tokens::HAIRLINE, p.border))
+            .corner_radius(CornerRadius::same(tokens::RADIUS))
+            .inner_margin(egui::Margin::same(grid(2)));
+        let words = |ui: &mut Ui, title: &str, about: &str| {
+            ui.label(
+                RichText::new(title)
+                    .strong()
+                    .font(theme::semibold(tokens::SIZE_TITLE)),
+            );
+            ui.label(RichText::new(about).small().color(p.text2));
+            ui.add_space(UNIT);
+        };
+        // One column: the button, and the margins of its frame.
+        let wide = 31.0 * UNIT;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0 * UNIT;
+            ui.add_space(((ui.available_width() - 2.0 * wide - 2.0 * UNIT) / 2.0).max(0.0));
+            frame.show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(27.0 * UNIT);
+                    words(ui, "Cull", "Keep the best; they are copied to your folder.");
+                    if ui.add(folder).clicked() {
+                        self.choose(Purpose::Open);
+                    }
+                    let tip = "Without copying it first. Slower; the card is only read.";
+                    if ui.add(card).on_hover_text(tip).clicked() {
+                        self.cull_from_card();
+                    }
+                });
+            });
+            frame.show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(27.0 * UNIT);
+                    words(
+                        ui,
+                        "Sort",
+                        "Into a folder for each species, without culling.",
+                    );
+                    let tip = "Sorting that was left goes on.";
+                    if ui.add(sort).on_hover_text(tip).clicked() {
+                        self.choose(Purpose::Sort);
+                    }
+                });
+            });
+        });
     }
 }
 

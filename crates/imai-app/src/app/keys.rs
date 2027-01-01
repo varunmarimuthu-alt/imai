@@ -7,9 +7,9 @@ use egui::{Key, Modifiers};
 use imai_cull::book::Edit;
 
 use super::{
-    AUTOPICK, CHANGE_OUTPUT, CLEAR_FILTERS, FILTERS, FIRST_PASS, FULLSCREEN, HELP, IMPORT, ImaiApp,
-    LAST_PASS, NAMES, NOTES, OPEN, PREFERENCES, QUIT, REDO, REDO_Y, SAVE, SEARCH, SHOW_OUTPUT,
-    SORT, UNDO, ZOOM_50, ZOOM_100, ZOOM_200, ZOOM_FIT, ZOOM_IN, ZOOM_IN_EQ, ZOOM_OUT,
+    AUTOPICK, CHANGE_OUTPUT, CLEAR_FILTERS, FILTERS, FIRST_PASS, FROM_CARD, FULLSCREEN, HELP,
+    ImaiApp, LAST_PASS, NAMES, NOTES, OPEN, PREFERENCES, QUIT, REDO, REDO_Y, SAVE, SEARCH,
+    SHOW_OUTPUT, SORT, UNDO, ZOOM_50, ZOOM_100, ZOOM_200, ZOOM_FIT, ZOOM_IN, ZOOM_IN_EQ, ZOOM_OUT,
 };
 use crate::picker::Purpose;
 use crate::session::{self, Decision, Filter};
@@ -48,10 +48,10 @@ impl ImaiApp {
         if show_output {
             self.show_output();
         }
-        let [open, import, save, search, quit, prefs, help, full] = ctx.input_mut(|i| {
+        let [open, card, save, search, quit, prefs, help, full] = ctx.input_mut(|i| {
             [
                 OPEN,
-                IMPORT,
+                FROM_CARD,
                 SAVE,
                 SEARCH,
                 QUIT,
@@ -64,8 +64,8 @@ impl ImaiApp {
         if open {
             self.choose(Purpose::Open);
         }
-        if import {
-            self.open_import();
+        if card {
+            self.cull_from_card();
         }
         if save {
             if self.show_settings {
@@ -121,8 +121,8 @@ impl ImaiApp {
                 self.show_skipped = false;
             } else if self.summary.is_some() {
                 self.close_summary();
-            } else if self.shows_import() {
-                self.close_import();
+            } else if self.cards.asks.is_some() {
+                self.cards.asks = None;
             } else if self.scorecard.is_some() {
                 self.scorecard = None;
             } else if self.search.open {
@@ -451,22 +451,9 @@ impl ImaiApp {
 /// The keys while two frames of a burst are compared. Those that decide about one photo do
 /// nothing then: the question is which of the two is better.
 impl ImaiApp {
-    /// The window of the card is in sight.
-    fn shows_import(&self) -> bool {
-        self.import.as_ref().is_some_and(|w| !w.hidden)
-    }
-
-    /// Closes it; what is being copied goes on.
-    pub(super) fn close_import(&mut self) {
-        match &mut self.import {
-            Some(w) if w.running() => w.hidden = true,
-            _ => self.import = None,
-        }
-    }
-
     /// A box that asks or tells something lies over the photo.
     fn has_box_open(&self) -> bool {
-        self.shows_import()
+        self.cards.asks.is_some()
             || self.asking_to_quit
             || self.show_skipped
             || self.show_about

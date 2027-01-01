@@ -13,7 +13,6 @@ pub mod closeup;
 pub mod decoder;
 pub mod finder;
 pub mod gpu;
-pub mod import;
 pub mod learning;
 pub mod library;
 pub mod licences;

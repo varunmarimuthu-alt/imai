@@ -105,6 +105,8 @@ impl ImaiApp {
         let root = v.lib.root.clone();
         let day = v.lib.photos.iter().filter_map(captured).min();
         let shoot = root.file_name().map(|n| allowed(&n.to_string_lossy()));
+        // Every card has one of these: it says nothing about the shoot.
+        let shoot = shoot.filter(|n| !n.eq_ignore_ascii_case("DCIM"));
         let name = [day.as_deref().and_then(|d| d.get(..10)), shoot.as_deref()]
             .into_iter()
             .flatten()

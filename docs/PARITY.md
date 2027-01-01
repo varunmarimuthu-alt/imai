@@ -28,7 +28,7 @@ README's culling features, and where it is in Imai 2 (keys as in 1.x unless note
 | RAW histogram and clipping view (H), per-channel clipped % | Histogram panel (Shift+H) from the RAW data, clipping view on H | Part 3, `gpu_overlays` |
 | First pass: keeper ◆ and soft ≈; optional reject + move to the end; Ctrl+Shift+A | Same (suggested amber, "Soft"); never copied until confirmed | `the_first_pass_puts_soft_frames_last_…` |
 | Last pass (Ctrl+L): softer duplicate picks, soft picks, blown, undecided; optional move to end | Same; dashed red in the filmstrip | `the_last_pass_flags_…` |
-| Card import (Ctrl+I) with backup, renaming, date folders, verify | Same (Part 4) | `tests/import.rs` |
+| Card import (Ctrl+I) with backup, renaming, date folders, verify | Left out (the owner, 1 January 2027): backing up is the user's own business. Ctrl+I culls straight from the card | `tests/windows.rs` |
 | Card cache: RAWs copied to a fast disk while culling from a card | Different by design: each card file is read once into memory and shared by every reader (Part 3), cleared when the card is pulled | `a_card_file_is_read_once_for_every_reader` |
 | Filmstrip boxes: green picked, red rejected, dashed red flagged, amber current | Green, red, dashed red; the current photo in the accent colour, amber for the suggested frame | screenshots |
 | Zoom: F fit, Ctrl+1/2/3 | Same | `imai_1_keys_…` |

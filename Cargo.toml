@@ -15,7 +15,7 @@ members = [
 exclude = ["crates/imai-raw/fuzz"]
 
 [workspace.package]
-version = "2.0.0-alpha.0"
+version = "2.0.0-rc.1"
 edition = "2024"
 # MSRV: the oldest Rust that builds Imai 2. Set by egui/eframe 0.38. Development and CI use the
 # toolchain pinned in rust-toolchain.toml.

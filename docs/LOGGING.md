@@ -48,7 +48,7 @@ these fields (leave out the ones that do not apply):
 
 | Field | Meaning | Example |
 | --- | --- | --- |
-| `op` | The operation, short and stable, `snake_case` | `open`, `decode_preview`, `histogram`, `cull_copy`, `cull_xmp`, `cull_remove`, `cull_session`, `cull_output`, `import_copy`, `import_backup`, `back_up`, `ahead` |
+| `op` | The operation, short and stable, `snake_case` | `open`, `decode_preview`, `histogram`, `cull_copy`, `cull_xmp`, `cull_remove`, `cull_session`, `cull_output` |
 | `file` | File **name** only, never the full path | `DSC_8172.NEF` |
 | `format` | Format detected by imai-raw | `Nef`, `Cr3`, `Jpeg` |
 | `camera` | Make and model | `NIKON Z 8` |

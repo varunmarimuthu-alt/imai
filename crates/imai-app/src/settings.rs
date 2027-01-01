@@ -131,20 +131,6 @@ pub struct Settings {
     pub copy_rejects: bool,
     /// Copy the camera's JPEG beside a picked RAW too: off, as Imai picks RAW files.
     pub copy_jpegs: bool,
-    /// Import: the working folder.
-    pub import_working: Option<String>,
-    /// Import: the backup folder, if a backup is made.
-    pub import_backup: Option<String>,
-    /// A card is only backed up, not renamed and filed.
-    pub import_only_back_up: bool,
-    /// Where cards are backed up.
-    pub card_backups: Option<String>,
-    /// Import: make a backup copy.
-    pub import_backup_on: bool,
-    /// Import: the renaming template.
-    pub import_template: String,
-    /// Import: file into date folders.
-    pub import_date_folders: bool,
     /// The image editors used after culling, so the XMP sidecars suit them.
     pub editors: Vec<Editor>,
     /// The right-hand panel's share of the window's width, whatever the window's size.
@@ -291,14 +277,6 @@ impl Default for Settings {
             save_mode: imai_cull::worker::SaveMode::Live,
             copy_rejects: false,
             copy_jpegs: false,
-            import_working: None,
-            import_backup: None,
-            import_backup_on: false,
-            // First safe, then culled.
-            import_only_back_up: true,
-            card_backups: None,
-            import_template: imai_cull::import::DEFAULT_TEMPLATE.to_owned(),
-            import_date_folders: true,
             editors: vec![Editor::Lightroom],
             side_share: SIDE_SHARE.1,
             strip_share: STRIP_SHARE.1,

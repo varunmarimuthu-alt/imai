@@ -6,6 +6,7 @@
 use egui::epaint::Margin;
 use egui::{Align, Align2, Frame, Layout, RichText, Ui, Vec2};
 
+use super::card::FOUND;
 use super::sorting::Sorting;
 use super::{CARD_BANNER, ImaiApp, banner, floating, grid};
 use crate::picker::Purpose;
@@ -208,16 +209,10 @@ impl ImaiApp {
             .and_then(|v| v.cull.last_status().cloned());
         let notes = self.notes_text();
         let key = super::shortcut_text(ui.ctx(), &super::NOTES);
-        let import = self.import.as_ref().filter(|w| w.hidden);
-        let import = import
-            .and_then(crate::import::ImportWindow::in_short)
-            .or_else(|| {
-                let waiting = self.card_new && self.import.is_none();
-                waiting.then(|| ("Card found: back it up or import it".to_owned(), false))
-            });
+        let card = self.cards.new && self.cards.asks.is_none();
         let sorting = self.sorting_in_short();
         let mut go_on = false;
-        let (mut open_log, mut open_notes, mut open_import) = (false, false, false);
+        let (mut open_log, mut open_notes, mut from_card) = (false, false, false);
         egui::Panel::bottom("status-bar")
             .frame(frame)
             .exact_size(4.0 * UNIT)
@@ -239,9 +234,9 @@ impl ImaiApp {
                         if let Some(text) = sorting {
                             go_on = link(ui, text, p.accent, "Go on where you left off");
                         }
-                        if let Some((text, bad)) = import {
-                            let ink = if bad { tokens::REJECT } else { p.accent };
-                            open_import = link(ui, text, ink, "Open the import (click)");
+                        if card {
+                            let hint = "You are warned first (click)";
+                            from_card = link(ui, FOUND.to_owned(), p.accent, hint);
                         }
                         if let Some(l) = last {
                             ui.separator();
@@ -273,8 +268,8 @@ impl ImaiApp {
         if go_on {
             self.go_on_sorting(ui.ctx());
         }
-        if open_import {
-            self.show_import();
+        if from_card {
+            self.cull_from_card();
         }
         if open_log {
             self.show_status_log = true;

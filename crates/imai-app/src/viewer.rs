@@ -48,7 +48,7 @@ pub mod winner;
 mod zoom;
 
 pub use info::shutter_text;
-pub use opening::{NotOpened, Opened, Opening};
+pub use opening::{Card, NotOpened, Opened, Opening};
 pub use zoom::Zoom;
 
 use opening::watch;
@@ -302,7 +302,8 @@ impl Viewer {
             analysis: saved_analysis,
             names,
         } = opened;
-        let cull = Cull::new(pointer, cull.0, cull.1);
+        let mut cull = Cull::new(pointer, cull.0, cull.1);
+        cull.on_card = removable;
         let mode = if removable {
             ReadMode::Copied
         } else {

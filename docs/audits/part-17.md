@@ -479,3 +479,42 @@ Found and mended:
 **Risks and what is not tested**: Windows' own answer for free space on a network drive (only its error is); a backup of a whole
 system drive, where files in use cannot be read and are told as not copied; the speed of backing up again, which reads every file
 on both sides to be sure they are the same.
+
+### Cull or sort, and nothing else (1 January, evening; asked for by the owner)
+
+Importing, backing up and looking for faces while a card copies are gone, with all that the two sections above say of them
+(`imai_cull::{import, backup, space}`, `app/ahead.rs`, `fs4`, and the writer's dates, pace and stop). `GuardedWriter` writes only
+keepers again. The suggested keeper stays: it has nothing to do with backing up.
+
+| Asked for | How |
+| --- | --- |
+| Two things from the start: cull, or sort | The first page and the File menu: *Cull a folder*, *Cull from a card*, *Sort a folder* |
+| Cull a folder on the computer, into a folder of his choice | As before |
+| Cull straight from the card, SD or CFexpress, with a warning before and the promise that nothing on it is touched | `app/card.rs`: one window, however a folder on a card is opened. What to cull and keep, and where the keepers go, are in it |
+| Only the keepers are saved, rejects are untouched | As for a folder; the card is the writer's input |
+
+**This replaces the owner's rule of 29 December** (a card is always copied first), by his words of 1 January.
+
+**A forensic audit: what goes wrong when the card itself is culled, and no copy of it.** Found and mended:
+
+| Found | Now |
+| --- | --- |
+| **Every card is `E:\`.** The second card of an evening found the marks record of the first, and its keepers would have gone into the first one's folder; sorting would have taken them for new picks of that shoot | The photos on it tell whose record it is; each card has its own marks and folder, 20 are remembered, and one put in again goes on where it was (`Pointer::for_card`, `a_second_card_at_the_same_place_is_another_shoot`) |
+| **Keepers could be put on the card.** The writer refuses a folder inside the opened one, but with `E:\DCIM\100NZ8__` open, `E:\Keepers` was allowed: Imai would have written to the card | Anywhere on a card is refused, before a folder is made there (`keepers_cannot_go_to_the_card`, byte for byte) |
+| **On Windows no drive was ever seen as removable.** The path is made canonical (`\\?\E:\`), the system's list says `E:\`, and to Rust the one is never inside the other. Files on a card were memory-mapped, and pulling the card out while one is read ends the program | The form is taken off first (`without_verbatim`); a card the user agreed to cull from is always read into memory, also in readers that call it a fixed drive |
+| Sorting a folder of keepers opened whatever card was in now, if theirs had had the same letter | Only the card they came from; otherwise the folder itself |
+| The next *Cull a folder* began on the card, which may be gone | It begins at the last folder on the computer |
+| The question about a card stayed open over the folder opened instead, and after the card was taken out | It goes |
+
+**Checked**: `tests/windows.rs` (a card culled, one kept and one rejected, every byte and every time on it as before), the
+writer's own `input_untouched.rs`, random use, and both themes looked at.
+
+**Risks and what is not tested**
+
+- No card reader was used: how fast and how warm is for the owner to say. The Windows mending is tested on the paths, not with a card.
+- A drive whose top folder holds a `DCIM` is taken for a card, as some readers call cards fixed drives. A backup drive filed that
+  way is asked about too, and keepers cannot go to it while it is culled.
+- A card found under another drive letter than last time starts with no marks; its keepers folder stays, and a new one is made.
+- A card culled first as JPEG and then as RAW gets a folder for each.
+- Sorting after a cull looks at the photos on the card: it has to stay in until then, and the window says so.
+- `notes/ahead.json` from the builds of today stays in Imai's settings folder, unused; it can be deleted.

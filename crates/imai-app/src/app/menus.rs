@@ -10,9 +10,9 @@ use egui::{
 use imai_cull::book::Edit;
 
 use super::{
-    AUTOPICK, CHANGE_OUTPUT, FILTERS, FIRST_PASS, GO_BACK, IMPORT, ImaiApp, LAST_PASS, MOTIONS,
-    NAMES, NOTES, OPEN, PREFERENCES, QUIT, SAVE, SEARCH, SHOW_OUTPUT, SORT, THEMES, UNDO, grid,
-    shortcut_text,
+    AUTOPICK, CHANGE_OUTPUT, CULL_CARD, CULL_FOLDER, FILTERS, FIRST_PASS, FROM_CARD, GO_BACK,
+    ImaiApp, LAST_PASS, MOTIONS, NAMES, NOTES, OPEN, PREFERENCES, QUIT, SAVE, SEARCH, SHOW_OUTPUT,
+    SORT, THEMES, UNDO, grid, shortcut_text,
 };
 use crate::picker::Purpose;
 use crate::session::{self, Decision, Filter, Label};
@@ -60,26 +60,14 @@ impl ImaiApp {
 
     #[allow(clippy::too_many_lines)] // one entry after another
     pub(super) fn file_menu(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        if ui
-            .add(menu_item(ctx, "Open folder…", Some(&OPEN)))
-            .clicked()
-        {
+        if ui.add(menu_item(ctx, CULL_FOLDER, Some(&OPEN))).clicked() {
             self.choose(Purpose::Open);
         }
         if ui
-            .add(menu_item(ctx, "Import from a card…", Some(&IMPORT)))
+            .add(menu_item(ctx, CULL_CARD, Some(&FROM_CARD)))
             .clicked()
         {
-            self.open_import();
-        }
-        if ui
-            .add(menu_item(ctx, "Back up…", None))
-            .on_hover_text(
-                "A card, a folder or a drive, as it is, each copy checked. Not for culling",
-            )
-            .clicked()
-        {
-            self.open_backup();
+            self.cull_from_card();
         }
         if ui
             .add(menu_item(ctx, "Search my photos…", Some(&SEARCH)))
@@ -349,7 +337,7 @@ impl ImaiApp {
                     if Self::icon_button(
                         ui,
                         &self.icons.folder,
-                        &tip("Open folder", &OPEN),
+                        &tip("Cull a folder", &OPEN),
                         true,
                         false,
                     )
@@ -360,13 +348,13 @@ impl ImaiApp {
                     if Self::icon_button(
                         ui,
                         &self.icons.import,
-                        &tip("Import from a card", &IMPORT),
+                        &tip("Cull from a card", &FROM_CARD),
                         true,
-                        self.import.is_some(),
+                        self.asks_about_card().is_some(),
                     )
                     .clicked()
                     {
-                        self.open_import();
+                        self.cull_from_card();
                     }
                     ui.separator();
                     let decision = self

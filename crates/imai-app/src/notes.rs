@@ -184,18 +184,6 @@ impl Notes {
         self.photos.get(id)
     }
 
-    /// Takes in what was measured elsewhere, unless this photo was measured here. Whether it was
-    /// new.
-    pub(crate) fn take_in(&mut self, id: String, seen: Assessed) -> bool {
-        let new = !self.photos.contains_key(&id);
-        if new {
-            self.photos.insert(id, seen);
-            self.dirty = true;
-            self.generation += 1;
-        }
-        new
-    }
-
     /// Whether a job still has to be done.
     pub fn wants(&self, job: &Job) -> bool {
         match self.photos.get(&job.id) {

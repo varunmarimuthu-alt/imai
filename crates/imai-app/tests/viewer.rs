@@ -395,7 +395,8 @@ fn folder_chooser_opens_a_typed_folder() {
         h.query_by_label("7 photos directly in this folder")
             .is_some()
     });
-    h.get_by_role_and_label(Role::Button, "Open").click();
+    h.get_by_role_and_label(Role::Button, "Cull this folder")
+        .click();
     wait_ready(&mut h);
     assert_eq!(h.state().viewer.as_ref().unwrap().len(), 5);
 }

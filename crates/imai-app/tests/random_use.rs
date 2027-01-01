@@ -255,7 +255,7 @@ fn play(sort: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let (settings, out) = (tmp.path().join("settings"), tmp.path().join("Culled"));
     std::fs::create_dir_all(&out).unwrap();
-    common::models::known_before(&settings, &known);
+    common::models::known_before(&settings, &f.root, &known);
     let models = || from(&Arc::new(Fake::default()));
     let mut h = harness_with(egui::Theme::Dark, Some(&f.root), Some(&settings), models());
     h.state_mut().settings.autopick = true;

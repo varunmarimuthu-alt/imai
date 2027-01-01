@@ -15,12 +15,23 @@ pub struct Opening {
     rx: Receiver<Result<Opened, NotOpened>>,
     /// The folder.
     pub root: PathBuf,
+    /// It is a card the user wants to cull from.
+    pub from_card: bool,
+}
+
+/// What to do about a camera's card.
+#[derive(Clone, Copy)]
+pub enum Card {
+    /// If the folder is on one, as this tells, the user is asked first.
+    Ask(fn(&Path) -> bool),
+    /// It is one, and the user wants to cull from it.
+    Agreed,
 }
 
 /// Why a folder was not opened.
 #[derive(Debug, PartialEq, Eq)]
 pub enum NotOpened {
-    /// It is on a camera's card: that is copied to the computer first, never culled itself.
+    /// It is on a camera's card: the user is told first what culling from one means.
     Card,
     /// It could not be read, in words.
     Failed(String),
@@ -43,7 +54,7 @@ pub struct Opened {
 }
 
 /// The photos in `root`. A folder with none of its own, but with subfolders, is one that files
-/// them by day or by card (Imai's own import does): then those are the photos meant, whatever
+/// them by day or by card: then those are the photos meant, whatever
 /// `recursive` says. The second value tells that this happened.
 fn read_folder(
     root: &Path,
@@ -79,18 +90,20 @@ impl Opening {
         analysis: Receiver<Option<Vec<u8>>>,
         names: Receiver<Option<Vec<u8>>>,
         free: Receiver<bool>,
-        is_card: fn(&Path) -> bool,
+        card: Card,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let r = root.clone();
         std::thread::Builder::new()
             .name("imai-open".into())
             .spawn(move || {
-                if is_card(&r) {
+                let agreed = matches!(card, Card::Agreed);
+                if matches!(card, Card::Ask(is_card) if is_card(&r)) {
                     let _ = tx.send(Err(NotOpened::Card));
                     return;
                 }
-                let removable = imai_raw::media::is_removable(&r);
+                // Some readers say they are fixed drives, but the card can be taken out of them.
+                let removable = agreed || imai_raw::media::is_removable(&r);
                 // Two windows on one folder would write over each other's marks.
                 if !free.recv().unwrap_or(true) {
                     let e = "it is open in another Imai window".to_owned();
@@ -100,16 +113,24 @@ impl Opening {
                 let result = read_folder(&r, recursive, standalone)
                     .map(|(lib, went_deeper)| {
                         let saved = saved.recv().ok().flatten();
+                        let mut pointer = Pointer::parse(&r, saved.as_deref());
+                        let names = names.recv().ok().flatten();
+                        let mut names = crate::naming::Names::new(&r, names.as_deref());
+                        if removable {
+                            let all = lib.photos.iter().chain(&lib.hidden);
+                            let ids = all.map(crate::session::photo_id).collect();
+                            if pointer.for_card(&ids) {
+                                tracing::info!(op = "open_folder", "another card than the last time");
+                                names.another_card();
+                            }
+                        }
                         Opened {
                             lib,
                             went_deeper,
                             removable,
-                            pointer: Pointer::parse(&r, saved.as_deref()),
+                            pointer,
                             analysis: analysis.recv().ok().flatten(),
-                            names: crate::naming::Names::new(
-                                &r,
-                                names.recv().ok().flatten().as_deref(),
-                            ),
+                            names,
                         }
                     })
                     .map_err(|e| {
@@ -120,7 +141,12 @@ impl Opening {
             })
             .map_err(|e| tracing::error!(op = "open_folder", error = %e, "worker not started"))
             .ok();
-        Self { rx, root }
+        let from_card = matches!(card, Card::Agreed);
+        Self {
+            rx,
+            root,
+            from_card,
+        }
     }
 
     /// The listing, once done.

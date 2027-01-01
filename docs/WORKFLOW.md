@@ -10,8 +10,8 @@ part's prompt builds its piece of this; when a prompt and this page disagree, as
 update the page.
 
 ```
-card ──▶ import ──▶ open folder ──▶ read every file ──▶ cull ──▶ copy keepers ──▶ scorecard
-       (Part 4)                 (Part 3)            (imai-raw)       (Part 3-5)  (Part 3-4)   (grows later)
+a folder, or a card after a warning ──▶ read every file ──▶ cull ──▶ copy keepers ──▶ scorecard
+             (Part 3)                        (imai-raw)       (Part 3-5)  (Part 3-4)   (grows later)
 ```
 
 **The end of a cull** (as the owner set it out on 2026-12-27; `app/finish.rs`):
@@ -27,47 +27,36 @@ what they seem to be, and what the
 user names in the Names window afterwards is sorted when it is closed. A save that went wrong is
 shown before anything else.
 
-## 0. The card (Part 4; the owner's rules of 29 December 2026 and 1 January 2027)
+## 0. Cull or sort (the owner's rules of 1 January 2027, evening)
 
-**Two things, apart from each other.** *Only back up* (`imai_cull::backup`) copies everything on a card, in a folder or on a
-drive under its own names and folders, into `Card <first day>` or a folder called as the one it is of. It starts only if all
-of it fits (`imai_cull::space`) and has nothing to do with culling; once a card is safe the window says where the photos are
-and asks whether to cull them. *Import to cull* renames and files them, as below. Either way the faces are
-looked for while the copies come in (`app/ahead.rs`). **A card is culled itself only if the user says so** with *Cull from
-the card, without a copy*; opening one brings up the window of the card first.
+**Two things, from the start: cull, or sort.** Backing up is the user's own business; Imai neither imports nor backs up. To
+cull there are two ways:
 
-**Otherwise Imai does not cull from a camera's card.** A card (`imai_raw::media::is_camera_card`: a removable volume with a `DCIM`
-folder, or a drive with `DCIM` at its top, as some fast readers show cards) is copied to the computer, and the copies are
-culled. A card put in is noticed (`cards`) and the Import window opens for it, unless something else is going on: then the
-status bar says *Card found: import it*. A folder on a card opened with File → Open folder brings up the import as well.
-It is also at File → Import from a card (Ctrl+I) (`imai_cull::import`, reusable by Ferry):
+- **a folder on the computer** (Ctrl+O), to a keepers folder of the user's choice. This is the usual one;
+- **straight from a card** (Ctrl+I, `app/card.rs`). The user is told first, every time: it is slower, the card may get warm and
+  has to stay in, and there is no backup; and that nothing on the card is touched. What to cull and keep (RAW, RAW and
+  JPEG, JPEG) and where the keepers go can be set there.
 
-- **everything is copied**: photos and their sidecars where the plan says, videos into `Videos` (named by the same
-  template, numbered after the photos), anything else into `Others` under its own name. Left out: names starting with a dot
-  and the folders Windows and macOS keep on a card for themselves;
-- the card is the writer's input: read only, never written, renamed or deleted;
-- each photo and its sidecars (same name: the camera's JPEG, an XMP) move together and share
-  one sequence number; names follow a template, default `{date}_{seq}_{name}`
-  (`2026-12-01_0001_DSC_0001.NEF`), filed in a folder per capture day if wanted;
-- an optional backup folder gets a second, independently verified copy from the card;
-- files imported before (same name and size, then the same xxHash3-128) are skipped, and
-  sequence numbers are never reused in that working folder (`imai-imports.json`);
-- every copy is verified as for keepers and listed in `imai-checksums.csv`; the window shows
-  progress, speed and *Verified: N files copied and checked*, or what failed. A card pulled out
-  part-way keeps everything already copied; importing again copies only the rest;
-- when it is done the window shows the folder the photos are in (the day's, if they are all in one, or the working folder)
-  with **Start culling**, or another folder can be chosen.
+However a folder on a card is opened (`imai_raw::media::is_camera_card`: a removable volume with a `DCIM` folder, or a drive
+with `DCIM` at its top, as some fast readers show cards), that window comes first. A card put in is noticed (`cards`) and
+offered, unless something else is going on: then the status bar says *Card found: cull from it*.
+
+- The card is the writer's input: read only, never written, renamed or deleted. An output folder anywhere on it, or on another
+  camera's card, is refused before anything is made there (`session::is_on_card`).
+- It is read as something that can be pulled out (`ReadMode::Copied`), also where the reader calls it a fixed drive.
+- **Every card has the same drive letter.** Whose marks and keepers folder these are is told by the photos on it
+  (`Pointer::for_card`): another card starts afresh, and the one before finds its own again.
+- Keepers of a card go to a folder named by its first day.
 
 ## 1. Open a folder (Part 3)
 
-- File → Open folder, or the folder an import just filled. The input is read-only, always. **Every photo is read first**
+- File → Cull a folder, or a card (above). The input is read-only, always. **Every photo is read first**
   (time, focus point), with a bar; then they are shown in their order, and culling starts.
-- **Where the files are from decides how they are read.** On a removable drive that is not a camera's card
+- **Where the files are from decides how they are read.** On a card or another removable drive
   (`imai_raw::media::is_removable`, once per folder): what is needed of a file is read into
   memory (`ReadMode::Copied`: its headers, about 0.5 MB, for time and focus point; a picture inside it when it is
-  shown or measured; all of it only for the RAW histogram and a render), and a banner says *Don't remove the card until the import
-  finishes.* On a fixed disk: memory-mapped (`ReadMode::Mapped`).
-- **A folder without photos but with folders inside** (an import filed by day, a card's top folder) opens with the
+  shown or measured; all of it only for the RAW histogram and a render), and a banner says to leave the card in. On a fixed disk: memory-mapped (`ReadMode::Mapped`).
+- **A folder without photos but with folders inside** (one for each day, a card's top folder) opens with the
   photos in them, whatever the subfolder setting says.
 - **Files that are not photos** (videos, documents, Imai's own lists) are left out and not mentioned. Only a photo that
   cannot be read, or a folder that cannot be looked into, is told, in a box with an OK.
@@ -76,9 +65,8 @@ It is also at File → Import from a card (Ctrl+I) (`imai_cull::import`, reusabl
   - **a JPEG is never a photo to cull** (the owner, 29 December 2026: Imai culls RAW files). One with the name of a RAW
     belongs to it; one without is left out, and a folder with nothing else says so. Settings can show those without a RAW:
     always, or only pre-capture frames, which Nikon's Pre-Release Capture saves as JPEG alone.
-- **The card is not backed up** by culling. When the input is a removable card, a quiet banner stays
-  up during culling: *This card is not backed up. Imai copies only your keepers.* It can be
-  dismissed for the session and returns for the next card. Imai never says a card is safe to
+- **The card is not backed up** by culling. A quiet banner stays up during culling: *Culling from the card. Leave it in:
+  Imai only reads it, and copies only your keepers.* It can be dismissed for the session and returns for the next card. Imai never says a card is safe to
   format and offers no format or erase action.
 - **Card pulled out while culling:** a failed thumbnail or preview read shows *Card removed. Put
   it back to continue.* Decisions are kept; nothing crashes.
