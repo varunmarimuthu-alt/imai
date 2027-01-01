@@ -132,7 +132,8 @@ impl ImaiApp {
         if let Some(w) = &self.import {
             reading.extend(w.card.clone());
             if w.running() {
-                writing.extend(w.working.iter().chain(&w.backup).cloned());
+                let into = w.went().into_iter();
+                writing.extend(into.chain(w.backup.as_ref()).cloned());
             }
         }
         (reading, writing)
@@ -147,6 +148,7 @@ impl ImaiApp {
             &mut s.last_input,
             &mut s.import_working,
             &mut s.import_backup,
+            &mut s.card_backups,
         ]
         .into_iter()
         .flatten()
@@ -162,7 +164,10 @@ impl ImaiApp {
             }
         }
         if let Some(w) = &mut self.import {
-            for path in [&mut w.working, &mut w.backup].into_iter().flatten() {
+            for path in [&mut w.working, &mut w.backup, &mut w.keep]
+                .into_iter()
+                .flatten()
+            {
                 if let Ok(rest) = path.strip_prefix(old) {
                     *path = new.components().chain(rest.components()).collect();
                 }

@@ -112,7 +112,7 @@ fn lock(dir: &Path, name: &str) -> Result<Option<std::fs::File>, ()> {
 /// Files of the whole app, not of one folder: only the first window writes them, or two would
 /// take turns losing what the other has learned.
 fn is_shared(sub: Option<&str>, name: &str) -> bool {
-    sub.is_none_or(|s| s == "learned") || name == "history.json"
+    sub.is_none_or(|s| s == "learned") || ["history.json", "ahead.json"].contains(&name)
 }
 
 impl Store {

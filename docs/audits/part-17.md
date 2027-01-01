@@ -447,5 +447,35 @@ at with the owner's photos.
 - The speed of copying while faces are looked for is not measured on his computer. Copying waits for nothing but the photo on
   screen; both use the same disk.
 - A card whose first day was deleted since the last backup goes to a new folder, all of it: twice the room, nothing lost.
-- There is no check for free space beforehand: on a full disk the files that did not fit are listed as not copied.
 - An animal that is small in the frame, turned away or asleep has no clear eye, so Imai suggests nothing there.
+
+### Backup only if it fits, of any folder or drive, and an audit of the whole code (1 January, later; asked for by the owner)
+
+| Asked for | How |
+| --- | --- |
+| A backup only if there is enough room | `imai_cull::space`: what is not there yet is added up, in whole blocks with 64 MB to spare, and compared with what the drive has free (`fs4`). Too little, or a drive that does not say: nothing at all is copied, and the numbers are told. The same for an import and its backup |
+| Of a laptop's drive, an SSD and so on | *Only back up* takes any folder or drive. Its copy is called as it is (a card's, by its first day). Nothing in it is looked at, and culling is not offered |
+| Culled only once it is safe | The window comes up with *Only back up* chosen, and culling is offered only when every file was copied and read back |
+
+**The whole code was read again, as a hostile reader would**: the writer, the record of copies and its worker, import, backup,
+settings and session files, everything that uses the network, the keys, the folder chooser, the viewer, the pipeline, measuring,
+naming, search, sorting and the review of species. The writer, the record, the network and the pipeline needed nothing.
+Found and mended:
+
+| Found | Now |
+| --- | --- |
+| With the window of the card (or the quit, skipped-files or About box) over the photo, P, X, K and Enter still decided the photo behind it | They wait until it is closed; Escape closes the card's window, and the copying goes on |
+| The folder a backup was being written into could be renamed in the chooser | In use, as for keepers and imports; a renamed backup folder is followed |
+| Stop, and quitting, waited for the file in hand: minutes for a large video | Within the file, and nothing of it is left behind |
+| A card or a drive pulled out was told as one error for each of thousands of files, in a box of any length | It ends there; eight are named, and the rest counted |
+| Copies had the day they were made as their date, which for videos and documents is the only date there is | Backups and imports keep each file's date |
+| Names beginning with a dot were left out of a folder's backup without a word, and so were links | The files are copied; links are counted and told |
+| Looking for leftovers went through the whole drive a backup is on | Only the folder of that backup |
+| An edited XMP gave the photo's JPEG a second copy | Only the XMP gets a number |
+| The chooser went to the card even where another folder had been chosen | It begins where the user was |
+| Two Imai windows could each write `notes/ahead.json` over the other's | The first window keeps it, as with what is learned |
+| Quitting during a backup spoke of an import | Its own words |
+
+**Risks and what is not tested**: Windows' own answer for free space on a network drive (only its error is); a backup of a whole
+system drive, where files in use cannot be read and are told as not copied; the speed of backing up again, which reads every file
+on both sides to be sure they are the same.

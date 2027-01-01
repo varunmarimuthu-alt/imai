@@ -181,6 +181,7 @@ fn backup_same_as_working_counts_as_backed_up() {
         backup: Some(work.clone()),
         template: "{name}".into(),
         date_folders: false,
+        free: imai_cull::space::free,
     };
     let r = import(
         &plan,
@@ -277,6 +278,7 @@ fn failed_backup_is_never_retried_and_rerun_reports_success() {
         backup: Some(backup.clone()),
         template: "{name}".into(),
         date_folders: false,
+        free: imai_cull::space::free,
     };
     let files = [ImportFile {
         kind: imai_cull::import::FileKind::Photo,
@@ -340,6 +342,7 @@ fn stop_mid_group_splits_the_pair_on_resume() {
         backup: None,
         template: "{seq}".into(),
         date_folders: false,
+        free: imai_cull::space::free,
     };
     let files = [
         ImportFile {

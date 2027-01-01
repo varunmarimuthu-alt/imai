@@ -73,8 +73,10 @@ impl ImaiApp {
             self.open_import();
         }
         if ui
-            .add(menu_item(ctx, "Back up a card…", None))
-            .on_hover_text("Everything on it, as it is, checked. It has nothing to do with culling")
+            .add(menu_item(ctx, "Back up…", None))
+            .on_hover_text(
+                "A card, a folder or a drive, as it is, each copy checked. Not for culling",
+            )
             .clicked()
         {
             self.open_backup();

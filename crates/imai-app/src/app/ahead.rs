@@ -28,7 +28,7 @@ const FILE: &str = "ahead.json";
 /// More photos than this are not remembered: the first go, which are the earliest days.
 const MOST: usize = 20_000;
 /// How often what was found is written down.
-const SAVE_EVERY: Duration = Duration::from_secs(20);
+const SAVE_EVERY: Duration = Duration::from_mins(1);
 
 /// A photo measured before its folder was opened.
 #[derive(Clone, Serialize, Deserialize)]
@@ -240,10 +240,7 @@ impl ImaiApp {
         while a.known.len() > MOST {
             a.known.pop_first();
         }
-        let record = Record {
-            version: VERSION,
-            photos: a.known.clone(),
-        };
+        let record = serde_json::json!({ "version": VERSION, "photos": &a.known });
         let json = serde_json::to_vec(&record).unwrap_or_default();
         self.store.save(Some(FOLDER), FILE, json);
     }

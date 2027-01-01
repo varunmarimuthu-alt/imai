@@ -19,6 +19,8 @@ use crate::theme;
 pub enum QuitReason {
     /// A card import is running.
     Importing,
+    /// A backup is running.
+    BackingUp,
     /// Keepers are being copied: how many steps are left.
     Copying(usize),
     /// Picks that are not in any output folder.
@@ -36,6 +38,11 @@ impl QuitReason {
             Self::Importing => "Photos are still being imported from the card. If you quit now, \
                  what is already copied stays, and importing again carries on from there."
                 .into(),
+            Self::BackingUp => {
+                "The backup is not finished. If you quit now, what is already copied \
+                 stays, and backing up again goes on from there."
+                    .into()
+            }
             Self::Copying(n) => format!(
                 "Keepers are still being copied ({} to go). Quitting waits until they are done \
                  and checked, so the window may take a moment to close.",
@@ -63,7 +70,7 @@ impl QuitReason {
 
     fn go(self) -> &'static str {
         match self {
-            Self::Importing => "Stop and quit",
+            Self::Importing | Self::BackingUp => "Stop and quit",
             Self::Copying(_) => "Finish and quit",
             Self::NotCopied { .. } => "Quit anyway",
         }
@@ -73,12 +80,12 @@ impl QuitReason {
 impl ImaiApp {
     /// What there is to lose or finish, the most pressing first. `None`: Quit just quits.
     pub fn quit_reason(&self) -> Option<QuitReason> {
-        if self
-            .import
-            .as_ref()
-            .is_some_and(crate::import::ImportWindow::running)
-        {
-            return Some(QuitReason::Importing);
+        if let Some(w) = self.import.as_ref().filter(|w| w.running()) {
+            return Some(if w.was_only() {
+                QuitReason::BackingUp
+            } else {
+                QuitReason::Importing
+            });
         }
         let v = self.viewer.as_ref()?;
         if let Some((done, total)) = v.cull.save_progress() {

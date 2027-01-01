@@ -213,7 +213,7 @@ impl ImaiApp {
             .and_then(crate::import::ImportWindow::in_short)
             .or_else(|| {
                 let waiting = self.card_new && self.import.is_none();
-                waiting.then(|| ("Card found: import it".to_owned(), false))
+                waiting.then(|| ("Card found: back it up or import it".to_owned(), false))
             });
         let sorting = self.sorting_in_short();
         let mut go_on = false;

@@ -626,6 +626,7 @@ fn culling_and_importing_leave_the_card_byte_identical() {
         backup: Some(tmp.path().join("backup")),
         template: imai_cull::import::DEFAULT_TEMPLATE.into(),
         date_folders: true,
+        free: imai_cull::space::free,
     };
     let files: Vec<ImportFile> = fs::read_dir(&dcim)
         .unwrap()

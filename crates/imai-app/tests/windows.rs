@@ -13,7 +13,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::models::{Fake, from};
-use common::{harness, harness_with, make_folder, pump, wait_ready};
+use common::{harness, harness_with, make_folder, pump, wait_read, wait_ready};
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
@@ -98,6 +98,9 @@ fn a_card_is_imported_and_never_culled_itself() {
     assert!(h.state().viewer.is_none(), "never culled from the card");
     let w = h.state_mut().import_window().unwrap();
     assert_eq!(w.card.as_deref(), Some(f.root.as_path()));
+    // First safe, then culled: that is what it comes up with.
+    assert!(w.only);
+    w.only = false;
     w.set_folder(imai_app::import::Target::Working, work.clone());
     w.date_folders = true;
     h.run_steps(2);
@@ -139,10 +142,10 @@ fn a_card_put_in_opens_the_import() {
     h.state_mut().card_found(Some(f.root.clone()));
     h.run_steps(3);
     assert!(h.state_mut().import_window().is_none());
-    assert!(has(&h, "Card found: import it"));
+    assert!(has(&h, "Card found: back it up or import it"));
     h.state_mut().card_found(None);
     h.run_steps(3);
-    assert!(!has(&h, "Card found: import it"));
+    assert!(!has(&h, "Card found: back it up or import it"));
 }
 
 /// The folder is read first, then the photos are shown, in their order.
@@ -173,7 +176,7 @@ fn photos_are_shown_once_the_folder_is_read() {
 fn skipped_files_are_told_once_with_an_ok() {
     let f = make_folder(4);
     let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
-    wait_ready(&mut h);
+    wait_read(&mut h);
     h.run_steps(3);
     assert!(has(&h, "1 file was skipped"));
     click(&mut h, "OK");
@@ -187,7 +190,7 @@ fn skipped_files_are_told_once_with_an_ok() {
 fn the_boxes_have_one_size_and_place() {
     let f = make_folder(4);
     let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
-    wait_ready(&mut h);
+    wait_read(&mut h);
     h.run_steps(5);
     let rect = |h: &Harness<'_, ImaiApp>, id: egui::Id| h.ctx.memory(|m| m.area_rect(id)).unwrap();
     let title = |t: &str| imai_app::app::window_id(t);
@@ -195,7 +198,7 @@ fn the_boxes_have_one_size_and_place() {
     click(&mut h, "OK");
     h.state_mut().open_import();
     h.run_steps(5);
-    let import = rect(&h, title("Your card"));
+    let import = rect(&h, title("Import or back up"));
     h.key_press_modifiers(Modifiers::COMMAND, Key::O);
     h.run_steps(5);
     let chooser = rect(&h, title("Open folder"));
@@ -220,7 +223,6 @@ fn settings_fill_the_window_and_saving_asks_to_go_back() {
     let mut h = harness(egui::Theme::Dark, Some(&f.root), Some(dir.path()));
     wait_ready(&mut h);
     h.run_steps(3);
-    click(&mut h, "OK");
     open_settings(&mut h);
     // Boxes from the left edge to the right one.
     let left = h.get_by_label("Appearance").rect().min.x;
@@ -437,7 +439,7 @@ fn a_card_is_only_backed_up_and_then_culling_is_offered() {
     assert!(!has(&h, "Names"), "nothing is renamed");
     click(&mut h, "Back up");
     pump(&mut h, |h| has(h, "Start culling"));
-    assert!(has(&h, "Do you want to cull them now?"));
+    assert!(has(&h, "Everything is safe. Do you want to cull them now?"));
     for b in ["Sort by species", "Show the folder", "Not now"] {
         h.get_by_role_and_label(Role::Button, b);
     }
@@ -490,4 +492,56 @@ fn a_card_can_be_culled_without_a_copy_if_the_user_says_so() {
     assert_eq!(v.lib.photos.len(), f.photos);
     h.state_mut().finish();
     assert_eq!(all(&f.root), before);
+}
+
+/// Any folder can be backed up too, under its own name. That is all it is: nothing is looked for
+/// in it, and culling is not offered.
+#[test]
+fn a_folder_is_only_backed_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let from = tmp.path().join("Tadoba 2025");
+    std::fs::create_dir_all(from.join("sub")).unwrap();
+    std::fs::create_dir_all(from.join("System Volume Information")).unwrap();
+    std::fs::write(from.join("System Volume Information/x"), b"x").unwrap();
+    std::fs::write(from.join("sub/a.txt"), b"text").unwrap();
+    std::fs::write(from.join("b.jpg"), b"not really").unwrap();
+    let keep = tmp.path().join("Backups");
+    let mut h = harness(egui::Theme::Dark, None, None);
+    h.run_steps(2);
+    h.state_mut().open_backup();
+    let w = h.state_mut().import_window().unwrap();
+    w.set_folder(imai_app::import::Target::Card, from);
+    w.set_folder(imai_app::import::Target::Keep, keep.clone());
+    h.run_steps(2);
+    assert!(!has(&h, "Cull from the card, without a copy"));
+    click(&mut h, "Back up");
+    pump(&mut h, |h| has(h, "Back up another"));
+    assert!(!has(&h, "Start culling"));
+    assert!(keep.join("Tadoba 2025/sub/a.txt").is_file());
+    assert!(keep.join("Tadoba 2025/b.jpg").is_file());
+    assert!(!keep.join("Tadoba 2025/System Volume Information").exists());
+    assert_eq!(h.state_mut().looked_ahead(), (0, 0));
+}
+
+/// A box over the photo: keys meant for it decide nothing behind it, and Escape closes it. A
+/// folder being written to keeps its name.
+#[test]
+fn nothing_is_decided_behind_a_box() {
+    let f = make_folder(6);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    let decided = |h: &mut Harness<'_, ImaiApp>| h.state_mut().viewer.as_mut().unwrap().decided().1;
+    h.state_mut().open_backup();
+    h.run_steps(2);
+    for key in [egui::Key::P, egui::Key::X, egui::Key::K, egui::Key::Enter] {
+        h.key_press(key);
+        h.run_steps(2);
+        assert_eq!(decided(&mut h), 0, "{key:?}");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state_mut().import_window().is_none());
+    h.key_press(egui::Key::P);
+    h.run_steps(2);
+    assert_eq!(decided(&mut h), 1);
 }

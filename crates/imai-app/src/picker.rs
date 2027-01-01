@@ -126,6 +126,8 @@ pub struct Picker {
     pub back: Vec<PathBuf>,
     /// To be selected once it is listed.
     find: Option<String>,
+    /// It began at a folder chosen before.
+    started: bool,
     arranging: Option<mpsc::Receiver<Result<Arranged, String>>>,
     tx: mpsc::Sender<Listing>,
     rx: mpsc::Receiver<Listing>,
@@ -144,6 +146,7 @@ impl Picker {
             })
             .map_err(|e| tracing::error!(op = "list_places", error = %e, "places not listed"))
             .ok();
+        let started = start.is_some();
         let dir = start
             .filter(|p| p.is_absolute())
             .or_else(home)
@@ -161,6 +164,7 @@ impl Picker {
             refused: None,
             back: Vec::new(),
             find: None,
+            started,
             arranging: None,
             tx,
             rx,
@@ -334,6 +338,7 @@ impl Picker {
             changed = true;
             // Import card: go straight to the first card, if there is one.
             if self.purpose == Purpose::Import(crate::import::Target::Card)
+                && !self.started
                 && let Some(card) = self.places.iter().find(|p| p.removable)
             {
                 let path = card.path.clone();

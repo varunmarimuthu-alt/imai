@@ -46,7 +46,7 @@ impl Target {
     /// The chooser's title.
     pub fn title(self) -> &'static str {
         match self {
-            Self::Card => "Import from",
+            Self::Card => "Copy from",
             Self::Working => "Import to",
             Self::Backup | Self::Keep => "Back up to",
         }
@@ -67,6 +67,7 @@ pub struct Arrived {
 enum Msg {
     Arrived(Arrived),
     Progress(ImportProgress),
+    Links(usize),
     Done(Result<ImportReport, String>),
 }
 
@@ -120,6 +121,10 @@ pub struct ImportWindow {
     pub looked: (usize, usize),
     /// What the import under way, or the last one, was.
     was_only: bool,
+    /// It was a camera's card.
+    of_card: bool,
+    /// Links in it that were not followed.
+    links: usize,
     /// And where its copies go: the form may say something else since.
     went: Option<PathBuf>,
     /// Renaming template.
@@ -146,6 +151,8 @@ impl ImportWindow {
             arrived: Vec::new(),
             looked: (0, 0),
             was_only: false,
+            of_card: true,
+            links: 0,
             went: None,
             template: s.import_template.clone(),
             date_folders: s.import_date_folders,
@@ -183,6 +190,16 @@ impl ImportWindow {
             State::Done(_) if self.was_only => Some(("Backup not complete".to_owned(), true)),
             State::Done(_) => Some(("Import not complete".to_owned(), true)),
         }
+    }
+
+    /// Where the copies under way go, or the last ones went.
+    pub fn went(&self) -> Option<&PathBuf> {
+        self.went.as_ref()
+    }
+
+    /// The copying under way, or the last one, is only a backup.
+    pub fn was_only(&self) -> bool {
+        self.was_only
     }
 
     fn doing(&self) -> &'static str {
@@ -272,6 +289,7 @@ impl ImportWindow {
                         return;
                     }
                     Msg::Arrived(a) => self.arrived.push(a),
+                    Msg::Links(n) => self.links = n,
                     Msg::Progress(_) => {}
                 }
             }
@@ -305,6 +323,7 @@ impl ImportWindow {
             match rx.try_recv() {
                 Ok(Msg::Progress(p)) => *progress = p,
                 Ok(Msg::Arrived(a)) => self.arrived.push(a),
+                Ok(Msg::Links(n)) => self.links = n,
                 Ok(Msg::Done(r)) => {
                     done = Some(r);
                     break;
@@ -331,7 +350,11 @@ impl ImportWindow {
     /// Why the import cannot start yet, if it cannot.
     pub fn problem(&self) -> Option<String> {
         if self.card.is_none() {
-            return Some("Choose the card to import from.".into());
+            return Some(if self.only {
+                "Choose what to back up: a card, a folder or a drive.".into()
+            } else {
+                "Choose the card to import from.".into()
+            });
         }
         if self.only {
             let none = self.keep.is_none();
@@ -347,6 +370,7 @@ impl ImportWindow {
     }
 
     /// Starts the import on a worker thread.
+    #[allow(clippy::too_many_lines)] // what to do, then the worker that does it
     pub fn start(&mut self, ctx: &egui::Context) {
         if self.problem().is_some() || self.running() {
             return;
@@ -358,7 +382,13 @@ impl ImportWindow {
             let Some(into) = self.keep.clone() else {
                 return;
             };
-            Plan::Only(BackupPlan { card, into })
+            let name = own_name(&card);
+            Plan::Only(BackupPlan {
+                card,
+                into,
+                name,
+                free: imai_cull::space::free,
+            })
         } else {
             let Some(working) = self.working.clone() else {
                 return;
@@ -373,9 +403,14 @@ impl ImportWindow {
                 },
                 template: self.template.clone(),
                 date_folders: self.date_folders,
+                free: imai_cull::space::free,
             })
         };
         self.was_only = self.only;
+        // Only a card's photos are about to be culled; a backup of anything else is just that.
+        self.of_card = !matches!(&plan, Plan::Only(p) if p.name.is_some());
+        let of_card = self.of_card;
+        self.links = 0;
         self.went = Some(match &plan {
             Plan::Only(p) => p.into.clone(),
             Plan::Import(p) => p.working.clone(),
@@ -388,7 +423,11 @@ impl ImportWindow {
         let spawned = std::thread::Builder::new()
             .name("imai-import".into())
             .spawn(move || {
-                let (files, unread) = match card_files(plan.card()) {
+                let Found {
+                    files,
+                    unread,
+                    links,
+                } = match card_files(plan.card()) {
                     Ok(f) => f,
                     Err(e) => {
                         let _ = tx.send(Msg::Done(Err(e)));
@@ -404,11 +443,18 @@ impl ImportWindow {
                 };
                 let atx = tx.clone();
                 let arrived = &mut |p: &Path| {
-                    if let Some(a) = look_at(p) {
+                    if let Some(a) = of_card.then(|| look_at(p)).flatten() {
                         let _ = atx.send(Msg::Arrived(a));
                     }
                 };
-                let pace: imai_cull::writer::Pace = Arc::new(move || pace.wait(IMPORT_WAITS));
+                let wanted = Arc::clone(&s);
+                let pace: imai_cull::writer::Pace = Arc::new(move || {
+                    pace.wait(IMPORT_WAITS);
+                    !wanted.load(Ordering::Relaxed)
+                });
+                if links > 0 {
+                    let _ = tx.send(Msg::Links(links));
+                }
                 let date = &capture_date;
                 let r = match &plan {
                     Plan::Only(p) => back_up(p, &files, date, progress, arrived, &s, Some(pace)),
@@ -442,8 +488,8 @@ impl ImportWindow {
             .spacing([UNIT, UNIT])
             .show(ui, |ui| {
                 for (label, t, path) in [
-                    ("Card", Target::Card, &self.card),
-                    ("Back up to", Target::Keep, &self.keep),
+                    ("Back up", Target::Card, &self.card),
+                    ("To", Target::Keep, &self.keep),
                 ] {
                     ui.label(label);
                     if folder_button(ui, path.as_deref(), "Choose…").clicked() {
@@ -515,13 +561,13 @@ impl ImportWindow {
         let asks = !matches!(self.state, State::Done(_));
         ui.add_enabled_ui(!running && asks, |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.only, true, "Back up the card");
+                ui.selectable_value(&mut self.only, true, "Only back up");
                 ui.selectable_value(&mut self.only, false, "Import to cull");
             });
             ui.label(
                 RichText::new(if self.only {
-                    "Everything on the card, with its own names and folders, into a folder for \
-                     this card. Done again, only what is new is copied."
+                    "A card, a folder or a drive, with its own names and folders. It starts only \
+                     if everything fits. Done again, only what is new is copied."
                 } else {
                     "Photos renamed and filed by day, videos into a Videos folder, and anything \
                      else into Others. Then you cull the copies."
@@ -550,14 +596,14 @@ impl ImportWindow {
                         ui.label(RichText::new(why).small().color(p.text2));
                     }
                 });
-                if let Some(card) = &self.card {
+                if let Some(card) = self.card.as_ref().filter(|c| is_card(c)) {
                     ui.add_space(3.0 * UNIT);
                     ui.horizontal(|ui| {
                         if ui.button("Cull from the card, without a copy").clicked() {
                             out.from_card = Some(card.clone());
                         }
                         ui.label(
-                            RichText::new("Slower, and the card has to stay in. It is only read.")
+                            RichText::new("Nothing is backed up then. The card is only read.")
                                 .small()
                                 .color(p.text2),
                         );
@@ -593,14 +639,18 @@ impl ImportWindow {
                     );
                 }
                 ui.label(
-                    RichText::new("Don't pull the card out while it is being read.")
-                        .small()
-                        .color(tokens::SUGGEST),
+                    RichText::new(if self.of_card {
+                        "Don't pull the card out while it is being read."
+                    } else {
+                        "Don't pull a drive out while it is being read."
+                    })
+                    .small()
+                    .color(tokens::SUGGEST),
                 );
                 ui.label(
                     RichText::new(
-                        "Each copy is read back and compared with the card, so you can empty the \
-                         card knowing that every photo is safe.",
+                        "Each copy is read back and compared. When it says Verified, every file \
+                         is safe.",
                     )
                     .small()
                     .color(p.text2),
@@ -609,7 +659,7 @@ impl ImportWindow {
                     if ui.button("Hide").clicked() {
                         hide = true;
                     }
-                    if ui.button("Stop after this file").clicked() {
+                    if ui.button("Stop").clicked() {
                         stop.store(true, Ordering::Relaxed);
                     }
                 });
@@ -619,9 +669,22 @@ impl ImportWindow {
                     Ok(r) => {
                         let (text, colour) = verify_line(r);
                         ui.label(RichText::new(text).color(colour));
-                        for (f, why) in &r.failed {
+                        if self.links > 0 {
+                            let n = thousands(self.links);
+                            let text = format!("Links to other places are not copied: {n}.");
+                            ui.label(RichText::new(text).small().color(p.text2));
+                        }
+                        for (f, why) in r.failed.iter().take(SHOWN) {
                             ui.label(
                                 RichText::new(format!("{f}: {why}"))
+                                    .small()
+                                    .color(tokens::REJECT),
+                            );
+                        }
+                        if r.failed.len() > SHOWN {
+                            let n = thousands(r.failed.len() - SHOWN);
+                            ui.label(
+                                RichText::new(format!("And {n} more."))
                                     .small()
                                     .color(tokens::REJECT),
                             );
@@ -629,14 +692,21 @@ impl ImportWindow {
                     }
                     Err(e) => {
                         ui.label(
-                            RichText::new(format!("The import could not start: {e}"))
-                                .color(tokens::REJECT),
+                            RichText::new(if self.was_only {
+                                format!("No backup was made: {e}.")
+                            } else {
+                                format!("The import could not start: {e}.")
+                            })
+                            .color(tokens::REJECT),
                         );
                     }
                 }
                 ui.add_space(UNIT);
                 let photos = r.as_ref().is_ok_and(|r| !r.photo_folders.is_empty());
-                let folder = self.imported_folder();
+                // Culling is offered once everything is safe, and not before.
+                let safe = r.as_ref().is_ok_and(ImportReport::all_verified);
+                let offers = photos && safe && self.of_card;
+                let folder = self.imported_folder().filter(|_| r.is_ok());
                 if let Some(f) = &folder {
                     ui.label(if photos {
                         "Your photos are here:"
@@ -650,12 +720,14 @@ impl ImportWindow {
                     .on_hover_text(f.display().to_string());
                     ui.add_space(UNIT);
                 }
-                if photos {
-                    ui.label("Do you want to cull them now?");
+                if offers {
+                    ui.label("Everything is safe. Do you want to cull them now?");
+                } else if !safe {
+                    ui.label("Not everything is copied yet. Done again, it goes on from here.");
                 }
                 ui.horizontal_wrapped(|ui| {
                     if let Some(f) = folder {
-                        if photos {
+                        if offers {
                             if ui.add(go_button(&p, "Start culling")).clicked() {
                                 out.open = Some(f.clone());
                             }
@@ -677,8 +749,10 @@ impl ImportWindow {
                     if ui.button("Not now").clicked() {
                         out.close = true;
                     }
-                    let again = if self.was_only {
-                        "Another card"
+                    let again = if !safe {
+                        "Try again"
+                    } else if self.was_only {
+                        "Back up another"
                     } else {
                         "Import again"
                     };
@@ -692,6 +766,9 @@ impl ImportWindow {
         out
     }
 }
+
+/// So many files that could not be copied are named.
+const SHOWN: usize = 8;
 
 /// What the worker does.
 enum Plan {
@@ -795,25 +872,76 @@ fn folder_button(ui: &mut Ui, path: Option<&Path>, empty: &str) -> egui::Respons
     ui.add(Button::new(RichText::new(text).small()).truncate())
 }
 
-/// Everything on the card, in every folder, by kind, and the folders that could not be read. Left
-/// out: what a computer leaves on a card for itself (names starting with a dot).
+/// A camera's card, by what is on it: also one in a drive that says it is a fixed one.
+fn is_card(dir: &Path) -> bool {
+    let named = dir.file_name().is_some_and(|n| n == "DCIM");
+    named || dir.join("DCIM").is_dir() || imai_raw::media::is_camera_card(dir)
+}
+
+/// What the backup of a folder or a drive is called; `None` for a card.
+fn own_name(dir: &Path) -> Option<String> {
+    if is_card(dir) {
+        return None;
+    }
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+    // `D:\` has no name but its letter.
+    let letter = || {
+        let all = dir.to_string_lossy();
+        let c = all.chars().find(char::is_ascii_alphanumeric);
+        c.map_or_else(|| "Drive".to_owned(), |c| format!("Drive {c}"))
+    };
+    Some(name.unwrap_or_else(letter))
+}
+
+/// Files Windows keeps at the top of its own drive, always in use.
+const SYSTEM_FILES: [&str; 4] = [
+    "pagefile.sys",
+    "swapfile.sys",
+    "hiberfil.sys",
+    "DumpStack.log.tmp",
+];
+
+/// What is there to copy.
+#[derive(Debug, Default)]
+pub struct Found {
+    /// The files.
+    pub files: Vec<ImportFile>,
+    /// Folders that could not be read.
+    pub unread: Vec<Skipped>,
+    /// Links to other places: they are not followed.
+    pub links: usize,
+}
+
+/// Everything in `dir`, in every folder, by kind. Left out: what a computer keeps on a drive for
+/// itself (the bin, its index). On a card that is every name starting with a dot; in a folder of
+/// the user's such a file may be theirs.
 ///
 /// # Errors
-/// If the card cannot be read (pulled out, no permission): said, never taken as empty.
-pub fn card_files(card: &Path) -> Result<(Vec<ImportFile>, Vec<Skipped>), String> {
+/// If it cannot be read (pulled out, no permission): said, never taken as empty.
+pub fn card_files(dir: &Path) -> Result<Found, String> {
     let listed =
-        crate::library::list(card, true).map_err(|e| format!("the card could not be read: {e}"))?;
+        crate::library::list(dir, true).map_err(|e| format!("it could not be read: {e}"))?;
+    let card = is_card(dir);
+    let is_junk = |rel: &[String]| match rel {
+        [one] if SYSTEM_FILES.iter().any(|s| s.eq_ignore_ascii_case(one)) => true,
+        _ if card => rel.iter().any(|n| n.starts_with('.')),
+        _ => rel.last().is_some_and(|n| n == ".DS_Store"),
+    };
     let files = listed
         .files
         .into_iter()
-        .filter(|e| !e.rel.iter().any(|n| n.starts_with('.')))
+        .filter(|e| !is_junk(&e.rel))
         .map(|e| ImportFile {
             kind: e.rel.last().map_or(FileKind::Other, |n| kind_of(n)),
-            path: e.rel.iter().fold(card.to_path_buf(), |p, c| p.join(c)),
+            path: e.rel.iter().fold(dir.to_path_buf(), |p, c| p.join(c)),
             bytes: e.bytes,
         })
         .collect();
-    Ok((files, listed.unread))
+    Ok(Found {
+        files,
+        unread: listed.unread,
+        links: listed.links,
+    })
 }
 
 /// What a file on a card is, by its extension.

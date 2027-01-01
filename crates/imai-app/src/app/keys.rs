@@ -121,6 +121,8 @@ impl ImaiApp {
                 self.show_skipped = false;
             } else if self.summary.is_some() {
                 self.close_summary();
+            } else if self.shows_import() {
+                self.close_import();
             } else if self.scorecard.is_some() {
                 self.scorecard = None;
             } else if self.search.open {
@@ -229,6 +231,11 @@ impl ImaiApp {
         if last {
             self.open_last_pass();
         }
+        // OK, as everywhere.
+        if self.show_skipped && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+            self.show_skipped = false;
+            return;
+        }
         // These pages cover the photo: nobody decides about one they cannot see.
         if self.at_start_window()
             || self.notes_open
@@ -237,6 +244,7 @@ impl ImaiApp {
             || self.autopick_open
             || self.summary.is_some()
             || self.is_asking_to_sort()
+            || self.has_box_open()
         {
             return;
         }
@@ -442,6 +450,30 @@ impl ImaiApp {
 
 /// The keys while two frames of a burst are compared. Those that decide about one photo do
 /// nothing then: the question is which of the two is better.
+impl ImaiApp {
+    /// The window of the card is in sight.
+    fn shows_import(&self) -> bool {
+        self.import.as_ref().is_some_and(|w| !w.hidden)
+    }
+
+    /// Closes it; what is being copied goes on.
+    pub(super) fn close_import(&mut self) {
+        match &mut self.import {
+            Some(w) if w.running() => w.hidden = true,
+            _ => self.import = None,
+        }
+    }
+
+    /// A box that asks or tells something lies over the photo.
+    fn has_box_open(&self) -> bool {
+        self.shows_import()
+            || self.asking_to_quit
+            || self.show_skipped
+            || self.show_about
+            || self.show_licences
+    }
+}
+
 fn winner_keys(ctx: &egui::Context, v: &mut crate::viewer::Viewer) {
     use crate::viewer::winner::Better;
     // Held down, a key would answer about pairs nobody has seen.

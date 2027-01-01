@@ -73,6 +73,9 @@ pub enum CullError {
     /// A folder Imai is writing to, or one that holds it.
     #[error("{0} is being used for this cull; rename it when the cull is done")]
     InUse(PathBuf),
+    /// The user stopped it in the middle. Nothing was published.
+    #[error("copying {0} was stopped")]
+    Stopped(PathBuf),
     /// A file-system operation failed.
     #[error("{op} {path}: {source}")]
     Io {
@@ -123,6 +126,7 @@ impl CullError {
                 "{} is being used for this cull; rename it when the cull is done",
                 name(p)
             ),
+            Self::Stopped(p) => format!("copying {} was stopped", name(p)),
             Self::Io { op, path, source } => match source.kind() {
                 // Also shown to the user: what to do about it, not which system call it was.
                 io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
@@ -221,6 +225,8 @@ pub struct PendingCopy {
     dir: PathBuf,
     bytes: u64,
     xxh3_128: u128,
+    /// The date it gets, if it is to keep the original's.
+    date: Option<SystemTime>,
     done: bool,
 }
 
@@ -246,6 +252,14 @@ impl PendingCopy {
                 src: self.src.clone(),
                 dest: self.target.clone(),
             });
+        }
+        if let Some(date) = self.date {
+            // Last, as a temporary file with an old date would look like a leftover. A drive that
+            // does not take dates keeps today's: the copy is no worse for it.
+            let set = OpenOptions::new().write(true).open(&self.tmp);
+            if let Err(e) = set.and_then(|f| f.set_modified(date)) {
+                tracing::debug!(op = "keep_date", error = %e);
+            }
         }
         publish_no_replace(&self.tmp, &self.target)?;
         self.done = true;
@@ -337,11 +351,13 @@ pub struct GuardedWriter {
     input: PathBuf,
     output: PathBuf,
     pace: Option<Pace>,
+    dates: bool,
 }
 
 /// Called before each chunk of a copy is read: it may wait, so that a long copy leaves the drive
-/// to something more urgent. See [`GuardedWriter::paced`].
-pub type Pace = std::sync::Arc<dyn Fn() + Send + Sync>;
+/// to something more urgent. `false` ends the copy there ([`CullError::Stopped`]). See
+/// [`GuardedWriter::paced`].
+pub type Pace = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
 impl std::fmt::Debug for GuardedWriter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -386,6 +402,7 @@ impl GuardedWriter {
             input,
             output,
             pace: None,
+            dates: false,
         })
     }
 
@@ -393,6 +410,13 @@ impl GuardedWriter {
     #[must_use]
     pub fn paced(mut self, pace: Option<Pace>) -> Self {
         self.pace = pace;
+        self
+    }
+
+    /// Copies get the date of the file they are of, as a backup's should.
+    #[must_use]
+    pub fn keeping_dates(mut self) -> Self {
+        self.dates = true;
         self
     }
 
@@ -451,13 +475,14 @@ impl GuardedWriter {
             dir,
             bytes: 0,
             xxh3_128: 0,
+            date: src_modified.filter(|_| self.dates),
             done: false,
         };
         let mut hasher = xxhash_rust::xxh3::Xxh3::new();
         let mut buf = vec![0u8; CHUNK];
         loop {
-            if let Some(pace) = &self.pace {
-                pace();
+            if self.pace.as_ref().is_some_and(|go_on| !go_on()) {
+                return Err(CullError::Stopped(src.to_path_buf()));
             }
             let n = read_full(&mut reader, &mut buf).map_err(io_err("read", src))?;
             if n == 0 {
@@ -883,9 +908,26 @@ impl GuardedWriter {
     /// leftovers of a crash or a pulled drive. Newer ones may belong to another Imai at work and
     /// are left. Returns how many were removed.
     pub fn clean_stale_temps(&self, age: std::time::Duration) -> usize {
+        self.clean_temps_in(None, age)
+    }
+
+    /// The same, only in the folder `name` of the output: the output may be a whole drive.
+    pub fn clean_stale_temps_in(&self, name: &str, age: std::time::Duration) -> usize {
+        self.clean_temps_in(Some(name), age)
+    }
+
+    fn clean_temps_in(&self, only: Option<&str>, age: std::time::Duration) -> usize {
         let mut removed = 0;
         let input_id = file_id(&self.input).ok();
-        let mut stack = vec![self.output.clone()];
+        let from = match only {
+            None => self.output.clone(),
+            // Checked like a folder that is written in.
+            Some(n) => match self.existing_dir(&[OsString::from(n)]) {
+                Ok(Some(d)) => d,
+                _ => return 0,
+            },
+        };
+        let mut stack = vec![from];
         while let Some(dir) = stack.pop() {
             let Ok(read) = fs::read_dir(&dir) else {
                 continue;

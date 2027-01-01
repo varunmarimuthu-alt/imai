@@ -47,6 +47,8 @@ pub struct ImportPlan {
     pub template: String,
     /// File into `YYYY-MM-DD/` folders.
     pub date_folders: bool,
+    /// How much room there is ([`crate::space::free`]).
+    pub free: crate::space::Free,
 }
 
 /// Where a card's videos go, in the working folder.
@@ -304,11 +306,13 @@ pub fn import_paced(
     check_template(&plan.template).map_err(|e| e.to_string())?;
     let work = GuardedWriter::new(&plan.card, &plan.working)
         .map_err(|e| e.to_string())?
+        .keeping_dates()
         .paced(pace.clone());
     let backup = match &plan.backup {
         Some(b) => Some(
             GuardedWriter::new(&plan.card, b)
                 .map_err(|e| format!("backup: {e}"))?
+                .keeping_dates()
                 .paced(pace),
         ),
         None => None,
@@ -327,6 +331,8 @@ pub fn import_paced(
         record.next_seq = 1;
     }
 
+    room_for(plan, files, &record, &work, backup.as_ref())?;
+
     let mut report = ImportReport::default();
     let mut prog = ImportProgress {
         files_total: files.len(),
@@ -335,7 +341,7 @@ pub fn import_paced(
     };
     let started = Instant::now();
     // Stop is honoured between photos, never between a RAW and its JPEG.
-    for group in groups(files) {
+    'all: for group in groups(files) {
         if stop.load(Ordering::Relaxed) {
             report.stopped = true;
             break;
@@ -399,11 +405,16 @@ pub fn import_paced(
                                 }
                             }
                         }
+                        Err(CullError::Stopped(_)) => {
+                            report.stopped = true;
+                            break 'all;
+                        }
                         Err(e) => {
                             tracing::error!(op = "import_backup", file = %card_name, error = %e.log_text());
-                            report
-                                .failed
-                                .push((card_name.clone(), format!("backup: {}", e.log_text())));
+                            report.failed.push((
+                                card_name.clone(),
+                                format!("backup: {}", crate::backup::in_words(&e)),
+                            ));
                         }
                     }
                 }
@@ -458,11 +469,13 @@ pub fn import_paced(
                                         last.backed_up = true;
                                     }
                                 }
+                                // Its record is saved below; the backup is made the next time.
+                                Err(CullError::Stopped(_)) => report.stopped = true,
                                 Err(e) => {
                                     tracing::error!(op = "import_backup", file = %card_name, error = %e.log_text());
                                     report.failed.push((
                                         card_name.clone(),
-                                        format!("backup: {}", e.log_text()),
+                                        format!("backup: {}", crate::backup::in_words(&e)),
                                     ));
                                 }
                             }
@@ -473,11 +486,17 @@ pub fn import_paced(
                             Err(e) => report.failed.push((IMPORTS_FILE.to_owned(), e.log_text())),
                         }
                     }
+                    Err(CullError::Stopped(_)) => report.stopped = true,
                     Err(e) => {
                         tracing::error!(op = "import_copy", file = %card_name, error = %e.log_text());
-                        report.failed.push((card_name.clone(), e.log_text()));
+                        report
+                            .failed
+                            .push((card_name.clone(), crate::backup::in_words(&e)));
                     }
                 }
+            }
+            if report.stopped {
+                break 'all;
             }
             prog.files_done += 1;
             prog.bytes_done += f.bytes;
@@ -530,6 +549,49 @@ fn copy_one(w: &GuardedWriter, src: &Path, rel: &Path) -> Result<(String, u128, 
 
 /// Same name and size as an earlier import, whose copy is still there, and the same hash:
 /// that record's index.
+/// Refuses an import that would not fit, or whose backup would not. What was imported before, by
+/// name and size, needs no room.
+fn room_for(
+    plan: &ImportPlan,
+    files: &[ImportFile],
+    record: &ImportRecord,
+    work: &GuardedWriter,
+    backup: Option<&GuardedWriter>,
+) -> Result<(), String> {
+    let before: BTreeMap<(String, u64), bool> = record
+        .files
+        .iter()
+        .filter(|i| {
+            let m = std::fs::metadata(work.output_root().join(&i.dest));
+            m.is_ok_and(|m| m.len() == i.bytes)
+        })
+        .map(|i| ((i.card_name.to_lowercase(), i.bytes), i.backed_up))
+        .collect();
+    let (mut first, mut second) = (0u64, 0u64);
+    for f in files {
+        let was = before.get(&(file_name(&f.path).to_lowercase(), f.bytes));
+        let takes = crate::space::takes(f.bytes);
+        if was.is_none() {
+            first = first.saturating_add(takes);
+        }
+        if was != Some(&true) {
+            second = second.saturating_add(takes);
+        }
+    }
+    if let Some(b) = backup {
+        let free = (plan.free)(b.output_root());
+        // Both on one drive, as far as can be told: then both have to fit.
+        let both = free.is_some() && free == (plan.free)(work.output_root());
+        let need = if both {
+            first.saturating_add(second)
+        } else {
+            second
+        };
+        crate::space::must_fit(b.output_root(), need, plan.free, "the backup")?;
+    }
+    crate::space::must_fit(work.output_root(), first, plan.free, "the photos")
+}
+
 fn already_imported(
     record: &ImportRecord,
     root: &Path,

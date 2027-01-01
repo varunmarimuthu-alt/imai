@@ -17,6 +17,7 @@ pub mod import;
 pub mod ledger;
 pub mod save;
 pub mod scorecard;
+pub mod space;
 pub mod worker;
 pub mod writer;
 pub mod xmp;

@@ -11,7 +11,7 @@ mod common;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use common::{harness, make_folder, pump, wait_ready};
+use common::{harness, make_folder, pump, wait_read, wait_ready};
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use imai_app::session::Decision;
@@ -37,7 +37,7 @@ fn opens_a_folder_lists_photos_and_reports_skipped_files() {
     let _serial = serial();
     let f = make_folder(100);
     let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
-    wait_ready(&mut h);
+    wait_read(&mut h);
     let v = h.state().viewer.as_ref().unwrap();
     assert_eq!(v.len(), f.photos, "RAWs and standalone JPEGs, not sidecars");
     let skipped: Vec<_> = v.lib.skipped.iter().map(|s| s.rel.clone()).collect();

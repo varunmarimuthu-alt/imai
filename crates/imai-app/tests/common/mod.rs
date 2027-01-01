@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
 use imai_app::{AppOptions, ImaiApp};
 use imai_raw::fixtures;
 
@@ -122,8 +123,24 @@ pub(crate) fn pump(
     }
 }
 
-/// Waits until the folder is open, every photo's metadata is read, and decoding is idle.
+/// Waits until the folder is open, every photo's metadata is read, and decoding is idle, and
+/// closes the box that tells of a damaged file, as a user has to before culling.
 pub(crate) fn wait_ready(h: &mut Harness<'_, ImaiApp>) {
+    wait_read(h);
+    h.step();
+    let boxes = ["1 file was skipped", "2 files were skipped"];
+    if boxes
+        .iter()
+        .any(|b| h.query_all_by_label(b).next().is_some())
+    {
+        h.key_press(egui::Key::Escape);
+        h.step();
+    }
+}
+
+/// The same, with that box left open.
+#[allow(dead_code)] // not every test needs it
+pub(crate) fn wait_read(h: &mut Harness<'_, ImaiApp>) {
     pump(h, |h| {
         let app = h.state_mut();
         app.viewer

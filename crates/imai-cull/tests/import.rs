@@ -91,6 +91,7 @@ fn setup(backup: bool) -> Setup {
         backup: backup.then(|| tmp.path().join("Backup")),
         template: DEFAULT_TEMPLATE.into(),
         date_folders: true,
+        free: imai_cull::space::free,
     };
     Setup {
         _tmp: tmp,
@@ -320,6 +321,7 @@ fn videos_and_other_files_go_to_their_own_folders() {
         backup: Some(t.path().join("Backup")),
         template: "{seq}_{name}".into(),
         date_folders: false,
+        free: imai_cull::space::free,
     };
     let stop = std::sync::atomic::AtomicBool::new(false);
     let run = || import(&plan, &files, &|_| None, &mut |_| {}, &stop).unwrap();
@@ -365,6 +367,8 @@ fn a_card_is_backed_up_as_it_is_and_again_only_what_is_new() {
     let plan = BackupPlan {
         card: s.card.clone(),
         into: s.card.with_file_name("Cards"),
+        name: None,
+        free: imai_cull::space::free,
     };
     let run = |files: &[ImportFile], stop: bool| {
         let mut came = Vec::new();
@@ -411,6 +415,8 @@ fn a_backup_never_replaces_another_photo_and_keeps_pairs_together() {
     let plan = BackupPlan {
         card: s.card.clone(),
         into: s.card.with_file_name("Cards"),
+        name: None,
+        free: imai_cull::space::free,
     };
     let dir = plan.into.join("Card 2026-12-01/DCIM/100NZ8__");
     fs::create_dir_all(&dir).unwrap();
@@ -460,4 +466,212 @@ fn a_backup_never_replaces_another_photo_and_keeps_pairs_together() {
         .is_err()
     );
     assert_eq!(tree(&s.card), before);
+}
+
+/// Not enough room, or a drive that does not say: nothing at all is copied, on neither way.
+#[test]
+fn nothing_is_copied_if_not_everything_fits() {
+    let s = setup(true);
+    let before = tree(&s.card);
+    let into = s.card.with_file_name("Cards");
+    let none: [imai_cull::space::Free; 2] = [|_| Some(70 << 20 >> 1), |_| None];
+    for free in none {
+        let plan = BackupPlan {
+            card: s.card.clone(),
+            into: into.clone(),
+            name: None,
+            free,
+        };
+        let stop = AtomicBool::new(false);
+        let r = back_up(
+            &plan,
+            &s.files,
+            &date_of,
+            &mut |_| {},
+            &mut |_| {},
+            &stop,
+            None,
+        );
+        assert!(r.unwrap_err().contains("Nothing was copied"));
+        assert!(tree(&into).is_empty());
+        let plan = ImportPlan {
+            free,
+            ..s.plan.clone()
+        };
+        let r = import(&plan, &s.files, &date_of, &mut |_| {}, &stop);
+        assert!(r.unwrap_err().contains("Nothing was copied"));
+        assert!(tree(&plan.working).is_empty());
+    }
+    // All of it is there already: done again, it needs no room.
+    for free in [imai_cull::space::free as imai_cull::space::Free, |_| {
+        Some(0)
+    }] {
+        let plan = BackupPlan {
+            card: s.card.clone(),
+            into: into.clone(),
+            name: None,
+            free,
+        };
+        let stop = AtomicBool::new(false);
+        let r = back_up(
+            &plan,
+            &s.files,
+            &date_of,
+            &mut |_| {},
+            &mut |_| {},
+            &stop,
+            None,
+        );
+        assert!(r.unwrap().all_verified());
+        let plan = ImportPlan {
+            free,
+            ..s.plan.clone()
+        };
+        let r = import(&plan, &s.files, &date_of, &mut |_| {}, &stop);
+        assert!(r.unwrap().all_verified());
+    }
+    assert_eq!(tree(&s.card), before);
+}
+
+/// A folder is backed up under its own name; an edited sidecar comes beside the old one, and its
+/// photo is not copied again.
+#[test]
+fn a_folder_is_backed_up_by_its_name_and_edits_come_beside() {
+    let t = tempfile::tempdir().unwrap();
+    let from = t.path().join("Kabini");
+    fs::create_dir_all(from.join("day 1")).unwrap();
+    let put = |n: &str, b: &[u8]| fs::write(from.join(n), b).unwrap();
+    put("day 1/A.NEF", b"raw");
+    put("day 1/A.JPG", b"jpeg");
+    put("day 1/A.xmp", b"old");
+    put("notes.txt", b"text");
+    let files = || -> Vec<ImportFile> {
+        tree(&from)
+            .into_iter()
+            .map(|(rel, b)| ImportFile {
+                kind: if rel.ends_with("txt") {
+                    imai_cull::import::FileKind::Other
+                } else {
+                    imai_cull::import::FileKind::Photo
+                },
+                path: from.join(rel),
+                bytes: b.len() as u64,
+            })
+            .collect()
+    };
+    let plan = BackupPlan {
+        card: from.clone(),
+        into: t.path().join("Backup"),
+        name: Some("Kabini".into()),
+        free: imai_cull::space::free,
+    };
+    let stop = AtomicBool::new(false);
+    let run = || {
+        let r = back_up(
+            &plan,
+            &files(),
+            &date_of,
+            &mut |_| {},
+            &mut |_| {},
+            &stop,
+            None,
+        );
+        let r = r.unwrap();
+        assert!(r.all_verified(), "{:?}", r.failed);
+        (r.imported, r.skipped)
+    };
+    assert_eq!(run(), (4, 0));
+    put("day 1/A.xmp", b"edited");
+    assert_eq!(run(), (1, 3));
+    assert_eq!(run(), (0, 4));
+    let there = tree(&plan.into.join("Kabini"));
+    assert_eq!(there["day 1/A.xmp"], b"old");
+    assert_eq!(there["day 1/A-2.xmp"], b"edited");
+    assert_eq!(there.len(), 5, "{:?}", there.keys());
+}
+
+/// Stop is heard in the middle of a file (a video can be 50 GB), leaves nothing of it behind, and
+/// done again the backup is whole, each file with its own date.
+#[test]
+fn a_backup_stops_within_a_file_and_keeps_dates() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let t = tempfile::tempdir().unwrap();
+    let from = t.path().join("Clips");
+    fs::create_dir(&from).unwrap();
+    let path = from.join("long.mov");
+    fs::write(&path, vec![7u8; 5 << 20]).unwrap();
+    let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    let f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    f.set_modified(then).unwrap();
+    drop(f);
+    let files = [ImportFile {
+        kind: imai_cull::import::FileKind::Video,
+        path: path.clone(),
+        bytes: 5 << 20,
+    }];
+    let plan = BackupPlan {
+        card: from,
+        into: t.path().join("Backup"),
+        name: Some("Clips".into()),
+        free: imai_cull::space::free,
+    };
+    let stop = AtomicBool::new(false);
+    let read = Arc::new(AtomicUsize::new(0));
+    let pace = |most: usize| -> imai_cull::writer::Pace {
+        let read = Arc::clone(&read);
+        Arc::new(move || read.fetch_add(1, Ordering::Relaxed) < most)
+    };
+    let run = |p| {
+        back_up(
+            &plan,
+            &files,
+            &date_of,
+            &mut |_| {},
+            &mut |_| {},
+            &stop,
+            Some(p),
+        )
+    };
+    let r = run(pace(3)).unwrap();
+    assert!(r.stopped && r.imported == 0 && r.failed.is_empty());
+    assert!(tree(&plan.into).is_empty(), "{:?}", tree(&plan.into).keys());
+    let r = run(pace(usize::MAX)).unwrap();
+    assert!(r.all_verified() && r.imported == 1);
+    let copy = plan.into.join("Clips/long.mov");
+    assert_eq!(fs::metadata(copy).unwrap().modified().unwrap(), then);
+    assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), then);
+}
+
+/// The card is pulled out: the rest is not tried one by one.
+#[test]
+fn a_backup_ends_when_the_card_is_gone() {
+    let s = setup(false);
+    let gone = s.card.with_file_name("gone");
+    let plan = BackupPlan {
+        card: s.card.clone(),
+        into: s.card.with_file_name("Cards"),
+        name: None,
+        free: imai_cull::space::free,
+    };
+    let stop = AtomicBool::new(false);
+    let mut pulled = false;
+    let r = back_up(
+        &plan,
+        &s.files,
+        &date_of,
+        &mut |_| {
+            if !pulled {
+                fs::rename(&s.card, &gone).unwrap();
+                pulled = true;
+            }
+        },
+        &mut |_| {},
+        &stop,
+        None,
+    )
+    .unwrap();
+    assert!(!r.all_verified());
+    assert_eq!((r.imported, r.failed.len()), (1, 2), "{:?}", r.failed);
+    assert!(r.failed[1].0.ends_with("more"));
 }

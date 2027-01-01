@@ -294,7 +294,8 @@ impl Default for Settings {
             import_working: None,
             import_backup: None,
             import_backup_on: false,
-            import_only_back_up: false,
+            // First safe, then culled.
+            import_only_back_up: true,
             card_backups: None,
             import_template: imai_cull::import::DEFAULT_TEMPLATE.to_owned(),
             import_date_folders: true,

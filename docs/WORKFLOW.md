@@ -29,9 +29,10 @@ shown before anything else.
 
 ## 0. The card (Part 4; the owner's rules of 29 December 2026 and 1 January 2027)
 
-**Two things, apart from each other.** *Back up a card* (`imai_cull::backup`) copies everything on a card under its own
-names and folders into `Card <first day>`, and has nothing to do with culling; when it is done the window says where the
-photos are and asks whether to cull them. *Import to cull* renames and files them, as below. Either way the faces are
+**Two things, apart from each other.** *Only back up* (`imai_cull::backup`) copies everything on a card, in a folder or on a
+drive under its own names and folders, into `Card <first day>` or a folder called as the one it is of. It starts only if all
+of it fits (`imai_cull::space`) and has nothing to do with culling; once a card is safe the window says where the photos are
+and asks whether to cull them. *Import to cull* renames and files them, as below. Either way the faces are
 looked for while the copies come in (`app/ahead.rs`). **A card is culled itself only if the user says so** with *Cull from
 the card, without a copy*; opening one brings up the window of the card first.
 

@@ -66,9 +66,12 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   small picture beside Info shows the frame with the clearest eye in the sharpest face, and stays until the burst is over.
   Enter keeps it and rejects the rest, in one step you can undo; nothing is decided by itself. Without a frame whose face
   and eye are both sharp, Imai says so instead of guessing. Among the good ones it learns which you like.
-- **Back up a card.** Copies everything on a card to a folder you choose, with its own names and folders, each copy
-  checked. Run again, it copies only what is new. Afterwards it says where the photos are and asks whether to cull them.
+- **Back up a card, a folder or a whole drive.** Copies everything to a folder you choose, with its own names, folders and
+  dates, each copy checked. It starts only if everything fits. Run again, it copies only what is new. After a card it says
+  where the photos are and asks whether to cull them, once every file is safe.
 - **Cull from the card itself**, if you choose to, without a copy. The card is only read.
+- **Fixed:** keys pressed while a box lay over the photo could decide the photo behind it. Stop now stops within a large
+  file. Imported files keep their own dates.
 - **Faces are found while the card is still copying**, so more is ready when you start to cull.
 - **RAW or JPEG.** Cull RAW and keep RAW, cull RAW and keep RAW with the camera's JPEG, or cull JPEG and keep JPEG.
   A folder that holds only the other kind offers to change over.

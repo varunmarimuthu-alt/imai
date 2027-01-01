@@ -1086,10 +1086,10 @@ impl ImaiApp {
                             if ui.add(secondary).clicked() {
                                 self.open_import();
                             }
-                            let backup = Button::new("Back up a card…")
+                            let backup = Button::new("Back up…")
                                 .min_size(Vec2::new(21.0 * UNIT, 5.0 * UNIT));
                             let backup = ui.add(backup).on_hover_text(
-                                "Everything on it, as it is, checked. Not for culling.",
+                                "A card, a folder or a drive, as it is, each copy checked. Not for culling.",
                             );
                             if backup.clicked() {
                                 self.open_backup();
@@ -1355,7 +1355,7 @@ impl ImaiApp {
         let mut open_after = None;
         let mut choose = None;
         let (mut sort, mut show, mut from_card, mut close) = (None, None, None, false);
-        let open = dialog(ctx, "Your card", &icon, |ui| {
+        let open = dialog(ctx, "Import or back up", &icon, |ui| {
             let out = w.ui(ui, ctx);
             pick = out.pick;
             open_after = out.open;
