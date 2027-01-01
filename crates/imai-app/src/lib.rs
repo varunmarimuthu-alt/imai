@@ -33,6 +33,7 @@ pub mod taste;
 pub mod theme;
 pub mod viewer;
 
+pub use app::updates::UpdatesFrom;
 pub use app::{AppOptions, ImaiApp};
 
 /// The app icon (256 px PNG) for the window and taskbar.

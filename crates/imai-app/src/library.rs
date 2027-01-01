@@ -31,6 +31,8 @@ pub enum StandaloneJpegs {
     PreCaptureOnly,
     /// None: a JPEG is never a photo of its own.
     Off,
+    /// JPEGs are the photos, those beside a RAW too; RAW files are left out.
+    Only,
 }
 
 impl StandaloneJpegs {
@@ -40,6 +42,7 @@ impl StandaloneJpegs {
             Self::All => "Always",
             Self::PreCaptureOnly => "Pre-capture only",
             Self::Off => "Never",
+            Self::Only => "Only JPEGs",
         }
     }
 }
@@ -117,7 +120,7 @@ pub struct Library {
     pub photos: Vec<Photo>,
     /// Could not be read.
     pub skipped: Vec<Skipped>,
-    /// Hidden standalone JPEGs (by the setting), kept so a setting change can bring them back.
+    /// Hidden standalone JPEGs, or RAW files (by the setting), kept so a setting change can bring them back.
     pub hidden: Vec<Photo>,
 }
 
@@ -299,8 +302,10 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
         let xmp = jpeg_xmps.remove(&(folder.clone(), stem.clone()));
         let path = e.rel.iter().fold(root.to_path_buf(), |p, c| p.join(c));
         if let Some(&i) = raws.get(&(folder, stem)) {
-            photos[i].sidecar = Some(path);
-            continue;
+            photos[i].sidecar = Some(path.clone());
+            if standalone != StandaloneJpegs::Only {
+                continue;
+            }
         }
         let photo = Photo {
             id: 0,
@@ -319,6 +324,11 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
             // Pre-capture-only is decided once metadata is read (apply_standalone).
             photos.push(photo);
         }
+    }
+    if standalone == StandaloneJpegs::Only {
+        let raw;
+        (photos, raw) = photos.into_iter().partition(|p| p.kind == Kind::Jpeg);
+        hidden = raw;
     }
     photos.sort_by(|a, b| natural_cmp(&a.rel, &b.rel));
     for (id, p) in photos.iter_mut().chain(hidden.iter_mut()).enumerate() {
@@ -395,8 +405,8 @@ impl Library {
         all.append(&mut self.hidden);
         for p in all {
             let show = match (p.kind, standalone) {
-                (Kind::Raw, _) | (Kind::Jpeg, StandaloneJpegs::All) => true,
-                (Kind::Jpeg, StandaloneJpegs::Off) => false,
+                (Kind::Raw, StandaloneJpegs::Only) | (Kind::Jpeg, StandaloneJpegs::Off) => false,
+                (Kind::Raw, _) | (Kind::Jpeg, StandaloneJpegs::All | StandaloneJpegs::Only) => true,
                 (Kind::Jpeg, StandaloneJpegs::PreCaptureOnly) => {
                     p.meta.as_ref().is_some_and(|m| m.pre_capture)
                 }
@@ -564,6 +574,27 @@ mod tests {
         );
         assert_eq!(lib.photos[2].kind, Kind::Jpeg);
         assert_eq!(lib.skipped, vec![], "a video is not mentioned");
+    }
+
+    #[test]
+    fn with_only_jpegs_those_beside_a_raw_are_photos_and_raws_are_left_out() {
+        let files = vec![e("B.NEF"), e("B.JPG"), e("A.JPG"), e("C.NEF"), e("B.xmp")];
+        let only = StandaloneJpegs::Only;
+        let mut lib = build(Path::new("/c"), files, only);
+        for round in 0..2 {
+            let names: Vec<&str> = lib.photos.iter().map(|p| p.name.as_str()).collect();
+            assert_eq!(names, ["A.JPG", "B.JPG"], "{round}");
+            assert!(
+                lib.photos
+                    .iter()
+                    .all(|p| p.sidecar.is_none() && p.xmp.is_none())
+            );
+            assert_eq!(lib.hidden.len(), 2);
+            let mut ids: Vec<usize> = lib.photos.iter().chain(&lib.hidden).map(|p| p.id).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, [0, 1, 2, 3]);
+            lib.finish(only);
+        }
     }
 
     #[test]

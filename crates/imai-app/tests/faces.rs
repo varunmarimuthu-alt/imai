@@ -16,7 +16,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use imai_app::ImaiApp;
 use imai_app::session::Decision;
-use imai_app::settings::CullBy;
+use imai_app::settings::{BurstView, CullBy};
 
 fn open(grid: bool) -> (tempfile::TempDir, Harness<'static, ImaiApp>) {
     let tmp = tempfile::tempdir().unwrap();
@@ -32,7 +32,7 @@ fn open(grid: bool) -> (tempfile::TempDir, Harness<'static, ImaiApp>) {
     let mut h = harness_with(egui::Theme::Dark, Some(tmp.path()), None, models);
     let s = &mut h.state_mut().settings;
     s.cull_by = Some(CullBy::Groups);
-    s.face_grid = grid;
+    s.burst_view = grid.then_some(BurstView::Shortlist);
     s.keepers_home = Some(tmp.path().join("away").to_string_lossy().into());
     wait_ready(&mut h);
     pump(&mut h, |h| {
@@ -114,7 +114,9 @@ fn the_grid_is_an_option_and_can_be_left() {
     press(&mut h, Key::Escape);
     assert!(!v(&mut h).shows_faces());
     // With the option on, a burst left for its photos stays that way.
-    h.state_mut().settings.face_grid = true;
+    h.state_mut().settings.burst_view = Some(BurstView::Shortlist);
+    press(&mut h, Key::ArrowRight);
+    press(&mut h, Key::Escape);
     press(&mut h, Key::ArrowRight);
     assert!(!v(&mut h).shows_faces());
     press(&mut h, Key::PageDown);

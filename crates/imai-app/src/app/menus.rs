@@ -53,6 +53,7 @@ impl ImaiApp {
                     ui.menu_button("About", |ui| self.about_menu(ui));
                     ui.add_space(3.0 * UNIT);
                     self.back_button(ui);
+                    self.update_button(ui, &p);
                 });
             });
     }
@@ -237,8 +238,15 @@ impl ImaiApp {
                 self.set_cull_by(by);
             }
         }
-        ui.checkbox(&mut self.settings.face_grid, super::groups::FACES)
-            .on_hover_text(super::groups::FACES_ABOUT);
+        ui.label(
+            RichText::new("At a burst, show  (W)")
+                .small()
+                .color(theme::current(ctx).text2),
+        );
+        if Self::burst_view_list(ui, &mut self.settings.burst_view) {
+            self.open_burst_choice();
+            ui.close();
+        }
         let mut mouse = self.settings.mouse_cull;
         if ui
             .checkbox(&mut mouse, "Mouse culling  (M)")
@@ -284,7 +292,10 @@ impl ImaiApp {
             .add(menu_item(ctx, "Settings…", Some(&PREFERENCES)))
             .clicked()
         {
-            self.show_settings = true;
+            self.open_settings();
+        }
+        if ui.button("Check for updates…").clicked() {
+            self.look_for_updates();
         }
     }
 
@@ -431,7 +442,7 @@ impl ImaiApp {
                         )
                         .clicked()
                         {
-                            self.show_settings = true;
+                            self.open_settings();
                         }
                         ui.separator();
                         for (name, title) in PANELS.iter().rev() {

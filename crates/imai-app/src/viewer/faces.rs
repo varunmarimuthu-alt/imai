@@ -28,6 +28,10 @@ const LEAST: f32 = 17.0 * UNIT;
 const LARGEST: f32 = 60.0 * UNIT;
 /// Under a face: its name, and what stands out.
 const CAPTION: f32 = 2.5 * UNIT;
+/// As many of those marked are shown large at the most.
+const LARGE_ONES: usize = 4;
+/// Narrower than this there is only the grid.
+const ROOM_BESIDE: f32 = 88.0 * UNIT;
 /// Decoders for the faces.
 pub(super) const WORKERS: usize = 3;
 
@@ -40,10 +44,12 @@ struct Face {
 /// The grid's state.
 #[derive(Default)]
 pub(super) struct Faces {
-    /// The burst (its first photo's id) it was last opened or closed for.
-    of: Option<usize>,
+    /// The burst (its first photo's id) a view was last opened by itself or closed for.
+    pub(super) of: Option<usize>,
     /// Photos (ids) the user marked to keep.
     chosen: HashSet<usize>,
+    /// The same, the one marked last at the end.
+    lately: Vec<usize>,
     /// Enter was pressed with nothing marked: once more rejects the burst.
     sure: bool,
     shown: HashMap<usize, Face>,
@@ -74,16 +80,8 @@ pub(super) fn squares(n: usize, room: Vec2, gap: f32, below: f32) -> (usize, f32
 }
 
 impl Viewer {
-    /// The burst of the photo in hand, as the filter shows it.
-    fn face_frames(&mut self) -> Vec<usize> {
-        let shown: HashSet<usize> = self.order().iter().copied().collect();
-        let mut frames = self.analysis.burst_frames(self.cur);
-        frames.retain(|j| shown.contains(j));
-        frames
-    }
-
     /// The burst in hand, by its first photo.
-    fn burst_id(&self) -> Option<usize> {
+    pub(super) fn burst_id(&self) -> Option<usize> {
         let first = *self.analysis.burst_frames(self.cur).first()?;
         self.lib.photos.get(first).map(|p| p.id)
     }
@@ -92,7 +90,7 @@ impl Viewer {
     pub fn toggle_faces(&mut self) {
         if self.shows_faces() {
             self.view = View::Single;
-        } else if self.face_frames().len() >= 2 {
+        } else if self.burst_here().len() >= 2 {
             self.open_faces();
         } else {
             self.note = Some("Face grid: this photo is not part of a burst".to_owned());
@@ -104,8 +102,8 @@ impl Viewer {
         matches!(self.view, View::Faces { .. })
     }
 
-    fn open_faces(&mut self) {
-        let frames = self.face_frames();
+    pub(super) fn open_faces(&mut self) {
+        let frames = self.burst_here();
         self.faces.of = self.burst_id();
         self.faces.sure = false;
         // Those kept already are marked.
@@ -114,27 +112,9 @@ impl Viewer {
             .filter(|p| self.cull.decision(p) == Some(Decision::Pick))
             .map(|p| p.id)
             .collect();
+        self.faces.lately = self.faces.chosen.iter().copied().collect();
+        self.faces.lately.sort_unstable();
         self.view = View::Faces { burst: self.cur };
-    }
-
-    /// With the option on, opens the grid at a burst that is not decided yet, once.
-    pub(super) fn faces_tick(&mut self) {
-        if !self.face_grid || !self.ready || self.reviewing || self.view != View::Single {
-            return;
-        }
-        let here = self.burst_id();
-        if here.is_none() || here == self.faces.of {
-            return;
-        }
-        self.faces.of = here;
-        let frames = self.face_frames();
-        let open = |i: &usize| {
-            let p = self.lib.photos.get(*i);
-            p.is_some_and(|p| self.cull.decision(p).is_none())
-        };
-        if frames.len() >= 2 && frames.iter().any(open) {
-            self.open_faces();
-        }
     }
 
     /// Marks photo `i` to keep, or not, or the other way round.
@@ -143,8 +123,10 @@ impl Viewer {
             return;
         };
         self.faces.sure = false;
+        self.faces.lately.retain(|x| *x != id);
         if keep.unwrap_or(!self.faces.chosen.contains(&id)) {
             self.faces.chosen.insert(id);
+            self.faces.lately.push(id);
         } else {
             self.faces.chosen.remove(&id);
         }
@@ -152,7 +134,7 @@ impl Viewer {
 
     /// How many of the burst are marked, and how many there are.
     pub fn faces_chosen(&mut self) -> (usize, usize) {
-        let frames = self.face_frames();
+        let frames = self.burst_here();
         let ids = frames.iter().filter_map(|&i| self.lib.photos.get(i));
         let n = ids.filter(|p| self.faces.chosen.contains(&p.id)).count();
         (n, frames.len())
@@ -169,14 +151,26 @@ impl Viewer {
     }
 
     fn decide_faces(&mut self) {
-        let frames = self.face_frames();
+        let frames = self.burst_here();
+        let keep = self.faces.chosen.clone();
+        self.decide_burst(&frames, &keep, "faces");
+    }
+
+    /// Keeps those of `frames` whose ids are in `keep`, rejects the others, as one undoable step,
+    /// and goes on. `how` is for the culling log.
+    pub(super) fn decide_burst(
+        &mut self,
+        frames: &[usize],
+        keep: &HashSet<usize>,
+        how: &'static str,
+    ) {
         let mut edits = Vec::new();
         let mut kept = 0;
-        for &i in &frames {
+        for &i in frames {
             let Some(p) = self.lib.photos.get(i) else {
                 continue;
             };
-            let keep = self.faces.chosen.contains(&p.id);
+            let keep = keep.contains(&p.id);
             kept += usize::from(keep);
             let d = if keep {
                 Decision::Pick
@@ -189,18 +183,20 @@ impl Viewer {
         }
         // As the filmstrip stands now: once decided, the frames may leave it.
         let next = if self.by_group {
-            self.after_in_groups(&frames)
+            self.after_in_groups(frames)
         } else {
-            self.after(&frames)
+            self.after(frames)
         };
-        let next = self.onwards(next, &frames);
+        let next = self.onwards(next, frames);
         for (i, _) in &edits {
-            self.remember(*i, "faces");
+            self.remember(*i, how);
         }
         let all = self.all_photos();
         self.apply_edits(edits.into_iter().map(|e| e.1).collect(), &all);
         self.note_decision(true);
         self.view = View::Single;
+        // Taken back, the burst opens as it did.
+        self.faces.of = None;
         if let Some(next) = next {
             self.go(next);
         }
@@ -241,6 +237,12 @@ impl Viewer {
         }
     }
 
+    /// The part cut out of a photo here, and where in it that is.
+    pub(super) fn face_part(&self, id: usize) -> Option<(TextureHandle, [f32; 4])> {
+        let f = self.faces.shown.get(&id)?;
+        Some((f.texture.clone(), f.ask.area))
+    }
+
     /// Whether every face of the grid is there in full detail (tests).
     pub fn faces_ready(&self) -> bool {
         let there = |a: &Ask| self.faces.shown.get(&a.id).is_some_and(|f| f.ask == *a);
@@ -258,7 +260,7 @@ impl Viewer {
 
     /// Draws the grid in `rect`; false if there is nothing to show.
     pub(super) fn face_grid_view(&mut self, ui: &mut Ui, rect: Rect) -> bool {
-        let frames = self.face_frames();
+        let frames = self.burst_here();
         if frames.len() < 2 {
             self.view = View::Single;
             return false;
@@ -266,16 +268,37 @@ impl Viewer {
         let gap = UNIT;
         let mut area = rect;
         area.max.y -= BAR;
+        let mut beside = area;
+        let large = if self.burst_view() == crate::settings::BurstView::Shortlist
+            && rect.width() >= ROOM_BESIDE
+        {
+            area.max.x -= (rect.width() * 0.44).round();
+            beside.min.x = area.max.x;
+            self.shortlist(&frames)
+        } else {
+            beside.min.x = beside.max.x;
+            Vec::new()
+        };
         let (cols, side) = squares(frames.len(), area.size(), gap, CAPTION);
-        let px = side * ui.ctx().pixels_per_point();
+        let (_, big) = squares(large.len().max(1), beside.size(), gap, CAPTION);
+        let px = ui.ctx().pixels_per_point();
         let asks = frames
             .iter()
             .filter_map(|&i| {
                 let full = super::views::upright_size(self.lib.photos.get(i)?)?;
-                self.cut_part(i, full, Vec2::splat(px.round()), true)
+                // One picture does for both places.
+                let side = if large.contains(&i) {
+                    big.max(side)
+                } else {
+                    side
+                };
+                self.cut_part(i, full, Vec2::splat((side * px).round()), true)
             })
             .collect();
         self.fetch_faces(ui.ctx(), asks, 0);
+        if beside.width() > 0.0 {
+            self.draw_shortlist(ui, beside, &large);
+        }
         let star = self.star(self.cur);
         let follow = self.faces.follow != Some(self.cur);
         self.faces.follow = Some(self.cur);
@@ -316,6 +339,77 @@ impl Viewer {
         let bar = Rect::from_min_max(Pos2::new(rect.min.x, area.max.y), rect.max);
         self.face_bar(ui, bar);
         true
+    }
+
+    /// The photos marked to keep that are shown large: the last few, in their order.
+    fn shortlist(&self, frames: &[usize]) -> Vec<usize> {
+        let lately = self.faces.lately.iter().rev().take(LARGE_ONES);
+        let lately: Vec<usize> = lately.copied().collect();
+        let of = |i: &usize| self.lib.photos.get(*i).map(|p| p.id);
+        let mut out = frames.to_vec();
+        out.retain(|i| of(i).is_some_and(|id| lately.contains(&id)));
+        out
+    }
+
+    /// Those marked to keep, large beside each other. A click takes one off the list.
+    fn draw_shortlist(&mut self, ui: &mut Ui, area: Rect, large: &[usize]) {
+        let p = theme::current(ui.ctx());
+        ui.painter()
+            .rect_filled(area, CornerRadius::ZERO, p.surface);
+        if large.is_empty() {
+            ui.painter().text(
+                area.center(),
+                Align2::CENTER_CENTER,
+                "Click the good ones: they come up here, large",
+                FontId::proportional(tokens::SIZE_BODY),
+                p.text2,
+            );
+            return;
+        }
+        let gap = UNIT;
+        let (cols, side) = squares(large.len(), area.size(), gap, CAPTION);
+        let rows = large.len().div_ceil(cols);
+        #[allow(clippy::cast_precision_loss)] // a few
+        let of = |n: usize| n as f32;
+        let step = Vec2::new(side + gap, side + CAPTION + gap);
+        let all = Vec2::new(of(cols) * step.x - gap, of(rows) * step.y - gap);
+        let from = area.center() - all / 2.0;
+        let mut off = None;
+        for (n, &i) in large.iter().enumerate() {
+            let Some(photo) = self.lib.photos.get(i) else {
+                continue;
+            };
+            let (id, name) = (photo.id, photo.name.clone());
+            let at = from + Vec2::new(of(n % cols), of(n / cols)) * step;
+            let pic = Rect::from_min_size(at, Vec2::splat(side));
+            let r = ui.interact(pic, ui.scope_id().with(("large", id)), Sense::click());
+            r.widget_info(|| {
+                let text = format!("Take {name} off the shortlist");
+                egui::WidgetInfo::labeled(egui::Role::Button, true, text)
+            });
+            let painter = ui.painter_at(area);
+            self.paint_face(&painter.with_clip_rect(pic), id, pic, Color32::WHITE);
+            let line = Stroke::new(2.0, tokens::PICK);
+            painter.rect_stroke(pic, CornerRadius::same(2), line, StrokeKind::Middle);
+            let short = name.rsplit_once('.').map_or(name.as_str(), |(n, _)| n);
+            let short = short.rsplit_once('_').map_or(short, |(_, n)| n);
+            let place = pic
+                .translate(Vec2::new(0.0, side))
+                .expand2(Vec2::new(gap / 2.0, 0.0));
+            painter.with_clip_rect(place).text(
+                Pos2::new(pic.min.x, pic.max.y + CAPTION / 2.0),
+                Align2::LEFT_CENTER,
+                format!("{short} · {}", self.face_in_words(i)),
+                FontId::proportional(tokens::SIZE_SMALL),
+                p.text2,
+            );
+            if r.on_hover_text("Click to take it off the list").clicked() {
+                off = Some(i);
+            }
+        }
+        if let Some(i) = off {
+            self.choose_face(i, Some(false));
+        }
     }
 
     /// One face; whether it was clicked.

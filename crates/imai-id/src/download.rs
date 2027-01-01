@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The opt-in network: GBIF records near a place, and (re)downloading model packs from Imai's
-//! GitHub releases. Listed in SECURITY.md. HTTPS only, to two fixed hosts, with the system's
+//! The network: GBIF records near a place, (re)downloading model packs from Imai's GitHub
+//! releases, and the list of those. Listed in SECURITY.md. HTTPS only, to three fixed hosts, with the system's
 //! certificate store; nothing about the user or their photos is sent except, for GBIF, a
 //! point rounded to 0.1° (about 11 km) and the group's taxon.
 
@@ -18,7 +18,9 @@ use crate::pack::{FileEntry, Group, MANIFEST, Manifest, RELEASE_BASE};
 
 /// The only URLs fetched.
 fn allowed(url: &str) -> bool {
-    url.starts_with(&format!("{GBIF_SEARCH}?")) || url.starts_with(RELEASE_BASE)
+    url.starts_with(&format!("{GBIF_SEARCH}?"))
+        || url.starts_with(RELEASE_BASE)
+        || url == crate::updates::RELEASES
 }
 
 /// HTTPS through `ureq`.

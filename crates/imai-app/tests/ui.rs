@@ -413,7 +413,7 @@ fn the_keys_are_shown_at_the_start_until_turned_off_and_are_in_settings() {
 }
 
 #[test]
-fn without_a_key_an_ai_is_offered_before_the_shortcuts_until_there_is_one() {
+fn without_a_key_an_ai_is_offered_after_the_shortcuts_until_there_is_one() {
     use imai_app::ai::{Keys as _, KeysFrom, SessionKeys};
     let tmp = tempfile::tempdir().unwrap();
     let keys = std::sync::Arc::new(SessionKeys::default());
@@ -430,8 +430,14 @@ fn without_a_key_an_ai_is_offered_before_the_shortcuts_until_there_is_one() {
             .with_size([960.0, 600.0])
             .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()));
         let t = std::time::Instant::now();
+        // The shortcuts come first.
+        h.step();
+        assert!(h.query_by_label("Not now").is_none());
+        h.get_by_label("Got it").click();
+        h.step();
+        h.step();
         while !h.state().asks_for_key()
-            && h.query_by_label("Got it").is_none()
+            && h.query_by_label("Next").is_none()
             && t.elapsed().as_secs() < 20
         {
             h.step();
@@ -444,7 +450,7 @@ fn without_a_key_an_ai_is_offered_before_the_shortcuts_until_there_is_one() {
         // Every time, until there is a key.
         let mut h = start();
         assert!(h.state().asks_for_key());
-        assert!(h.query_by_label("Got it").is_none(), "the shortcuts wait");
+        assert!(h.query_by_label("Next").is_none(), "the next one waits");
         h.get_by_label("How do I get a key?").click();
         h.run();
         for (service, step) in [
@@ -465,7 +471,7 @@ fn without_a_key_an_ai_is_offered_before_the_shortcuts_until_there_is_one() {
         h.run();
         assert!(!h.state().asks_for_key());
         assert!(!h.state().settings.ai.on, "nothing was chosen");
-        h.get_by_label("Got it");
+        h.get_by_label("Next");
     }
     let mut h = start();
     h.get_by_label("Claude").click();
@@ -492,5 +498,166 @@ fn without_a_key_an_ai_is_offered_before_the_shortcuts_until_there_is_one() {
     // Never again.
     let h = start();
     assert!(!h.state().asks_for_key());
-    h.get_by_label("Got it");
+    h.get_by_label("Next");
+}
+
+#[test]
+fn the_basic_settings_and_the_burst_views_are_asked_until_answered_and_fit_the_window() {
+    use imai_app::settings::{BurstView, CullBy};
+    let tmp = tempfile::tempdir().unwrap();
+    let start = || {
+        let options = AppOptions {
+            jpeg_photos: true,
+            ask_first: true,
+            keys: common::with_a_key(),
+            settings_dir: Some(tmp.path().to_path_buf()),
+            ..AppOptions::default()
+        };
+        let mut h = Harness::builder()
+            .with_max_steps(20)
+            .with_size([960.0, 600.0])
+            .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()));
+        h.step();
+        h.get_by_label("Got it").click();
+        let t = std::time::Instant::now();
+        // Whether there is a key is looked up meanwhile.
+        while h.state().is_looking_for_key() && t.elapsed().as_secs() < 20 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h.run();
+        h
+    };
+    let inside = |h: &Harness<'_, ImaiApp>, what: &str| {
+        let r = h.get_by_label(what).rect();
+        assert!(r.min.x > 0.0 && r.min.y > 0.0, "{what} {r:?}");
+        assert!(r.max.x < 960.0 && r.max.y < 600.0, "{what} {r:?}");
+    };
+    let mut h = start();
+    for what in ["Group by group", "Next"] {
+        inside(&h, what);
+    }
+    h.get_by_label("Next").click();
+    h.run();
+    for what in [
+        "Before, now, next",
+        "Row of faces",
+        "The better one stays",
+        "All, then a shortlist",
+        "Only the filmstrip",
+        "Use “Before, now, next”",
+    ] {
+        inside(&h, what);
+    }
+    // Closed without a choice: asked again, and the basic settings are not.
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Row of faces").is_none());
+    assert_eq!(h.state().settings.burst_view, None);
+    assert_eq!(h.state().settings.cull_by, Some(CullBy::Groups));
+    h.state_mut().finish();
+    drop(h);
+    let mut h = start();
+    assert!(h.query_by_label("Next").is_none());
+    h.get_by_label("Row of faces").click();
+    h.run();
+    h.get_by_label("Use “Row of faces”").click();
+    h.run();
+    assert_eq!(h.state().settings.burst_view, Some(BurstView::Ribbon));
+    h.state_mut().finish();
+    drop(h);
+    let h = start();
+    for gone in ["Next", "Row of faces"] {
+        assert!(h.query_by_label(gone).is_none(), "{gone}");
+    }
+}
+
+fn rest(h: &mut Harness<'_, ImaiApp>) {
+    for _ in 0..20 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// A list of releases that is counted whenever it is asked for.
+struct Releases(&'static str, std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl imai_id::lists::Fetch for Releases {
+    fn get(&self, url: &str) -> Result<Vec<u8>, imai_id::IdError> {
+        assert_eq!(url, imai_id::updates::RELEASES);
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.0.is_empty() {
+            return Err(imai_id::IdError::Network("no internet".to_owned()));
+        }
+        Ok(self.0.as_bytes().to_vec())
+    }
+}
+
+#[test]
+fn a_newer_imai_is_told_at_the_start_unless_the_user_says_no() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const NEW: &str = r#"[{"tag_name":"v99.0.0","assets":[
+        {"name":"Imai-Setup-99.0.0-x64.exe","size":815000000},
+        {"name":"Imai-99.0.0-linux.tar.gz","size":815000000}]}]"#;
+    let tmp = tempfile::tempdir().unwrap();
+    let start = |list: &'static str| {
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let net = Releases(list, std::sync::Arc::clone(&asked));
+        let options = AppOptions {
+            jpeg_photos: true,
+            updates: imai_app::UpdatesFrom(Some(std::sync::Arc::new(net))),
+            settings_dir: Some(tmp.path().to_path_buf()),
+            ..AppOptions::default()
+        };
+        let mut h = Harness::builder()
+            .with_max_steps(20)
+            .with_size([960.0, 600.0])
+            .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()));
+        rest(&mut h);
+        (h, asked)
+    };
+    // Nothing is asked before the user has seen the switch.
+    let (mut h, asked) = start(NEW);
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    h.state_mut().settings.basics_seen = true;
+    rest(&mut h);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(h.state().newer_version(), Some("99.0.0"));
+    h.get_by_label("Download it  (815 MB)");
+    h.get_by_label("Later").click();
+    rest(&mut h);
+    assert!(h.query_by_label("Later").is_none());
+    // It can be opened again beside the menus; skipped, it is gone for good.
+    h.get_by_label("Imai 99.0.0 is here").click();
+    rest(&mut h);
+    h.get_by_label("Skip this version").click();
+    rest(&mut h);
+    assert!(h.query_by_label_contains("99.0.0").is_none());
+    h.state_mut().finish();
+    drop(h);
+    let (mut h, asked) = start(NEW);
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(h.query_by_label_contains("99.0.0").is_none());
+    // Asked for, it says what there is.
+    h.state_mut().look_for_updates();
+    rest(&mut h);
+    h.get_by_label("Skip this version");
+    h.key_press(egui::Key::Escape);
+    rest(&mut h);
+    h.state_mut().finish();
+    drop(h);
+    // Without internet the start says nothing, and the check says so.
+    let (mut h, asked) = start("");
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(h.query_by_label("Try again").is_none());
+    h.state_mut().look_for_updates();
+    rest(&mut h);
+    h.get_by_label("Try again");
+    h.key_press(egui::Key::Escape);
+    rest(&mut h);
+    h.state_mut().settings.look_for_updates = false;
+    h.state_mut().finish();
+    drop(h);
+    let (_h, asked) = start(NEW);
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "turned off");
 }

@@ -11,15 +11,18 @@ use super::widgets::{close_button, dialog, go_button};
 use super::{ImaiApp, MotionPref, PANELS, ai, grid, learning, score, section};
 use crate::library::StandaloneJpegs;
 use crate::session::SaveMode;
-use crate::settings::{Settings, ThemeSetting};
+use crate::settings::{Files, Settings, ThemeSetting};
 use crate::theme::{self, Palette, UNIT, tokens};
 
 /// What was pressed on the page, done after it is drawn.
+#[allow(clippy::struct_excessive_bools)] // one for each button
 struct Acts {
     motion: MotionPref,
     all_panels: bool,
     choose_home: bool,
     show_keys: bool,
+    burst_choice: bool,
+    updates: bool,
 }
 
 /// The groups of settings, each in a box of its own.
@@ -60,6 +63,13 @@ fn columns(n: usize) -> Vec<Vec<Group>> {
 }
 
 impl ImaiApp {
+    /// Opens Settings. What the windows of the start ask is all there, so they go; those not
+    /// answered come again with the next start.
+    pub(super) fn open_settings(&mut self) {
+        self.hide_start();
+        self.show_settings = true;
+    }
+
     /// The Settings page. Changes work at once, so their effect can be seen; the bar below
     /// writes them down, or takes them back.
     pub(super) fn settings_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -74,6 +84,8 @@ impl ImaiApp {
             all_panels: false,
             choose_home: false,
             show_keys: false,
+            burst_choice: false,
+            updates: false,
         };
         self.settings_header(ui, &p);
         self.settings_bar(ui, &p, &mut s, &mut acts, &before);
@@ -107,6 +119,12 @@ impl ImaiApp {
         }
         if acts.show_keys {
             self.show_cheatsheet = true;
+        }
+        if acts.updates {
+            self.look_for_updates();
+        }
+        if acts.burst_choice {
+            self.open_burst_choice();
         }
         if acts.all_panels {
             s.show_all_panels();
@@ -264,10 +282,13 @@ impl ImaiApp {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = UNIT * 0.75;
                 match group {
-                    Group::Look => Self::look_settings(ui, p, s, acts),
+                    Group::Look => {
+                        Self::look_settings(ui, p, s, acts);
+                        acts.updates = Self::update_settings(ui, p, s);
+                    }
                     Group::Photos => Self::photo_settings(ui, p, s),
                     Group::Saving => Self::saving_settings(ui, p, s, acts),
-                    Group::Culling => Self::culling_settings(ui, p, s),
+                    Group::Culling => Self::culling_settings(ui, p, s, acts),
                     Group::Quality => {
                         score::settings(ui, p, s);
                         Self::peaking_settings(ui, p, s);
@@ -321,18 +342,25 @@ impl ImaiApp {
 
     fn photo_settings(ui: &mut Ui, p: &Palette, s: &mut Settings) {
         section(ui, p, "Photos");
-        ui.label("Photos that exist only as JPEG").on_hover_text(
+        let mut files = s.files();
+        for (f, name, about) in super::start::FILES {
+            ui.radio_value(&mut files, f, name).on_hover_text(about);
+        }
+        s.set_files(files);
+        if files != Files::Jpeg {
+            ui.label("Photos that exist only as JPEG").on_hover_text(
             "Imai culls RAW files. A Z 8 saves pre-capture frames as JPEG only, so these are kept.",
         );
-        ui.horizontal(|ui| {
-            for v in [
-                StandaloneJpegs::All,
-                StandaloneJpegs::PreCaptureOnly,
-                StandaloneJpegs::Off,
-            ] {
-                ui.selectable_value(&mut s.standalone_jpegs, v, v.label());
-            }
-        });
+            ui.horizontal(|ui| {
+                for v in [
+                    StandaloneJpegs::All,
+                    StandaloneJpegs::PreCaptureOnly,
+                    StandaloneJpegs::Off,
+                ] {
+                    ui.selectable_value(&mut s.standalone_jpegs, v, v.label());
+                }
+            });
+        }
         ui.checkbox(&mut s.recursive, "Include subfolders when opening a folder");
         ui.checkbox(
             &mut s.auto_advance,
@@ -370,14 +398,6 @@ impl ImaiApp {
         ui.checkbox(
             &mut s.copy_rejects,
             "Copy rejects too, into a Rejects folder",
-        );
-        ui.checkbox(
-            &mut s.copy_jpegs,
-            "Put the camera's JPEGs in the keepers folder too",
-        )
-        .on_hover_text(
-            "Off: only RAW files, and pre-capture frames, which exist only as JPEG. JPEGs Imai \
-             copied earlier are taken out again with the next save.",
         );
         ui.label(
             RichText::new(
@@ -433,7 +453,7 @@ impl ImaiApp {
         );
     }
 
-    fn culling_settings(ui: &mut Ui, p: &Palette, s: &mut Settings) {
+    fn culling_settings(ui: &mut Ui, p: &Palette, s: &mut Settings, acts: &mut Acts) {
         section(ui, p, "Bursts and suggestions");
         ui.horizontal_wrapped(|ui| {
             ui.label("Cull");
@@ -444,8 +464,8 @@ impl ImaiApp {
                 }
             }
         });
-        ui.checkbox(&mut s.face_grid, super::groups::FACES)
-            .on_hover_text(super::groups::FACES_ABOUT);
+        ui.label("At a burst, show");
+        acts.burst_choice = Self::burst_view_list(ui, &mut s.burst_view);
         ui.checkbox(&mut s.mouse_cull, super::mouse::WORDS)
             .on_hover_text(super::mouse::ABOUT);
         ui.horizontal_wrapped(|ui| {
@@ -594,17 +614,26 @@ impl ImaiApp {
     }
 
     /// Takes the settings into use where they are not simply read.
-    fn apply_settings(&mut self, ctx: &egui::Context, s: Settings, motion: MotionPref) {
+    pub(super) fn apply_settings(&mut self, ctx: &egui::Context, s: Settings, motion: MotionPref) {
         if s.theme != self.settings.theme {
             self.set_theme(ctx, s.theme);
         }
         if motion != self.motion_pref {
             self.set_motion(ctx, motion);
         }
+        let mut again = self
+            .opening
+            .as_ref()
+            .filter(|_| s.files() != self.settings.files())
+            .map(|o| o.root.clone());
         if let Some(v) = &mut self.viewer {
             // Also while photos are still being read: the setting is applied again, with
             // the pre-capture flags, once they all are.
-            if s.standalone_jpegs != self.settings.standalone_jpegs {
+            let only = |s: &Settings| s.files() == Files::Jpeg;
+            if only(&s) != only(&self.settings) {
+                // Other files are the photos now: the folder is opened anew.
+                again = Some(v.lib.root.clone());
+            } else if s.standalone_jpegs != self.settings.standalone_jpegs {
                 v.set_standalone(s.standalone_jpegs);
             }
             if s.cache_mb != self.settings.cache_mb {
@@ -627,6 +656,11 @@ impl ImaiApp {
             }
         }
         self.settings = s;
+        if let Some(root) = again {
+            let page = self.show_settings;
+            self.open_path(root);
+            self.show_settings = page;
+        }
     }
 }
 

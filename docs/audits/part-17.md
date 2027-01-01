@@ -374,3 +374,37 @@ those ahead.
   a face is found or he double-clicks.
 - A folder sorted with an earlier Imai: everything that has a name counts as sorted.
 - The steps to get a key are those of the companies' own pages of December 2026, and may change.
+
+### Views for bursts, RAW or JPEG, and updates (1 January, asked for by the owner)
+
+| Asked for | How |
+| --- | --- |
+| Four views for bursts, chosen at the start with photos | `settings::BurstView`; `viewer/bursts.rs` (before, now, next; the row of faces), `viewer/winner.rs` (the better one stays), `viewer/faces.rs` (all, then a shortlist). Only where a burst of two or more is on screen; the owner chose them from mock-ups of 1 January |
+| The start: keys, AI key, basic settings, bursts | `app/start.rs`, one window after the other. Nothing can be decided behind them |
+| RAW → RAW, RAW → RAW and JPEG, JPEG → JPEG | `settings::Files`; the new `StandaloneJpegs::Only` leaves RAW files out and takes JPEGs beside a RAW as photos |
+| A newer Imai at every start | `imai_id::updates`, `app/updates.rs`. **This departs from rule 6 of CLAUDE.md** (every call opt-in) because the owner asked for it; the switch is shown before the first call |
+
+The raccoon in the window for bursts is a public-domain photo; none of the owner's photos are in Imai.
+
+**Found by the hostile audit of this, and mended**
+
+| Found | Now |
+| --- | --- |
+| **JPEG keepers taken away**: with RAW and JPEG kept, choosing *Cull JPEG* was taken for "no JPEGs beside RAW files", and Imai's copies of them went from the keepers folder. Originals were never touched. Shown by a test before it was mended | They stay (`Settings::set_files`; `choosing_jpegs_takes_no_keeper_away`) |
+| Ctrl+, over the first windows counted as having answered the basic settings, so updates would have been looked for by someone never shown the switch | Put away without an answer |
+| X (reject all) asked for its second press at one pair and took it at another | Asks again at each photo; says *the rest* when some are kept |
+| A burst undone with Ctrl+Z did not open in its view again | It does |
+| *No face to compare* while faces were still being measured; names over each other in the shortlist | In words, and cut to their place |
+| Dragging the edge of the row of faces ran ahead of the pointer | Stays under it |
+
+**Checked**: `tests/bursts.rs`, `tests/files.rs` (every file in, every file out, and the folder byte for byte and time for
+time as it was), `ui.rs` (each window in the smallest size; updates with a pretend list, without internet, skipped and
+turned off), random use with the new keys and buttons, and all views looked at with the owner's photos.
+
+**Risks and what is not tested**
+
+- In a burst, *before, now, next* takes the place of Histogram and Info; they are back at the next single photo.
+- The row of faces and the better one stays cut faces out of the full preview on three workers: on a slow computer a face is
+  blurred for an instant. Not measured on the owner's.
+- Nothing newer than this Imai is published yet, so the look-up has only met the real list in a test with a copy of its form.
+- A folder culled as RAW and as JPEG keeps one record and one keepers folder for both.

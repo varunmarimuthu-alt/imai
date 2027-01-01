@@ -782,7 +782,7 @@ fn showcase_faces() {
     s.keepers_home = Some(settings.path().to_string_lossy().into());
     s.cull_by = Some(imai_app::settings::CullBy::Groups);
     s.burst_gap = *imai_vision::bursts::BURST_GAP_RANGE.end();
-    s.face_grid = true;
+    s.burst_view = Some(imai_app::settings::BurstView::Shortlist);
     let until = |h: &mut Harness<'_, ImaiApp>, done: &dyn Fn(&ImaiApp) -> bool| {
         let t = Instant::now();
         while !done(h.state()) && t.elapsed().as_secs() < 550 {
@@ -1156,4 +1156,91 @@ fn showcase_new_picks() {
         std::thread::sleep(Duration::from_millis(20));
     }
     save(&mut h, "showcase-25-review.png");
+}
+
+/// The windows of the start, and a real burst in each of the views. `IMAI_SHOWCASE_BURSTS` is the
+/// folder.
+#[test]
+#[ignore = "needs a folder of bursts and the models"]
+fn showcase_burst_views() {
+    use imai_app::settings::BurstView;
+    let Some(root) = std::env::var_os("IMAI_SHOWCASE_BURSTS").map(PathBuf::from) else {
+        println!("skipped: IMAI_SHOWCASE_BURSTS is not set");
+        return;
+    };
+    let settings = tempfile::tempdir().unwrap();
+    let options = AppOptions {
+        jpeg_photos: true,
+        reduced_motion: true,
+        ask_first: true,
+        keys: common::with_a_key(),
+        settings_dir: Some(settings.path().to_path_buf()),
+        available_memory: 2 << 30,
+        open: Some(root),
+        ..AppOptions::default()
+    };
+    let mut h = Harness::builder()
+        // A worker may ask for a frame at any time.
+        .with_max_steps(20)
+        .with_size([1360.0, 860.0])
+        .with_pixels_per_point(1.5)
+        .with_theme(egui::Theme::Dark)
+        .wgpu()
+        .build_eframe(move |cc| {
+            imai_app::gpu::install(cc);
+            ImaiApp::new(&cc.egui_ctx, options.clone())
+        });
+    h.input_mut().max_texture_side = Some(8192);
+    let s = &mut h.state_mut().settings;
+    s.keepers_home = Some(settings.path().to_string_lossy().into());
+    s.burst_gap = *imai_vision::bursts::BURST_GAP_RANGE.end();
+    let rest = |h: &mut Harness<'_, ImaiApp>, n: u32| {
+        for _ in 0..n {
+            h.step();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    rest(&mut h, 20);
+    h.get_by_label("Got it").click();
+    rest(&mut h, 20);
+    save(&mut h, "showcase-30-basics.png");
+    h.get_by_label("Next").click();
+    rest(&mut h, 30);
+    save(&mut h, "showcase-31-choice.png");
+    h.get_by_label("Only the filmstrip").click();
+    rest(&mut h, 2);
+    let t = Instant::now();
+    while t.elapsed().as_secs() < 400
+        && !h
+            .state()
+            .viewer
+            .as_ref()
+            .is_some_and(|v| v.ready && v.scores_complete())
+    {
+        rest(&mut h, 2);
+    }
+    let v = h.state_mut().viewer.as_mut().unwrap();
+    let longest = (0..v.len()).max_by_key(|&i| v.analysis.burst_frames(i).len());
+    let burst = v.analysis.burst_frames(longest.unwrap());
+    for (n, view) in [
+        BurstView::Neighbours,
+        BurstView::Ribbon,
+        BurstView::Winner,
+        BurstView::Shortlist,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.state_mut().set_burst_view(view);
+        h.state_mut().viewer.as_mut().unwrap().go(burst[2]);
+        rest(&mut h, 30);
+        if view == BurstView::Shortlist {
+            let v = h.state_mut().viewer.as_mut().unwrap();
+            for i in [0, 2, 3] {
+                v.choose_face(burst[i], Some(true));
+            }
+        }
+        rest(&mut h, 250);
+        save(&mut h, &format!("showcase-{}-view.png", 32 + n));
+    }
 }

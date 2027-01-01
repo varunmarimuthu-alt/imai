@@ -56,6 +56,16 @@ The identification engine and its test tool; the app shows its suggestions in Pa
 
 Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
 
+- **Bursts, looked at your way.** At the start you choose, with pictures, what Imai changes to when you come to a burst:
+  the faces *before, now and next* beside the photo; a *row of faces* with a bar of sharpness for each; two at a time,
+  where *the better one stays* (← → and ↑ for both); or *all faces, then a shortlist* shown large. Single photos keep the
+  filmstrip. W changes the view at any time.
+- **A start in four steps**: the keys, a key for an AI, the basic settings, and the view for bursts. Each comes only until
+  it is answered (the keys until you turn them off); all of it is in Settings too.
+- **RAW or JPEG.** Cull RAW and keep RAW, cull RAW and keep RAW with the camera's JPEG, or cull JPEG and keep JPEG.
+  A folder that holds only the other kind offers to change over.
+- **Told of a newer Imai.** Imai looks for one at every start and offers the installer for download in your browser. Turn it
+  off in the basic settings, or look yourself: Preferences → Check for updates.
 - **Name your picks (Ctrl+N).** After culling, one button names the picks on your computer,
   nothing sent anywhere. The picks of a moment get one name. Sure names can be confirmed all at
   once; for the others choose from up to three guesses (1, 2, 3; Enter takes the first), search

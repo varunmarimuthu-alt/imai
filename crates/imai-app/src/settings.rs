@@ -63,6 +63,34 @@ pub enum CullBy {
     Groups,
 }
 
+/// What is culled, and what the keepers are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Files {
+    /// RAW files, and nothing else is kept.
+    Raw,
+    /// RAW files; the camera's JPEG beside a keeper is kept too.
+    RawAndJpeg,
+    /// JPEGs; RAW files are left out.
+    Jpeg,
+}
+
+/// What Imai changes to when the photo in hand is part of a burst.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BurstView {
+    /// Nothing else: the photo and the filmstrip, as for a single shot.
+    #[default]
+    Filmstrip,
+    /// The faces before, now and next, beside the photo.
+    Neighbours,
+    /// The faces of the burst in a row, instead of the filmstrip.
+    Ribbon,
+    /// Two at a time: the better one stays.
+    Winner,
+    /// All faces at once; those clicked come up large.
+    Shortlist,
+}
+
 /// The saved settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -147,8 +175,14 @@ pub struct Settings {
     pub autopick_mine: bool,
     /// Cull with the mouse: on the photo, a left click picks and a right click rejects.
     pub mouse_cull: bool,
-    /// Each burst opens as a grid of faces, to click those to keep.
-    pub face_grid: bool,
+    /// What a burst is looked at with; `None` until the user has chosen.
+    pub burst_view: Option<BurstView>,
+    /// The basic settings were gone through at the start.
+    pub basics_seen: bool,
+    /// A newer Imai is looked for at every start.
+    pub look_for_updates: bool,
+    /// The newer version the user does not want to hear of.
+    pub update_skipped: Option<String>,
     /// Thin circles around the face and the eye in the Close-up.
     pub face_circles: bool,
     /// Score every photo in the background.
@@ -276,7 +310,10 @@ impl Default for Settings {
             score: true,
             notes_when_done: true,
             finish_by_itself: true,
-            face_grid: false,
+            burst_view: None,
+            basics_seen: false,
+            look_for_updates: true,
+            update_skipped: None,
             face_circles: true,
             score_learns: false,
             graphics_card: true,
@@ -342,6 +379,31 @@ impl Settings {
         self.strip_share = STRIP_SHARE.1;
     }
 
+    /// What is culled, and what the keepers are.
+    pub fn files(&self) -> Files {
+        match (self.standalone_jpegs, self.copy_jpegs) {
+            (StandaloneJpegs::Only, _) => Files::Jpeg,
+            (_, true) => Files::RawAndJpeg,
+            (_, false) => Files::Raw,
+        }
+    }
+
+    /// Changes that.
+    pub fn set_files(&mut self, files: Files) {
+        if files == self.files() {
+            return;
+        }
+        if files == Files::Jpeg {
+            // `copy_jpegs` stays: JPEGs kept with RAW files before are still wanted.
+            self.standalone_jpegs = StandaloneJpegs::Only;
+            return;
+        }
+        self.copy_jpegs = files == Files::RawAndJpeg;
+        if self.standalone_jpegs == StandaloneJpegs::Only {
+            self.standalone_jpegs = StandaloneJpegs::default();
+        }
+    }
+
     /// A panel's state (default if never saved).
     pub fn panel(&self, name: &str) -> PanelState {
         self.panels.get(name).copied().unwrap_or_default()
@@ -403,6 +465,26 @@ mod tests {
         assert_eq!((wild.read_ahead, wild.cache_mb), (8, 256));
         assert_eq!(Settings::from_json(br#"{"read_ahead": 0}"#).read_ahead, 1);
         assert_eq!(Settings::from_json(br#"{"cache_mb": 0}"#).cache_mb, 0);
+    }
+
+    #[test]
+    fn what_is_culled_is_one_choice_of_three() {
+        let mut s = Settings::default();
+        assert_eq!(s.files(), Files::Raw);
+        for f in [
+            Files::Jpeg,
+            Files::RawAndJpeg,
+            Files::Raw,
+            Files::Jpeg,
+            Files::Raw,
+        ] {
+            s.set_files(f);
+            assert_eq!(Settings::from_json(&s.to_json()).files(), f);
+        }
+        assert_eq!(s, Settings::default());
+        s.set_files(Files::RawAndJpeg);
+        s.set_files(Files::Jpeg);
+        assert!(s.copy_jpegs, "those kept with RAW files stay");
     }
 
     #[test]

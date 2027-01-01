@@ -85,7 +85,7 @@ impl ImaiApp {
             Self::quit(ctx);
         }
         if prefs {
-            self.show_settings = true;
+            self.open_settings();
         }
         if help {
             self.show_cheatsheet = !self.show_cheatsheet;
@@ -107,10 +107,8 @@ impl ImaiApp {
                 } else {
                     self.picker = None;
                 }
-            } else if self.close_ask_key() {
-                // The shortcuts come next.
-            } else if self.show_cheatsheet {
-                self.show_cheatsheet = false;
+            } else if self.close_start() {
+                // The next window of the start comes, if there is one.
             } else if self.show_licences {
                 self.show_licences = false;
             } else if self.show_about {
@@ -133,8 +131,6 @@ impl ImaiApp {
                 } else {
                     self.finish.step = None;
                 }
-            } else if self.asks_how_to_cull() {
-                self.set_cull_by(crate::settings::CullBy::All);
             } else if self.progress_open {
                 self.progress_open = false;
             } else if self.notes_open {
@@ -241,7 +237,6 @@ impl ImaiApp {
             || self.autopick_open
             || self.summary.is_some()
             || self.is_asking_to_sort()
-            || self.asks_how_to_cull()
         {
             return;
         }
@@ -260,8 +255,14 @@ impl ImaiApp {
         if self.viewer.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::M)) {
             self.set_mouse_cull(!self.settings.mouse_cull);
         }
+        if self.viewer.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::W)) {
+            self.next_burst_view();
+        }
         let advance = self.settings.auto_advance;
         let Some(v) = &mut self.viewer else { return };
+        if v.shows_winner() {
+            winner_keys(ctx, v);
+        }
         // A key held down repeats: it may step through photos, never decide those it passes.
         ctx.input_mut(|i| {
             i.events.retain(|e| {
@@ -432,5 +433,63 @@ impl ImaiApp {
             v.fit();
         }
         v.peeking = space && self.settings.space_peek;
+    }
+}
+
+/// The keys while two frames of a burst are compared. Those that decide about one photo do
+/// nothing then: the question is which of the two is better.
+fn winner_keys(ctx: &egui::Context, v: &mut crate::viewer::Viewer) {
+    use crate::viewer::winner::Better;
+    // Held down, a key would answer about pairs nobody has seen.
+    let pressed = |mods: Modifiers, key: Key| {
+        ctx.input_mut(|i| {
+            let held = |e: &egui::Event| {
+                matches!(e, egui::Event::Key { key: k, pressed: true, repeat: true, .. } if *k == key)
+            };
+            i.events.retain(|e| !held(e));
+            i.consume_key(mods, key)
+        })
+    };
+    let plain = |key| pressed(Modifiers::NONE, key);
+    let answer = if plain(Key::ArrowLeft) {
+        Some(Better::Left)
+    } else if plain(Key::ArrowRight) {
+        Some(Better::Right)
+    } else if plain(Key::ArrowUp) {
+        Some(Better::Both)
+    } else {
+        None
+    };
+    if let Some(a) = answer {
+        v.better(a);
+        return;
+    }
+    // Ctrl+Z goes on to the last burst once there is no answer to take back.
+    let undo = v.can_go_back_in_winner()
+        && !ctx.input(|i| i.modifiers.shift)
+        && pressed(Modifiers::COMMAND, Key::Z);
+    if plain(Key::Backspace) || undo {
+        v.better_back();
+    }
+    if plain(Key::X) || plain(Key::Delete) {
+        v.none_wins();
+        return;
+    }
+    if plain(Key::Z) {
+        v.toggle_winner_whole();
+    }
+    let mut other = false;
+    for key in [
+        Key::P,
+        Key::U,
+        Key::K,
+        Key::Space,
+        Key::ArrowDown,
+        Key::Enter,
+    ] {
+        other |= plain(key);
+    }
+    if other {
+        v.note = Some("← the left one stays · → the right one is better · ↑ keep both".to_owned());
     }
 }

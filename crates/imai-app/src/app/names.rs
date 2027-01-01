@@ -250,7 +250,7 @@ impl ImaiApp {
                     v.note = Some("Question copied".to_owned());
                 }
             }
-            Some(Act::Settings) => self.show_settings = true,
+            Some(Act::Settings) => self.open_settings(),
             Some(Act::ChooseOutput) => self.choose(crate::picker::Purpose::Save),
             None => {}
         }

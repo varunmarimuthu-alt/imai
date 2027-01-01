@@ -54,6 +54,12 @@ impl Viewer {
                 return;
             }
         }
+        if self.shows_winner() {
+            self.is_hovered = false;
+            if self.winner_view(ui, rect) {
+                return;
+            }
+        }
         if self.view != views::View::Single && self.moment_view(ui, rect, &response) {
             return;
         }

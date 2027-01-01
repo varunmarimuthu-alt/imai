@@ -34,7 +34,9 @@ mod settings;
 mod shortcuts;
 pub mod sorting;
 mod splash;
+mod start;
 mod status;
+pub mod updates;
 mod widgets;
 
 use std::borrow::Cow;
@@ -51,7 +53,7 @@ use egui::{
 use crate::library::StandaloneJpegs;
 use crate::picker::{Picker, Purpose};
 use crate::session::{self, Summary};
-use crate::settings::{Settings, ThemeSetting};
+use crate::settings::{Files, Settings, ThemeSetting};
 use crate::storage::Store;
 use crate::theme::{self, UNIT, tokens};
 use crate::viewer::{NotOpened, Opening, PANELS, Viewer};
@@ -77,8 +79,10 @@ pub struct AppOptions {
     pub models: crate::naming::ModelsFrom,
     /// Where the user's AI keys are kept (tests use a pretend store).
     pub keys: crate::ai::KeysFrom,
-    /// Show the keys at the start, and ask how to cull with the first folder, unless the settings
-    /// say otherwise (not in most tests).
+    /// Where a newer Imai is looked for (tests: nowhere, or a pretend list).
+    pub updates: updates::UpdatesFrom,
+    /// Show the keys at the start and ask what is asked there, unless the settings say otherwise
+    /// (not in most tests).
     pub ask_first: bool,
     /// Greet with the splash while Imai starts (not in most tests).
     pub splash: bool,
@@ -219,6 +223,10 @@ pub struct ImaiApp {
     show_cheatsheet: bool,
     /// The window for the key of an AI, before anything else.
     ask_key: key::AskForKey,
+    /// The windows after it.
+    start: start::Start,
+    /// Looking for a newer Imai.
+    updates: updates::Updates,
     /// The last frame showed how far the reading is, and no photo.
     reading_shown: bool,
     /// The splash, until this long after the first frame.
@@ -282,7 +290,6 @@ pub struct ImaiApp {
     keys: crate::ai::KeysFrom,
     /// The second opinion's part of Settings.
     ai_settings: ai::AiSettings,
-    ask_first: bool,
     /// The same for the second AI.
     ai_backup_settings: ai::AiSettings,
     /// The Progress page is open, and what it was worked out from.
@@ -385,6 +392,8 @@ impl ImaiApp {
             splash: options.splash.then(Splash::default),
             show_cheatsheet: options.ask_first && settings.keys_at_start,
             ask_key: key::AskForKey::No,
+            start: start::Start::default(),
+            updates: updates::Updates::new(options.updates),
             settings,
             store,
             available_memory: options.available_memory,
@@ -414,7 +423,6 @@ impl ImaiApp {
             models: options.models,
             keys: options.keys,
             ai_settings: ai::AiSettings::default(),
-            ask_first: options.ask_first,
             ai_backup_settings: ai::AiSettings::default(),
             learning,
             learning_settings: learning::LearningSettings::default(),
@@ -450,6 +458,10 @@ impl ImaiApp {
         };
         if options.ask_first {
             app.look_for_key();
+            app.start.basics = !app.settings.basics_seen;
+            if app.settings.burst_view.is_none() {
+                app.open_burst_choice();
+            }
         }
         if let Some(dir) = options.open {
             app.open_path(dir);
@@ -565,7 +577,11 @@ impl ImaiApp {
                         viewer.note = Some("Photos taken from the folders inside".to_owned());
                     }
                     self.status = if viewer.is_empty() && viewer.ready {
-                        "No RAW files in this folder.".to_owned()
+                        if self.settings.files() == Files::Jpeg {
+                            "No JPEGs in this folder.".to_owned()
+                        } else {
+                            "No RAW files in this folder.".to_owned()
+                        }
                     } else {
                         String::new()
                     };
@@ -586,15 +602,20 @@ impl ImaiApp {
 
     fn poll_work(&mut self, ctx: &egui::Context) {
         self.poll_opening(ctx);
+        // Before, now and next are in the place of the panels.
+        let neighbours = self.viewer.as_mut().is_some_and(Viewer::neighbours_on);
         let (closeup, histogram) = (
-            self.panel_visible("close-up"),
-            self.panel_visible("histogram"),
+            neighbours || self.panel_visible("close-up"),
+            !neighbours && self.panel_visible("histogram"),
         );
-        let asks = self.asks_how_to_cull();
+        let asks = self.at_start_window();
         if let Some(v) = &mut self.viewer {
             v.mouse_culls = self.settings.mouse_cull;
             v.circles = self.settings.face_circles;
-            v.face_grid = self.settings.face_grid && !asks;
+            // A view that opens by itself waits for the windows of the start.
+            if !asks {
+                v.set_burst_view(self.settings.burst_view.unwrap_or_default());
+            }
             v.can_be_shown = self.settings.score && v.notes.no_finder.is_none();
             let learned = self.tastes.keeper().filter(|_| self.settings.learn_culling);
             v.usual = learned.and_then(|k| k.usual);
@@ -619,7 +640,7 @@ impl ImaiApp {
             if let Some((name, bytes)) = v.analysis_to_save(false) {
                 self.store.save(Some("analysis"), &name, bytes);
             }
-            // One box after the other: not before the question how to cull is answered.
+            // One box after the other: not before those of the start are answered.
             if v.ready
                 && !asks
                 && !v.lib.skipped.is_empty()
@@ -932,24 +953,33 @@ impl ImaiApp {
             .show(ui, |ui| {
                 self.banners(ui, ctx);
                 let mut another = false;
+                let mut change = None;
                 if let Some(v) = &mut self.viewer {
                     if v.is_empty() {
                         ui.vertical_centered(|ui| {
                             ui.add_space(ui.available_height() * 0.4);
-                            ui.label(theme::title("No RAW files in this folder"));
+                            let jpegs = self.settings.files() == Files::Jpeg;
+                            let (want, have) = if jpegs {
+                                ("JPEGs", "RAW files")
+                            } else {
+                                ("RAW files", "JPEGs without a RAW file")
+                            };
+                            let others = session::thousands(v.lib.hidden.len());
+                            ui.label(theme::title(format!("No {want} in this folder")));
+                            let more = !v.lib.hidden.is_empty();
                             ui.label(
-                                RichText::new(if v.lib.hidden.is_empty() {
-                                    "Imai looked in the folders inside it too.".to_owned()
+                                RichText::new(if more {
+                                    format!("It holds {others} {have}.")
                                 } else {
-                                    format!(
-                                        "It holds {} JPEGs without a RAW file. Imai culls RAW \
-                                         files; Settings can show those JPEGs.",
-                                        session::thousands(v.lib.hidden.len())
-                                    )
+                                    "Imai looked in the folders inside it too.".to_owned()
                                 })
                                 .color(p.text2),
                             );
                             ui.add_space(UNIT);
+                            if more && ui.add(go_button(&p, &format!("Cull the {have}"))).clicked()
+                            {
+                                change = Some(if jpegs { Files::Raw } else { Files::Jpeg });
+                            }
                             another = ui.button("Choose another folder…").clicked();
                         });
                     } else {
@@ -958,6 +988,11 @@ impl ImaiApp {
                     }
                 }
                 self.mouse_cull(ctx);
+                if let Some(files) = change {
+                    let mut s = self.settings.clone();
+                    s.set_files(files);
+                    self.apply_settings(ctx, s, self.motion_pref);
+                }
                 if another {
                     self.choose(Purpose::Open);
                 }
@@ -1068,6 +1103,7 @@ impl eframe::App for ImaiApp {
         self.poll_work(&ctx);
         self.poll_to_sort(&ctx);
         self.poll_finish(&ctx);
+        self.poll_updates();
         self.guard_close(&ctx);
         self.handle_shortcuts(&ctx);
         self.menu_bar(ui);
@@ -1099,10 +1135,7 @@ impl eframe::App for ImaiApp {
                 self.central(ui, &ctx);
             }
         }
-        // The key first, then the shortcuts.
-        if !self.draw_ask_key(&ctx) && self.show_cheatsheet {
-            self.cheatsheet(&ctx);
-        }
+        self.draw_start(&ctx);
         if self.show_about {
             self.about_window(&ctx);
         }
@@ -1127,7 +1160,6 @@ impl eframe::App for ImaiApp {
         self.draw_progress(&ctx);
         self.draw_search(&ctx);
         self.draw_sorting(&ctx);
-        self.draw_how_to_cull(&ctx);
         self.draw_passed_over(&ctx);
         self.poll_scores(&ctx);
         self.draw_autopick(&ctx);

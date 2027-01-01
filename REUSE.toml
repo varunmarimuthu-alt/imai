@@ -49,3 +49,11 @@ path = ["crates/imai-id/src/protected_places.csv", "LICENSES/CC-BY-4.0.txt"]
 precedence = "override"
 SPDX-FileCopyrightText = "GeoNames (https://www.geonames.org)"
 SPDX-License-Identifier = "CC-BY-4.0"
+
+# The raccoon of the start window for bursts: raccoon-procyon-lotor.jpg, as handed on by SciPy
+# (scipy.misc.face), made smaller; the soft one is the same photo, blurred.
+[[annotations]]
+path = ["assets/samples/**", "LICENSES/LicenseRef-Public-Domain.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "None, public domain (http://www.public-domain-image.com)"
+SPDX-License-Identifier = "LicenseRef-Public-Domain"

@@ -22,6 +22,7 @@ use crate::pace::Pace;
 use crate::pipeline::{self, Decode, Key, Level, Pipeline};
 use crate::session::{self, Cull, Decision, Filter};
 
+pub mod bursts;
 mod closeup;
 mod cull_log;
 mod develop;
@@ -42,6 +43,7 @@ mod tempo;
 mod textures;
 pub mod views;
 mod way;
+pub mod winner;
 mod zoom;
 
 pub use info::shutter_text;
@@ -173,8 +175,16 @@ pub struct Viewer {
     faces: faces::Faces,
     /// Makes its pictures.
     face_parts: crate::closeup::CloseUp,
-    /// The face grid opens by itself at each burst not decided yet (a setting).
-    pub face_grid: bool,
+    /// What a burst is looked at with (a setting); see [`Self::set_burst_view`].
+    burst_view: crate::settings::BurstView,
+    /// The burst in hand as the filter shows it, and what that was worked out from.
+    burst_shown: bursts::Shown,
+    /// Goes up whenever `order` is worked out again.
+    order_times: u64,
+    /// Where the row of faces is, in photos of the burst.
+    ribbon_at: f32,
+    /// The comparison under way ([`winner`]).
+    winner: winner::Winner,
     /// The face fills the photo area, from photo to photo (D).
     pub face_zoom: bool,
     /// The photo (id) and the place the zoom was last put at for that.
@@ -446,7 +456,11 @@ impl Viewer {
             view_tiles: Vec::new(),
             faces: faces::Faces::default(),
             face_parts,
-            face_grid: false,
+            burst_view: crate::settings::BurstView::default(),
+            burst_shown: bursts::Shown::default(),
+            order_times: 0,
+            ribbon_at: 0.0,
+            winner: winner::Winner::default(),
             face_zoom: false,
             face_zoomed: None,
             flash: None,
@@ -633,6 +647,7 @@ impl Viewer {
             main.extend(end_flagged);
             self.order = main;
             self.order_key = Some(k);
+            self.order_times += 1;
         }
         &self.order
     }
@@ -1080,8 +1095,8 @@ impl Viewer {
 
         self.render_tick(ctx);
         self.analysis_tick(ctx);
-        self.faces_tick();
-        if !self.shows_faces() && !self.reviewing {
+        self.burst_tick();
+        if !self.shows_faces() && !self.reviewing && !self.wants_faces() {
             self.forget_faces();
         }
         // What to decode, most urgent first (pipeline keys are photo ids).

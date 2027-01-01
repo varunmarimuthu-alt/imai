@@ -14,7 +14,7 @@ use egui::Key;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use imai_app::session::Decision;
-use imai_app::settings::CullBy;
+use imai_app::settings::{BurstView, CullBy};
 use imai_app::{AppOptions, ImaiApp};
 
 fn folder() -> tempfile::TempDir {
@@ -206,47 +206,40 @@ fn groups_are_stepped_through() {
 }
 
 #[test]
-fn the_first_folder_asks_how_to_cull_once() {
+fn nothing_is_decided_behind_the_windows_of_the_start() {
     let tmp = folder();
-    for (choice, by) in [("Group by group", CullBy::Groups), ("", CullBy::All)] {
-        let options = AppOptions {
-            jpeg_photos: true,
-            ask_first: true,
-            keys: common::with_a_key(),
-            open: Some(tmp.path().to_path_buf()),
-            ..AppOptions::default()
-        };
-        let mut h = Harness::builder()
-            // A worker may ask for a frame at any time.
-            .with_max_steps(20)
-            .with_size([1280.0, 800.0])
-            .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()));
-        wait_ready(&mut h);
-        h.step();
-        // The keys come first; nothing is decided behind them.
-        assert!(h.query_by_label_contains("How do you want").is_none());
+    let options = AppOptions {
+        jpeg_photos: true,
+        ask_first: true,
+        keys: common::with_a_key(),
+        open: Some(tmp.path().to_path_buf()),
+        ..AppOptions::default()
+    };
+    let mut h = Harness::builder()
+        // A worker may ask for a frame at any time.
+        .with_max_steps(20)
+        .with_size([1280.0, 800.0])
+        .build_eframe(move |cc| ImaiApp::new(&cc.egui_ctx, options.clone()));
+    wait_ready(&mut h);
+    h.step();
+    for next in ["Got it", "All photos", "Next", "All, then a shortlist"] {
         press(&mut h, Key::P);
-        assert_eq!(decisions(&h), "--------");
-        h.get_by_label("Got it").click();
+        press(&mut h, Key::ArrowRight);
+        assert_eq!((decisions(&h), cur(&h)), ("--------".to_owned(), 0));
+        h.get_by_label(next).click();
         h.step();
         h.step();
-        assert!(h.query_by_label("Got it").is_none());
-        assert!(h.query_all_by_label_contains("How do you want").count() > 0);
-        // Nor behind the question.
-        press(&mut h, Key::P);
-        assert_eq!(decisions(&h), "--------");
-        if choice.is_empty() {
-            press(&mut h, Key::Escape);
-        } else {
-            h.get_by_label(choice).click();
-            h.step();
-            h.step();
-        }
-        assert_eq!(h.state().settings.cull_by, Some(by));
-        assert!(h.query_by_label_contains("How do you want").is_none());
-        press(&mut h, Key::P);
-        assert!(decisions(&h).contains('P'));
     }
+    assert!(!h.state().viewer.as_ref().unwrap().shows_faces(), "not yet");
+    h.get_by_label("Use “All, then a shortlist”").click();
+    h.step();
+    h.step();
+    h.step();
+    let s = &h.state().settings;
+    assert_eq!(s.cull_by, Some(CullBy::All));
+    assert_eq!(s.burst_view, Some(BurstView::Shortlist));
+    assert!(s.basics_seen);
+    assert!(h.state().viewer.as_ref().unwrap().shows_faces());
 }
 
 /// `cargo test --test groups -- --ignored --nocapture`: a frame of the window in both ways.

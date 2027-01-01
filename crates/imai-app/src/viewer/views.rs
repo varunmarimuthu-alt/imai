@@ -43,6 +43,11 @@ pub enum View {
         /// Any frame of the burst (index), to find it again.
         burst: usize,
     },
+    /// Two frames of a burst at a time, the better one staying ([`super::winner`]).
+    Winner {
+        /// Any frame of the burst (index), to find it again.
+        burst: usize,
+    },
 }
 
 /// How tiles are zoomed.
@@ -79,12 +84,12 @@ impl Viewer {
             View::Compare { moment: m, .. } | View::Survey { moment: m } => {
                 moment.is_some_and(|x| x != m)
             }
-            View::Burst { burst: b } | View::Faces { burst: b } => {
+            View::Burst { burst: b } | View::Faces { burst: b } | View::Winner { burst: b } => {
                 burst.is_none() || self.analysis.place(b).and_then(|p| p.burst) != burst
             }
             View::Single => false,
         };
-        if left && self.shows_faces() {
+        if left && (self.shows_faces() || self.shows_winner()) {
             self.view = View::Single;
         } else if left {
             self.note = Some(match self.view {
@@ -294,6 +299,7 @@ impl Viewer {
         let shown: std::collections::HashSet<usize> = self.order().iter().copied().collect();
         let frames = match self.view {
             View::Single => return Vec::new(),
+            View::Winner { .. } => return self.winner_photos(),
             View::Compare { .. } => {
                 let pinned = self.pinned();
                 let rest: Vec<usize> = self

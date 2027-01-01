@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The first window, until there is a key: an AI for the animals Imai is not sure of, and how to
+//! A window at the start, until there is a key: an AI for the animals Imai is not sure of, and how to
 //! get a key from Google, `OpenAI` or Claude. Nothing is sent anywhere from here.
 
 use std::sync::Arc;
@@ -108,7 +108,16 @@ impl ImaiApp {
 
     /// One of the windows of the start is open, or about to be.
     pub(super) fn at_start_window(&self) -> bool {
-        self.show_cheatsheet || !matches!(self.ask_key, AskForKey::No)
+        self.show_cheatsheet
+            || !matches!(self.ask_key, AskForKey::No)
+            || self.start.basics
+            || self.start.bursts
+            || self.updates.open
+    }
+
+    /// Whether there is a key is not known yet (tests).
+    pub fn is_looking_for_key(&self) -> bool {
+        matches!(self.ask_key, AskForKey::Looking(..))
     }
 
     /// The window for a key is open (tests).

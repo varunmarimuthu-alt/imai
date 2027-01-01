@@ -81,7 +81,7 @@ impl Viewer {
             .unwrap_or(groups.len().saturating_sub(1))
     }
 
-    fn is_open(&self, i: usize) -> bool {
+    pub(super) fn is_open(&self, i: usize) -> bool {
         let photo = self.lib.photos.get(i);
         photo.is_some_and(|p| self.cull.marks(p).decision.is_none())
     }

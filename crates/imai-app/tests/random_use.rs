@@ -76,9 +76,16 @@ fn choose_output(h: &mut Harness<'_, ImaiApp>, out: &Path) {
     });
 }
 
-const PLAIN: [Key; 43] = [
+const PLAIN: [Key; 50] = [
     Key::T,
     Key::T,
+    Key::W,
+    Key::W,
+    Key::Backspace,
+    Key::ArrowUp,
+    Key::ArrowRight,
+    Key::ArrowLeft,
+    Key::X,
     Key::D,
     Key::Space,
     Key::ArrowDown,
@@ -159,7 +166,12 @@ const SORTING: [&str; 16] = [
     "Finish",
 ];
 /// Buttons pressed when they are there.
-const BUTTONS: [&str; 8] = [
+const BUTTONS: [&str; 13] = [
+    "Next: photo",
+    "Before: photo",
+    "Photo ",
+    "Back",
+    "None  (X)",
     "Pick and reject",
     "Name my picks",
     "Name my picks",

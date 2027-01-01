@@ -89,6 +89,7 @@ pub(crate) fn harness_with(
         open: open.map(Path::to_path_buf),
         models,
         keys: imai_app::ai::KeysFrom(std::sync::Arc::new(imai_app::ai::SessionKeys::default())),
+        updates: imai_app::UpdatesFrom::default(),
         ask_first: false,
     };
     Harness::builder()

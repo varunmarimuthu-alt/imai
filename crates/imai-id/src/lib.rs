@@ -52,6 +52,8 @@ pub mod search;
 pub mod seasons;
 pub mod second;
 pub mod taxonomy;
+#[cfg(feature = "online")]
+pub mod updates;
 pub mod workflow;
 
 pub use engine::{Engine, EngineConfig, Guess, Identification, Status};

@@ -20,6 +20,9 @@ const SIDE: [(&str, f32); 3] = [("close-up", 0.36), ("histogram", 0.20), ("info"
 const SIDE_MIN: f32 = 28.0 * UNIT;
 /// The filmstrip's lowest: thumbnails still recognisable.
 const STRIP_MIN: f32 = 9.0 * UNIT;
+/// The row of faces of a burst is this much higher than the filmstrip, and its lowest.
+const RIBBON: f32 = 2.2;
+const RIBBON_MIN: f32 = 22.0 * UNIT;
 /// A panel's header, and the space below its body.
 const HEADER: f32 = 5.0 * UNIT;
 const FOLDED: f32 = 4.0 * UNIT;
@@ -136,22 +139,35 @@ impl ImaiApp {
         let reduced = self.reduced_motion();
         let Some(v) = &mut self.viewer else { return };
         let window = ui.ctx().content_rect().height();
-        let height = (window * self.settings.strip_share).max(STRIP_MIN).round();
+        let row = v.ribbon_on();
+        let usual = (window * self.settings.strip_share).max(STRIP_MIN);
+        let height = if row {
+            // Larger than thumbnails, or the faces could not be judged.
+            (usual * RIBBON).clamp(RIBBON_MIN, (window * 0.42).max(RIBBON_MIN))
+        } else {
+            usual
+        }
+        .round();
         let shown = egui::Panel::bottom("filmstrip")
             .frame(Frame::new().fill(p.surface))
             .resizable(false)
             .exact_size(height)
             .show(ui, |ui| {
-                if let Some(i) = v.filmstrip(ui, reduced) {
+                if row {
+                    if let Some(i) = v.ribbon(ui, reduced) {
+                        v.go(i);
+                    }
+                } else if let Some(i) = v.filmstrip(ui, reduced) {
                     v.go_aside(i);
                 }
             });
         let r = shown.response.rect;
         let top = Rect::from_min_max(r.left_top(), r.right_top());
         let by = edge(ui, "filmstrip", top, false);
+        // The edge stays under the pointer.
+        let by = if row { by / RIBBON } else { by };
         if by.abs() > 0.0 {
-            self.settings.strip_share =
-                ((height - by) / window).clamp(STRIP_SHARE.0, STRIP_SHARE.2);
+            self.settings.strip_share = ((usual - by) / window).clamp(STRIP_SHARE.0, STRIP_SHARE.2);
         }
     }
 
@@ -160,13 +176,14 @@ impl ImaiApp {
     /// bring it back); the others then share the room.
     pub(super) fn panels(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         self.side_rect = None;
-        let Some(v) = &self.viewer else { return };
         let p = theme::current(ctx);
+        let Some(v) = &mut self.viewer else { return };
+        let neighbours = v.neighbours_on();
         let open: Vec<(&str, f32)> = SIDE
             .into_iter()
             .filter(|(n, _)| self.settings.panel(n).open)
             .collect();
-        if open.is_empty() {
+        if open.is_empty() && !neighbours {
             return;
         }
         let rows = v.info_rows();
@@ -184,6 +201,13 @@ impl ImaiApp {
             .resizable(false)
             .exact_size(width)
             .show(ui, |ui| {
+                if neighbours {
+                    let v = self.viewer.as_mut();
+                    if let Some((v, i)) = v.and_then(|v| v.neighbours_panel(ui).map(|i| (v, i))) {
+                        v.go(i);
+                    }
+                    return;
+                }
                 let area = ui.available_rect_before_wrap();
                 let (heights, mut rows) = self.heights(ui, &open, &rows, area.size());
                 let mut y = area.min.y;

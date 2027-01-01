@@ -107,7 +107,7 @@ impl Viewer {
             "ms_until_shown": self.waits.summary(),
             "by_group": self.by_group,
             "star_by": if self.keeper.is_some() { "you" } else { "sharpness" },
-            "face_grid": self.face_grid,
+            "burst_view": self.burst_view,
             "mouse": self.mouse_culls,
             "undone": self.undone,
             "bursts": self.analysis.bursts(),

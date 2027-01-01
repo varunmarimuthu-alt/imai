@@ -281,6 +281,76 @@ impl Viewer {
         }
     }
 
+    /// The part of photo `i` the Close-up would show in `shape` screen pixels.
+    pub(super) fn ask_look(&self, i: usize, shape: Vec2) -> Option<Ask> {
+        let photo = self.lib.photos.get(i)?;
+        let full = super::views::upright_size(photo).filter(|s| s.min_elem() >= 1.0)?;
+        let (corner, size) = cut_out(full, shape, self.closeup_of(i, full, shape));
+        Some(part_of(photo, full, corner, size, shape))
+    }
+
+    /// The Close-up has photo `i`'s part, or is making it.
+    pub(super) fn has_part(&self, i: usize) -> bool {
+        let Some(id) = self.lib.photos.get(i).map(|p| p.id) else {
+            return false;
+        };
+        self.parts.iter().any(|s| s.ask.id == id)
+            || self.parts_ahead.iter().any(|a| a.id == id)
+            || self.part_asked.as_ref().is_some_and(|a| a.id == id)
+    }
+
+    /// Photo `i` in `pic`, with the same part of it in view, from top to bottom, as the Close-up
+    /// would show in `like` screen pixels: the photo as it is there already, and over it whatever
+    /// was cut out of it in more detail. The painter is clipped to `pic`.
+    pub(super) fn paint_look(&mut self, painter: &egui::Painter, i: usize, pic: Rect, like: Vec2) {
+        let Some(photo) = self.lib.photos.get(i) else {
+            return;
+        };
+        let (id, known) = (photo.id, super::views::upright_size(photo));
+        let whole = self.textures.get((id, Level::Screen));
+        let whole = whole.or_else(|| self.textures.get((id, Level::Thumb)));
+        let full = known
+            .or_else(|| whole.as_ref().map(TextureHandle::resolution_vec2))
+            .filter(|s| s.min_elem() >= 1.0);
+        let painter = painter.with_clip_rect(pic.intersect(painter.clip_rect()));
+        let Some(full) = full else {
+            still_loading(&painter, pic);
+            return;
+        };
+        let look = self.closeup_of(i, full, like);
+        let (corner, size) = cut_out(full, pic.size(), look);
+        let scale = pic.width() / size.x;
+        let img = Rect::from_min_size(pic.min - corner * scale, full * scale);
+        let on = |x: f32, y: f32| img.min + Vec2::new(x, y) * img.size();
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let parts = self.parts.iter().filter(|s| s.ask.id == id);
+        let mut layers: Vec<(TextureHandle, [f32; 4])> =
+            parts.map(|s| (s.texture.clone(), s.area)).collect();
+        layers.extend(self.face_part(id));
+        // The finest on top.
+        let fine =
+            |(t, a): &(TextureHandle, [f32; 4])| t.resolution_vec2().x / (a[2] - a[0]).max(1e-6);
+        layers.sort_by(|a, b| fine(a).total_cmp(&fine(b)));
+        if whole.is_none() && layers.is_empty() {
+            still_loading(&painter, pic);
+            return;
+        }
+        if let Some(t) = whole {
+            painter.image(t.id(), img, uv, Color32::WHITE);
+        }
+        for (t, [x0, y0, x1, y1]) in layers {
+            let at = Rect::from_min_max(on(x0, y0), on(x1, y1));
+            painter.image(t.id(), at, uv, Color32::WHITE);
+        }
+        self.painted.push(id);
+    }
+
+    /// The wheel over faces beside each other: all of them closer, or wider, as the Close-up.
+    pub(super) fn zoom_looks(&mut self, turned: f32) {
+        self.closeup_actual = false;
+        self.closeup_zoom = (self.closeup_zoom * (turned / WHEEL).exp()).clamp(ZOOM.0, ZOOM.1);
+    }
+
     /// Whether the eye is sharp, or else the face, in words, and whether it is a warning.
     fn sharpness_in_words(&self) -> (&'static str, bool) {
         let Some(a) = self.assessed(self.cur) else {
@@ -425,7 +495,9 @@ impl Viewer {
         let cur = self.cur;
         let order = self.order();
         let at = crate::pipeline::position_in(order, cur);
-        let next: Vec<usize> = order.iter().skip(at + 1).take(most).copied().collect();
+        let mut next: Vec<usize> = order.iter().skip(at + 1).take(most).copied().collect();
+        // The one before is beside it; coming along the filmstrip it is there already.
+        next.extend(at.checked_sub(1).and_then(|n| order.get(n)).copied());
         let looks = self.notes.no_finder.is_none();
         let asks: Vec<Ask> = next
             .into_iter()
@@ -684,6 +756,17 @@ impl Viewer {
             }
         }
     }
+}
+
+/// In place of a picture that is not there yet.
+pub(super) fn still_loading(painter: &egui::Painter, pic: Rect) {
+    painter.text(
+        pic.center(),
+        egui::Align2::CENTER_CENTER,
+        "Loading…",
+        egui::FontId::proportional(tokens::SIZE_SMALL),
+        theme::current(painter.ctx()).text2,
+    );
 }
 
 /// Close-ups made ahead while photos are read from a card, which is slow and shared.

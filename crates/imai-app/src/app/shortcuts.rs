@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Every key in one window: when Imai starts (until turned off), with ? or F1, and from Settings.
+//! Every key in one window: first of all when Imai starts (until turned off), with ? or F1, and from Settings.
 
 use egui::{Align2, KeyboardShortcut, RichText, Ui, Vec2};
 
@@ -44,6 +44,7 @@ fn columns(ctx: &egui::Context) -> [Vec<(&'static str, Vec<Row>)>; 3] {
                 "Bursts",
                 vec![
                     t("G", "All photos, or group by group"),
+                    t("W", "Another view of bursts"),
                     t("Page Down  Page Up", "Next / previous group"),
                     t("J", "Go to the best frame in focus"),
                     t("K", "Keep this one, reject the rest"),
@@ -54,6 +55,7 @@ fn columns(ctx: &egui::Context) -> [Vec<(&'static str, Vec<Row>)>; 3] {
                     t("B", "The whole burst"),
                     t("T", "Its faces: click those to keep"),
                     t("Enter", "In the faces: keep, reject the rest"),
+                    t("←  →  ↑", "Two at a time: left, right, both"),
                 ],
             ),
         ],
