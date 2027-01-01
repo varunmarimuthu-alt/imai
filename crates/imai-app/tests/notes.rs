@@ -255,10 +255,14 @@ fn a_photo_behind_the_page_is_not_decided_on() {
     let (_tmp, root) = folder();
     let settings = tempfile::tempdir().unwrap();
     let mut h = open(&root, settings.path());
+    // Else a slow machine has the question at the end of a cull on screen by now, and Escape is
+    // for that.
+    h.state_mut().settings.finish_by_itself = false;
     cull(&mut h);
     let v = h.state_mut().viewer.as_mut().unwrap();
     v.go(0);
     h.state_mut().open_notes();
+    std::thread::sleep(std::time::Duration::from_millis(1700));
     h.step();
     h.key_press(Key::X);
     h.key_press(Key::ArrowRight);
