@@ -547,3 +547,25 @@ closed, the files changed. Afterwards every byte and time on it is as before, an
 
 **Still not tested**: a real reader on Windows ("not ready" is reasoned from what Windows documents, not seen); a card pulled out in the middle of
 Windows writing to the computer's own drive.
+
+#### A third time, by machine (1 January, night; asked for by the owner)
+
+After two readings, the searching was left to machines.
+
+| Attack | Result |
+| --- | --- |
+| Every index, slice and subtraction that could end the program, listed by Clippy's strictest lints; those without an evident guard looked at by hand | Each has its guard |
+| The ten fuzzers of the RAW readers, four minutes each: over 400 million damaged files | No crash |
+| Imai's own files damaged at random, 280 times over (settings, marks, names, learning, notes, measurements, locks, the output's record, sidecars): cut short, zeros, a bit turned, values of the wrong kind, paths leading outside | Imai opens and every page draws; nothing on the card changes; nothing is written outside; no photo in the output is altered |
+| An output drive that runs full | Told; goes on when there is room |
+| 8,000 photos culled from the first to the last | 0.4 s to list them, 32 ms a decision on two cores, 573 MB at the end |
+| The start page and the card's window in the smallest window (960 x 600) | All of it fits |
+
+Mended: one unreadable value in `settings.json` set every choice back, the keepers folder included; now only that one
+(`settings.rs::mended`). Two labels in the card's window stood higher than their buttons.
+
+Left as it is: if a single photo's entry in Imai's own record of marks is altered and the file is otherwise whole, which a
+power cut does not do, that photo is no longer a keeper and its copy is taken out of the output. The original is untouched, as it has to be
+there for the folder to open. A record cut short or emptied is made good from the output's own.
+
+**New**: `imai-app/tests/damaged.rs`, in CI.

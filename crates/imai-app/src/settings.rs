@@ -326,11 +326,30 @@ pub const READ_AHEAD: (u8, u8) = (1, 8);
 pub const CACHE_MB: (u32, u32) = (256, 16_384);
 
 impl Settings {
+    /// What can be read of settings that as a whole cannot: a value that is damaged, or one that
+    /// another version of Imai writes in its own way, loses the user that one choice only.
+    fn mended(bytes: &[u8]) -> Self {
+        let mut good = Self::default();
+        let Ok(serde_json::Value::Object(saved)) = serde_json::from_slice(bytes) else {
+            return good;
+        };
+        for (name, value) in saved {
+            let Ok(mut all) = serde_json::to_value(&good) else {
+                break;
+            };
+            if let Some(o) = all.as_object_mut() {
+                o.insert(name, value);
+            }
+            good = serde_json::from_value(all).unwrap_or(good);
+        }
+        good
+    }
+
     /// Parses saved settings; anything missing or unreadable falls back to the defaults.
     pub fn from_json(bytes: &[u8]) -> Self {
         let mut s: Self = serde_json::from_slice(bytes).unwrap_or_else(|e| {
-            tracing::warn!(op = "load_settings", error = %e, "settings unreadable; using defaults");
-            Self::default()
+            tracing::warn!(op = "load_settings", error = %e, "settings damaged; keeping what can be read");
+            Self::mended(bytes)
         });
         s.ai.mend();
         for (share, (least, usual, most)) in [
@@ -448,6 +467,12 @@ mod tests {
         assert_eq!(partial.read_ahead, 2);
         assert!(partial.auto_advance);
         assert_eq!(Settings::from_json(b"not json"), Settings::default());
+        // One choice that cannot be read does not take the others with it.
+        let odd =
+            br#"{"read_ahead": 2, "theme": "Sepia", "keepers_home": "D:\\K", "strip_share": []}"#;
+        let odd = Settings::from_json(odd);
+        assert_eq!((odd.read_ahead, odd.theme), (2, ThemeSetting::System));
+        assert_eq!(odd.keepers_home.as_deref(), Some("D:\\K"));
         // Out-of-range values (hand-edited or damaged) come back within Settings' choices.
         let wild = Settings::from_json(br#"{"read_ahead": 255, "cache_mb": 1}"#);
         assert_eq!((wild.read_ahead, wild.cache_mb), (8, 256));

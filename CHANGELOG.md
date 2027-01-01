@@ -73,6 +73,8 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   a keepers folder of its own, and a card put in again finds its marks.
 - **A card can be taken out and put back.** What could not be read or copied meanwhile is, once it is back; another card in
   its place is not taken for it.
+- **Damaged settings cost one choice, not all of them.** A value Imai cannot read goes back to what it was at first;
+  your keepers folder and the rest stay.
 - **Importing and backing up are gone.** Backing up is left to you; copy the card where you like and cull that folder.
 - **Fixed:** keys pressed, or clicks beside it with mouse culling on, while a box lay over the photo could decide the photo
   behind it.

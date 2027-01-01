@@ -137,6 +137,10 @@ impl ImaiApp {
         let (mut begin, mut other, mut folder, mut home, mut close) =
             (false, false, false, false, false);
         let open = dialog(ctx, TITLE, &icon, |ui| {
+            // Words stand level with the buttons after them.
+            let line = ui.text_style_height(&egui::TextStyle::Button);
+            let tall = line + 2.0 * ui.spacing().button_padding.y;
+            ui.spacing_mut().interact_size.y = tall.max(ui.spacing().interact_size.y);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("The card").strong());
                 other = ui.button("Another card…").clicked();

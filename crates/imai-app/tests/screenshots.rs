@@ -1175,6 +1175,7 @@ fn showcase_burst_views() {
         }
     };
     rest(&mut h, 20);
+    save(&mut h, "showcase-29-keys.png");
     h.get_by_label("Got it").click();
     rest(&mut h, 20);
     save(&mut h, "showcase-30-basics.png");
@@ -1235,4 +1236,39 @@ fn showcase_burst_views() {
         rest(&mut h, 60);
         save(&mut h, &format!("showcase-{}-view.png", 32 + n));
     }
+}
+
+/// The first page, and the question before a card is culled, large.
+#[test]
+#[ignore = "needs a GPU or a software Vulkan driver"]
+fn showcase_start() {
+    let mut h = Harness::builder()
+        .with_max_steps(20)
+        .with_size([1360.0, 860.0])
+        .with_pixels_per_point(1.5)
+        .with_theme(egui::Theme::Dark)
+        .wgpu()
+        .build_eframe(move |cc| {
+            imai_app::gpu::install(cc);
+            let options = AppOptions {
+                reduced_motion: true,
+                available_memory: 2 << 30,
+                ..AppOptions::default()
+            };
+            ImaiApp::new(&cc.egui_ctx, options)
+        });
+    h.run_steps(5);
+    save(&mut h, "showcase-27-start.png");
+    // As it is called on Windows.
+    h.state_mut().card_found(Some(PathBuf::from(r"E:\")));
+    h.state_mut().cull_from_card();
+    h.run_steps(5);
+    save(&mut h, "showcase-28-card.png");
+    // In the smallest window.
+    h.set_size(egui::vec2(960.0, 600.0));
+    h.run_steps(5);
+    save(&mut h, "showcase-28-card-small.png");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(5);
+    save(&mut h, "showcase-27-start-small.png");
 }
