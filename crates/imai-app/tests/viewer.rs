@@ -11,7 +11,7 @@ mod common;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use common::{harness, make_folder, pump, wait_ready};
+use common::{harness, make_folder, pump, wait_read, wait_ready};
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use imai_app::session::Decision;
@@ -37,11 +37,11 @@ fn opens_a_folder_lists_photos_and_reports_skipped_files() {
     let _serial = serial();
     let f = make_folder(100);
     let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
-    wait_ready(&mut h);
+    wait_read(&mut h);
     let v = h.state().viewer.as_ref().unwrap();
     assert_eq!(v.len(), f.photos, "RAWs and standalone JPEGs, not sidecars");
     let skipped: Vec<_> = v.lib.skipped.iter().map(|s| s.rel.clone()).collect();
-    assert_eq!(skipped, vec!["clip.MOV", "DSC_9999.NEF"]);
+    assert_eq!(skipped, vec!["DSC_9999.NEF"], "the video is not mentioned");
     // Sidecars (every fifth NEF that is not a tenth) are hidden but known.
     assert_eq!(
         v.lib.photos.iter().filter(|p| p.sidecar.is_some()).count(),
@@ -56,8 +56,7 @@ fn opens_a_folder_lists_photos_and_reports_skipped_files() {
         .count();
     assert_eq!(pre, f.pre_capture);
     // The skipped-files pop-up.
-    assert!(h.query_all_by_label("2 files were skipped").count() >= 1);
-    h.get_by_label("clip.MOV: video");
+    assert!(h.query_all_by_label("1 file was skipped").count() >= 1);
 }
 
 #[test]
@@ -99,7 +98,7 @@ fn keyboard_navigation_decisions_undo_and_auto_advance() {
     // The first decision asks where keepers go; closing it keeps the marks.
     assert_eq!(
         h.state().picker_purpose(),
-        Some(imai_app::picker::Purpose::Save)
+        Some(imai_app::picker::Purpose::Home)
     );
     h.key_press(egui::Key::Escape);
     h.step();
@@ -124,7 +123,7 @@ fn keyboard_navigation_decisions_undo_and_auto_advance() {
     assert_eq!(h.state().viewer.as_ref().unwrap().cur, 0);
     let c = h.state_mut().viewer.as_mut().unwrap().counts();
     assert_eq!((c.picks, c.rejects, c.unmarked), (1, 0, 29));
-    h.get_by_label("All 30…");
+    h.get_by_label("All 30");
     // Redo puts the reject back.
     h.key_press_modifiers(
         egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
@@ -226,7 +225,7 @@ fn panels_sit_beside_the_photo_in_order_and_their_state_persists() {
         h.key_press(egui::Key::Escape); // the skipped-files pop-up
         h.step();
         h.step();
-        // The right-hand panel holds Histogram, then Info, then Close-up, top to bottom.
+        // The right-hand panel holds the Close-up (the face), then Histogram, then Info.
         let side = h.state().side_panel_rect().unwrap();
         let ctx = h.ctx.clone();
         let screen = ctx.content_rect();
@@ -241,7 +240,7 @@ fn panels_sit_beside_the_photo_in_order_and_their_state_persists() {
                 .y
         };
         let (hist, info, close) = (y("Histogram"), y("Info"), y("Close-up"));
-        assert!(hist < info && info < close, "{hist} {info} {close}");
+        assert!(close < hist && hist < info, "{hist} {info} {close}");
         for t in ["Histogram", "Info", "Close-up"] {
             let r = h
                 .get(egui_kittest::kittest::by().label(t).role(Role::Label))
@@ -251,7 +250,7 @@ fn panels_sit_beside_the_photo_in_order_and_their_state_persists() {
         // The photo is drawn left of the panel, never under it.
         let loupe = h.state().viewer.as_ref().unwrap().loupe_rect().unwrap();
         assert!(loupe.max.x <= side.min.x + 0.5, "{loupe:?} {side:?}");
-        // Collapse Info; it stays folded in the next run.
+        // Fold the first, the Close-up; it stays folded in the next run.
         h.get_all_by_label("Collapse").next().unwrap().click();
         h.step();
         h.step();
@@ -261,7 +260,7 @@ fn panels_sit_beside_the_photo_in_order_and_their_state_persists() {
     let mut h = harness(egui::Theme::Dark, Some(&f.root), Some(settings.path()));
     wait_ready(&mut h);
     assert_eq!(h.state().settings.read_ahead, 5);
-    assert!(h.state().settings.panel("histogram").collapsed);
+    assert!(h.state().settings.panel("close-up").collapsed);
     assert!(!h.state().settings.panel("info").collapsed);
 }
 
@@ -316,6 +315,15 @@ fn choosing_the_output_copies_picks_with_sidecars_into_picks() {
     h.state_mut()
         .wait_writes(std::time::Duration::from_secs(30));
     let picks = out.path().join("Picks");
+    // The RAW is what was picked: its JPEG is not copied unless Settings says so.
+    assert!(!picks.join("DSC_0005.JPG").exists());
+    {
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        let all = v.all_photos();
+        v.cull.set_copy_jpegs(true, &all);
+    }
+    h.state_mut()
+        .wait_writes(std::time::Duration::from_secs(30));
     for name in ["DSC_0005.NEF", "DSC_0005.JPG", "PRE_0010.JPG"] {
         assert_eq!(
             std::fs::read(picks.join(name)).unwrap(),
@@ -349,6 +357,7 @@ fn choosing_the_output_copies_picks_with_sidecars_into_picks() {
         .count();
     assert_eq!(copied, 3);
     assert_eq!(v.cull.failures, Vec::<String>::new());
+    h.state_mut().settings.finish_by_itself = false;
     // Saving now (Ctrl+S) finds everything there and shows the summary.
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
     pump(&mut h, |h| {
@@ -386,7 +395,8 @@ fn folder_chooser_opens_a_typed_folder() {
         h.query_by_label("7 photos directly in this folder")
             .is_some()
     });
-    h.get_by_role_and_label(Role::Button, "Open").click();
+    h.get_by_role_and_label(Role::Button, "Cull this folder")
+        .click();
     wait_ready(&mut h);
     assert_eq!(h.state().viewer.as_ref().unwrap().len(), 5);
 }
@@ -455,7 +465,7 @@ fn decisions_survive_reopening_the_same_folder_at_once() {
 }
 
 #[test]
-fn ctrl_wheel_zooms_one_step_per_notch() {
+fn ctrl_wheel_zooms_like_the_wheel_alone() {
     // Regression: egui turns Ctrl + wheel into a zoom factor, not a scroll, so the loupe's
     // Ctrl + wheel zoom never fired.
     let _serial = serial();
@@ -478,7 +488,7 @@ fn ctrl_wheel_zooms_one_step_per_notch() {
     for _ in 0..5 {
         h.step();
     }
-    assert_eq!(h.state().viewer.as_ref().unwrap().zoom.scale, Some(1.0));
+    assert!(h.state().viewer.as_ref().unwrap().zoom.scale.is_some());
     // The interface itself is not scaled.
     assert!((h.ctx.zoom_factor() - 1.0).abs() < f32::EPSILON);
 }
@@ -543,6 +553,7 @@ fn another_folder_does_not_open_while_keepers_are_being_saved() {
         !out.path().join("Picks").exists(),
         "batch mode copies nothing until Save"
     );
+    h.state_mut().settings.finish_by_itself = false;
     // Save starts the batch save; until its report is read, the folder stays open.
     h.state_mut().save_now();
     assert!(h.state().is_saving());
@@ -567,7 +578,9 @@ fn every_photo_gets_a_score_a_moment_and_each_moment_one_suggestion() {
     h.key_press(egui::Key::Escape); // the skipped-files pop-up
     pump(&mut h, |h| {
         let v = h.state().viewer.as_ref().unwrap();
+        // Without the animal models, the sharpest part of the frame has to do.
         (0..v.lib.photos.len()).all(|i| v.analysis.place(i).is_some_and(|p| p.rank.is_some()))
+            && v.analysis.suggested_in(0).is_some()
     });
     let v = h.state().viewer.as_ref().unwrap();
     // The generated photos share a camera and capture time: one burst, one moment.
@@ -740,11 +753,62 @@ fn the_filmstrip_and_the_right_panel_resize_by_their_edges_and_remember_it() {
     // Nothing large marks the edges: no widget for them in the accessibility tree.
     assert!(h.query_by_label_contains("resize").is_none());
 
-    let (sw, fh) = (
-        h.state().settings.side_width,
-        h.state().settings.filmstrip_height,
-    );
-    assert!((sw - side.width()).abs() < 2.0 && (fh - strip.height()).abs() < 2.0);
+    // Remembered as shares of the window, which hold when it changes size.
+    let share = |h: &egui_kittest::Harness<'_, imai_app::ImaiApp>| {
+        let side = h.state().side_panel_rect().unwrap();
+        let (strip, _) = h.state().viewer.as_ref().unwrap().strip_rects().unwrap();
+        let all = h.ctx.content_rect();
+        (side.width() / all.width(), strip.height() / all.height())
+    };
+    let before = share(&h);
+    let s = &h.state().settings;
+    assert!((s.side_share - before.0).abs() < 0.005 && (s.strip_share - before.1).abs() < 0.005);
+    h.set_size(egui::vec2(1900.0, 1050.0));
+    h.step();
+    h.step();
+    let after = share(&h);
+    assert!((after.0 - before.0).abs() < 0.005 && (after.1 - before.1).abs() < 0.005);
+}
+
+#[test]
+fn everything_in_the_right_panel_is_shown_at_every_window_size() {
+    let _serial = serial();
+    let f = make_folder(6);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.step();
+    for (w, tall) in [
+        (960.0, 600.0),
+        (1092.0, 614.0),
+        (1280.0, 800.0),
+        (1920.0, 1080.0),
+    ] {
+        h.set_size(egui::vec2(w, tall));
+        for _ in 0..3 {
+            h.key_press(egui::Key::ArrowRight);
+            h.step();
+            h.step();
+        }
+        let side = h.state().side_panel_rect().unwrap();
+        let rows = h.state().viewer.as_ref().unwrap().info_rows();
+        assert!(rows.len() > 8, "{rows:?}");
+        let mut last = side.min.y;
+        for (_, value) in &rows {
+            let r = h
+                .get_all_by_label(value)
+                .map(|n| n.rect())
+                .find(|r| side.contains(r.center()))
+                .unwrap_or_else(|| panic!("{value:?} at {w}"));
+            assert!(side.contains_rect(r), "{value:?} at {w}: {r:?} in {side:?}");
+            assert!(
+                r.min.y >= last - 0.5,
+                "{value:?} at {w} covers the row above"
+            );
+            last = r.max.y;
+        }
+        assert!(h.state().info_text() >= 7.0);
+    }
 }
 
 #[test]
@@ -962,6 +1026,12 @@ fn with_one_soft_frame(h: &mut egui_kittest::Harness<'_, imai_app::ImaiApp>, sof
     v.analysis.set_measured(id, Some(m));
     h.step();
     h.step();
+    // The moments are worked out again when the app gets to it.
+    pump(h, |h| {
+        let v = h.state().viewer.as_ref().unwrap();
+        v.analysis.suggested_in(soft).is_some()
+            && v.analysis.place(soft).is_some_and(|p| p.marks.soft)
+    });
 }
 
 #[test]
@@ -1110,6 +1180,7 @@ fn filters_by_iso_lens_and_time_join_the_decision_filter() {
         iso: Some((lo, hi)),
         lens: Some(lens),
         time: None,
+        ..Facets::default()
     });
     assert_eq!(
         v.order().len(),

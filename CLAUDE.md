@@ -3,9 +3,9 @@
 # CLAUDE.md: standing rules for every session
 
 Imai 2 is a Rust rewrite of Imai, a GPL-3.0-or-later RAW culling app for wildlife photographers,
-for every desktop platform. Windows and Linux are built and tested now; macOS is set aside
-for the moment, but nothing may depend on one operating system except behind a `cfg` with an
-equivalent for the others, so it can return. These rules hold for every session and every
+for Windows only for now (the owner, 2026-12-28): only Windows is built and released. The code is
+still tested on Linux, and macOS is set aside, but nothing may depend on one operating system except behind a `cfg` with an
+equivalent for the others, so they can return. These rules hold for every session and every
 part. If a task seems to need breaking one, stop and ask the owner.
 
 ## Data safety (never negotiable)
@@ -24,6 +24,9 @@ part. If a task seems to need breaking one, stop and ask the owner.
    4): a file Imai created and recorded with its hash may be replaced or removed through
    `GuardedWriter::replace_own` / `remove_own`, and only while it still has that hash. Photos
    copied from the card, and any file Imai did not create, are never overwritten or removed.
+   Sorting into species folders may also move Imai's own copy inside the output folder
+   (approved by the owner on 2026-12-25), only through `GuardedWriter::move_own`: never over an
+   existing file, never anything in the input, and not when the user has worked on the photo.
 
 ## Responsiveness and privacy
 

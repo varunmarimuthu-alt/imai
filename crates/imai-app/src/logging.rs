@@ -7,7 +7,7 @@
 //! - macOS: `~/Library/Logs/Imai`
 //! - Linux: `$XDG_STATE_HOME/imai/logs`, else `~/.local/state/imai/logs`
 //!
-//! Two logs, both rolling daily, written on a background thread
+//! Three logs, all rolling daily, written on a background thread
 //! (`tracing_appender::non_blocking`), never on the UI thread:
 //!
 //! - `imai.YYYY-MM-DD.log`: everything at the `IMAI_LOG` level (default `info`), for reading.
@@ -16,7 +16,10 @@
 //!   start line per run with the version and system. Meant for improving Imai: each line says
 //!   what failed and on what (see docs/LOGGING.md for the fields). The last 90 days are kept.
 //!
-//! Neither log leaves the computer. File names appear, never full paths or GPS positions.
+//! - `culling.YYYY-MM-DD.jsonl`: what Imai thought of each photo next to what the user decided,
+//!   and how long things took, one JSON object per line. The last 90 days are kept.
+//!
+//! No log leaves the computer. File names appear, never full paths or GPS positions.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -71,6 +74,24 @@ fn absolute(var: Option<OsString>) -> Option<PathBuf> {
 /// Targets kept in the error log at `info` level: the start line of each run.
 pub const SESSION_TARGET: &str = "imai::session";
 
+/// Lines for the culling log; each message is one JSON object.
+pub const CULL_TARGET: &str = imai_id::CULL_LOG;
+
+/// Only the culling log's lines, as they are.
+fn cull_layer<S, W>(writer: W) -> impl Layer<S>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    W: for<'w> tracing_subscriber::fmt::MakeWriter<'w> + Send + Sync + 'static,
+{
+    tracing_subscriber::fmt::layer()
+        .without_time()
+        .with_level(false)
+        .with_target(false)
+        .with_ansi(false)
+        .with_writer(writer)
+        .with_filter(EnvFilter::new(format!("off,{CULL_TARGET}=info")))
+}
+
 /// The error log's filter: warnings and errors from Imai and its libraries, and the session
 /// start line.
 fn error_filter() -> EnvFilter {
@@ -117,7 +138,14 @@ pub fn init() -> Vec<WorkerGuard> {
 
 /// [`init`] with the folder given: `None` logs to standard error only.
 pub fn init_in(dir: Option<PathBuf>) -> Vec<WorkerGuard> {
-    let filter = || EnvFilter::try_from_env("IMAI_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = || {
+        let f = EnvFilter::try_from_env("IMAI_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+        // A line for each photo belongs in its own log.
+        match format!("{CULL_TARGET}=off").parse() {
+            Ok(d) => f.add_directive(d),
+            Err(_) => f,
+        }
+    };
     let stderr = || {
         tracing_subscriber::fmt::layer()
             .with_writer(std::io::stderr)
@@ -127,14 +155,15 @@ pub fn init_in(dir: Option<PathBuf>) -> Vec<WorkerGuard> {
     let files = dir.and_then(|dir| {
         let main = rolling(&dir, "imai", "log", 14)?;
         let errors = rolling(&dir, "errors", "jsonl", 90)?;
+        let culling = rolling(&dir, "culling", "jsonl", 90)?;
         Some((
-            dir,
+            tracing_appender::non_blocking(culling),
             tracing_appender::non_blocking(main),
             tracing_appender::non_blocking(errors),
         ))
     });
 
-    if let Some((_dir, (main, main_guard), (errors, errors_guard))) = files {
+    if let Some(((culling, culling_guard), (main, main_guard), (errors, errors_guard))) = files {
         let file_layer = tracing_subscriber::fmt::layer()
             .with_ansi(false)
             .with_writer(main)
@@ -143,16 +172,60 @@ pub fn init_in(dir: Option<PathBuf>) -> Vec<WorkerGuard> {
             .with(stderr())
             .with(file_layer)
             .with(error_layer(errors))
+            .with(cull_layer(culling))
             .try_init();
         // Not the folder itself: its path names the user (docs/LOGGING.md).
         tracing::info!("logging to the app log folder");
         log_session_start();
-        vec![main_guard, errors_guard]
+        log_panics();
+        vec![main_guard, errors_guard, culling_guard]
     } else {
         let _ = tracing_subscriber::registry().with(stderr()).try_init();
         tracing::warn!("no usable log folder; logging to standard error only");
         Vec::new()
     }
+}
+
+/// Does `work` on one photo for a background worker. If it panics (a damaged file, a library's
+/// mistake) the photo is given up, not the worker, which would leave every photo after it waiting.
+pub fn unharmed<T>(
+    op: &'static str,
+    path: &std::path::Path,
+    work: impl FnOnce() -> T,
+) -> Option<T> {
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    if r.is_err() {
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        tracing::error!(op, file = %file, "stopped unexpectedly on this photo; going on");
+    }
+    r.ok()
+}
+
+/// Puts a crash in the error log too: the window program has no console to say it on.
+fn log_panics() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info.payload();
+        let what = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("no message");
+        let place = info.location().map(|l| {
+            // The source file's name, not where it was built.
+            let file = l.file().rsplit(['/', '\\']).next().unwrap_or_default();
+            format!("{file}:{}", l.line())
+        });
+        let thread = std::thread::current();
+        tracing::error!(
+            op = "panic",
+            error = %what,
+            place = place.as_deref().unwrap_or("unknown"),
+            thread = thread.name().unwrap_or("unnamed"),
+            "Imai stopped on a fault of its own"
+        );
+        usual(info);
+    }));
 }
 
 /// The first line of each run in the error log: what is running, where.
@@ -208,6 +281,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_culling_log_holds_its_lines_as_they_are_and_no_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("culling");
+        let file = std::sync::Arc::new(std::fs::File::create(&path).unwrap());
+        let subscriber = tracing_subscriber::registry().with(cull_layer(file));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::error!("something else");
+            let line = serde_json::json!({"op": "photo", "file": "DSC \"1\".NEF"});
+            tracing::info!(target: CULL_TARGET, "{line}");
+        });
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        let v: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
+        assert_eq!(v["file"], "DSC \"1\".NEF");
+    }
+
     /// The error log keeps warnings, errors and the start line, as JSON with their fields,
     /// and drops ordinary info lines.
     #[test]
@@ -251,5 +341,12 @@ mod tests {
         assert_eq!(lines[1]["op"], "decode_preview");
         assert_eq!(lines[1]["camera"], "NIKON Z 8");
         assert!(lines[1]["timestamp"].is_string());
+    }
+
+    #[test]
+    fn one_photo_that_breaks_a_worker_is_given_up_not_the_worker() {
+        let p = std::path::Path::new("/somewhere/DSC_1.NEF");
+        assert!(super::unharmed("test", p, || -> u32 { panic!("damaged") }).is_none());
+        assert_eq!(super::unharmed("test", p, || 7), Some(7));
     }
 }

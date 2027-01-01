@@ -273,6 +273,30 @@ fn grid_i8(n: u8) -> i8 {
     v
 }
 
+/// `text` laid out in `width`: as large as small text gets, and smaller (down to [`TINY`]) while
+/// it takes more than `lines` lines. For [`egui::Label::new`], which then does not do it again.
+pub fn fitted(
+    ui: &egui::Ui,
+    text: &str,
+    width: f32,
+    lines: usize,
+    colour: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    ui.ctx().fonts_mut(|f| {
+        let mut size = tokens::SIZE_SMALL;
+        loop {
+            let g = f.layout(text.to_owned(), FontId::proportional(size), colour, width);
+            if size <= TINY || g.rows.len() <= lines {
+                return g;
+            }
+            size -= 0.5;
+        }
+    })
+}
+
+/// The smallest text, where there is no room for more.
+const TINY: f32 = 8.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;

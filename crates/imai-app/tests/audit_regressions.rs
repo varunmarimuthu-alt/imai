@@ -153,7 +153,9 @@ fn a4_pending_stuck_after_switching_output() {
         .unwrap()
         .mark_shown(Edit::Decide(Some(Decision::Pick)));
     h.state_mut().start_save(&ctx, &b);
-    h.state_mut().wait_writes(Duration::from_secs(20));
+    // Two hundred copies, each forced to the disk: a slow disk needs its time. It returns as
+    // soon as nothing is left, so only a count that is truly stuck waits this long.
+    h.state_mut().wait_writes(Duration::from_mins(2));
     for _ in 0..5 {
         h.step();
     }

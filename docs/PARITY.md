@@ -17,7 +17,7 @@ README's culling features, and where it is in Imai 2 (keys as in 1.x unless note
 | Progress saved; reopening resumes at the first undecided frame | Same | `decisions_survive_reopening_the_same_folder_at_once` |
 | Bursts within 1 s (adjustable), two bodies kept apart | 0.7 s by default (adjustable); bodies kept apart even when interleaved; pre-capture joins | `crates/imai-vision/tests/moments.rs` |
 | Burst view (B) | B: the whole burst, moment by moment | `compare_pins_…_show_them_all` |
-| Sharpness at the focus point, or the sharpest part; % of the burst's best, ★ on the best | Score per camera, % of the moment's best in Info and Compare; amber "Suggested" | `analysis.rs`, `every_photo_gets_a_score_…` |
+| Sharpness at the focus point, or the sharpest part; % of the burst's best, ★ on the best | Score per camera, % of the moment's best in Info and Compare; amber "Best focus" | `analysis.rs`, `every_photo_gets_a_score_…` |
 | J sharpest; K keep current, reject rest | Same, per moment | `j_jumps_…_k_keeps_it_…` |
 | Compare (C): sharpest pinned, step through the rest, synced zoom, closes at the next burst; Shift+C, Shift+P / Shift+X | Same, per moment | `compare_pins_…` |
 | Survey (V): 2–4 frames, Z zooms each to its own focus point | V: the whole moment, Z each to its own focus point | same |
@@ -28,7 +28,7 @@ README's culling features, and where it is in Imai 2 (keys as in 1.x unless note
 | RAW histogram and clipping view (H), per-channel clipped % | Histogram panel (Shift+H) from the RAW data, clipping view on H | Part 3, `gpu_overlays` |
 | First pass: keeper ◆ and soft ≈; optional reject + move to the end; Ctrl+Shift+A | Same (suggested amber, "Soft"); never copied until confirmed | `the_first_pass_puts_soft_frames_last_…` |
 | Last pass (Ctrl+L): softer duplicate picks, soft picks, blown, undecided; optional move to end | Same; dashed red in the filmstrip | `the_last_pass_flags_…` |
-| Card import (Ctrl+I) with backup, renaming, date folders, verify | Same (Part 4) | `tests/import.rs` |
+| Card import (Ctrl+I) with backup, renaming, date folders, verify | Left out (the owner, 1 January 2027): backing up is the user's own business. Ctrl+I culls straight from the card | `tests/windows.rs` |
 | Card cache: RAWs copied to a fast disk while culling from a card | Different by design: each card file is read once into memory and shared by every reader (Part 3), cleared when the card is pulled | `a_card_file_is_read_once_for_every_reader` |
 | Filmstrip boxes: green picked, red rejected, dashed red flagged, amber current | Green, red, dashed red; the current photo in the accent colour, amber for the suggested frame | screenshots |
 | Zoom: F fit, Ctrl+1/2/3 | Same | `imai_1_keys_…` |

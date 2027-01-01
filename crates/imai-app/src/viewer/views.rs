@@ -11,6 +11,7 @@ use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use imai_cull::book::{Decision, Edit};
 
 use super::Viewer;
+use super::keep::Suggestion;
 use crate::pipeline::{Key, Level};
 use crate::session;
 use crate::theme::{self, UNIT, tokens};
@@ -35,6 +36,16 @@ pub enum View {
     },
     /// Burst view (B): every frame of a burst, its moments marked.
     Burst {
+        /// Any frame of the burst (index), to find it again.
+        burst: usize,
+    },
+    /// The face grid (T): the animal's face in every frame of a burst, to click those to keep.
+    Faces {
+        /// Any frame of the burst (index), to find it again.
+        burst: usize,
+    },
+    /// Two frames of a burst at a time, the better one staying ([`super::winner`]).
+    Winner {
         /// Any frame of the burst (index), to find it again.
         burst: usize,
     },
@@ -63,6 +74,7 @@ impl Viewer {
         let ready = self.ready;
         let cur = self.cur;
         let gap = self.burst_gap;
+        self.focus_tick(ctx);
         self.analysis.tick(&self.lib.photos, ready, cur, gap);
         if self.analysis.pending() {
             ctx.request_repaint_after(Duration::from_millis(220));
@@ -73,12 +85,14 @@ impl Viewer {
             View::Compare { moment: m, .. } | View::Survey { moment: m } => {
                 moment.is_some_and(|x| x != m)
             }
-            View::Burst { burst: b } => {
+            View::Burst { burst: b } | View::Faces { burst: b } | View::Winner { burst: b } => {
                 burst.is_none() || self.analysis.place(b).and_then(|p| p.burst) != burst
             }
             View::Single => false,
         };
-        if left {
+        if left && (self.shows_faces() || self.shows_winner()) {
+            self.view = View::Single;
+        } else if left {
             self.note = Some(match self.view {
                 View::Burst { .. } => "Burst view closed: the burst ended".to_owned(),
                 View::Survey { .. } => "Survey closed: the moment ended".to_owned(),
@@ -101,7 +115,18 @@ impl Viewer {
 
     /// J: to the suggested frame of the current moment; says why when there is none.
     pub fn jump_suggested(&mut self) {
-        if let Some(i) = self.analysis.suggested_in(self.cur) {
+        if self.suggests_here() {
+            match self.suggestion() {
+                Some(Suggestion::Keep(i)) => self.go(i),
+                Some(Suggestion::Looking(..)) => {
+                    self.note = Some("Still looking at this burst".to_owned());
+                }
+                _ => self.note = Some("No keeper is suggested in this burst".to_owned()),
+            }
+            return;
+        }
+        let star = self.by_group.then(|| self.star(self.cur)).flatten();
+        if let Some(i) = star.or_else(|| self.analysis.suggested_in(self.cur)) {
             self.go(i);
         } else {
             self.note = Some(self.no_suggestion());
@@ -121,9 +146,17 @@ impl Viewer {
 
     /// K: keeps the current frame and rejects the rest of its moment, as one undoable step,
     /// then moves to the first photo after the moment. Frames already picked stay picked, so a
-    /// second keeper is never thrown away.
+    /// second keeper is never thrown away. Culling group by group, all of that for the group.
     pub fn keep_current(&mut self) {
-        let frames = self.analysis.moment_frames(self.cur);
+        let burst = self.analysis.burst_frames(self.cur);
+        let mut frames = if self.by_group && !burst.is_empty() {
+            burst
+        } else {
+            self.analysis.moment_frames(self.cur)
+        };
+        // Never those a filter hides: the user has not seen them.
+        let shown: std::collections::HashSet<usize> = self.order().iter().copied().collect();
+        frames.retain(|j| *j == self.cur || shown.contains(j));
         if frames.len() < 2 {
             self.note = Some("Keep: this photo is a single shot".to_owned());
             return;
@@ -146,9 +179,17 @@ impl Viewer {
         }
         // The photo after the moment as the filmstrip stands now: once decided, the moment's
         // frames may leave it (under the Unmarked filter, say).
-        let next = self.after(&frames);
+        let next = if self.by_group {
+            self.after_in_groups(&frames)
+        } else {
+            self.after(&frames)
+        };
+        let next = self.onwards(next, &frames);
         let all = self.all_photos();
-        self.cull.apply(edits, &all);
+        self.apply_edits(edits, &all);
+        for &j in &frames {
+            self.remember(j, "group");
+        }
         let rejected = frames.len() - 1 - kept;
         let name = self
             .lib
@@ -164,6 +205,7 @@ impl Viewer {
         if let Some(next) = next {
             self.go(next);
         }
+        self.flash(true, note.clone());
         self.note = Some(note);
     }
 
@@ -244,13 +286,22 @@ impl Viewer {
 
     /// Shift+P / Shift+X: decides the pinned frame without moving.
     pub fn decide_pinned(&mut self, d: Decision) {
-        let Some(i) = self.pinned() else { return };
+        if let Some(i) = self.pinned() {
+            self.decide_at(i, d);
+        }
+    }
+
+    /// Decides photo `i` without moving.
+    pub fn decide_at(&mut self, i: usize, d: Decision) {
         let Some(p) = self.lib.photos.get(i) else {
             return;
         };
+        let k = session::key(p);
+        self.remember(i, if self.by_mouse { "mouse" } else { "key" });
+        let name = self.name_of(i);
         let all = self.all_photos();
-        self.cull
-            .apply(vec![(session::key(p), Edit::Decide(Some(d)))], &all);
+        self.apply_edits(vec![(k, Edit::Decide(Some(d)))], &all);
+        self.flash_decision(d, &name);
     }
 
     /// The frames shown by the current view, in order (empty for a single photo). Only frames
@@ -259,6 +310,7 @@ impl Viewer {
         let shown: std::collections::HashSet<usize> = self.order().iter().copied().collect();
         let frames = match self.view {
             View::Single => return Vec::new(),
+            View::Winner { .. } => return self.winner_photos(),
             View::Compare { .. } => {
                 let pinned = self.pinned();
                 let rest: Vec<usize> = self
@@ -277,7 +329,7 @@ impl Viewer {
                 return set;
             }
             View::Survey { .. } => self.analysis.moment_frames(self.cur),
-            View::Burst { .. } => self.analysis.burst_frames(self.cur),
+            View::Burst { .. } | View::Faces { .. } => self.analysis.burst_frames(self.cur),
         };
         frames.into_iter().filter(|j| shown.contains(j)).collect()
     }
@@ -294,7 +346,8 @@ impl Viewer {
         }
         let set = self.view_set();
         let level = match set.len() {
-            0..=9 => Level::Screen,
+            // The faces are cut out by themselves.
+            0..=9 if !self.shows_faces() => Level::Screen,
             _ => Level::Thumb,
         };
         let full = self.zoom.scale.is_some() && set.len() <= COMPARE_MAX;
@@ -416,6 +469,7 @@ impl Viewer {
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                     Color32::WHITE,
                 );
+                self.painted.push(photo.id);
                 self.overlays_on(&tp, img, photo.id, tz != TileZoom::Fit);
             } else {
                 tp.text(
@@ -433,6 +487,10 @@ impl Viewer {
             let font = egui::FontId::proportional(if small { 10.0 } else { tokens::SIZE_SMALL });
             let compare = matches!(self.view, View::Compare { .. });
             let score = match (place.score, self.analysis.measured(photo.id)) {
+                _ if self.analysis.by_face => match self.quality(idx) {
+                    Some((s, _)) => s.to_string(),
+                    None => "–".to_owned(),
+                },
                 (Some(s), _) => match place.of_best {
                     Some(b) if compare && !small => format!("{s} · {b} % of best"),
                     _ => s.to_string(),
@@ -510,7 +568,7 @@ impl Viewer {
                     egui::StrokeKind::Outside,
                 );
             }
-            if response.clicked()
+            if (response.clicked() || response.secondary_clicked())
                 && response
                     .interact_pointer_pos()
                     .is_some_and(|pos| t.contains(pos))
@@ -525,14 +583,18 @@ impl Viewer {
         }
         self.view_tiles = tiles;
         if let Some(i) = clicked {
-            self.go(i);
+            if self.mouse_culls {
+                self.clicked = Some((i, response.clicked()));
+            } else if response.clicked() {
+                self.go(i);
+            }
         }
         if let TileZoom::Synced(s, _) = tz
             && response.dragged()
         {
             self.zoom.center -= response.drag_delta() / s;
         }
-        if response.double_clicked() {
+        if response.middle_clicked() || (response.double_clicked() && !self.mouse_culls) {
             self.toggle_zoom();
         }
         true
@@ -558,7 +620,7 @@ fn grid_for(n: usize, area: Vec2) -> (usize, usize) {
 }
 
 /// A photo's upright preview size, when known.
-fn upright_size(p: &crate::library::Photo) -> Option<Vec2> {
+pub(super) fn upright_size(p: &crate::library::Photo) -> Option<Vec2> {
     let i = p.meta.as_ref()?.inspection.as_ref()?;
     let (w, h) = i.preview.as_ref()?.upright_size(i.metadata.orientation);
     #[allow(clippy::cast_precision_loss)] // image sizes are far below 2^24

@@ -76,6 +76,7 @@ fn a_full_cull_of_500_files_end_to_end() {
     let out_tmp = tempfile::tempdir().unwrap();
     let out = out_tmp.path().join("Culled");
     std::fs::create_dir_all(&out).unwrap();
+    let chosen = out.clone();
 
     let mut h = harness(egui::Theme::Dark, Some(&f.root), Some(settings.path()));
     wait_ready(&mut h);
@@ -88,7 +89,7 @@ fn a_full_cull_of_500_files_end_to_end() {
     h.step();
     assert_eq!(
         h.state().picker_purpose(),
-        Some(imai_app::picker::Purpose::Save)
+        Some(imai_app::picker::Purpose::Home)
     );
     h.get_by_role(Role::TextInput).click();
     h.step();
@@ -184,20 +185,18 @@ fn a_full_cull_of_500_files_end_to_end() {
     h.step();
     let counts = h.state_mut().viewer.as_mut().unwrap().counts();
     assert_eq!(counts.picks + counts.rejects + counts.unmarked, n);
-    // At 1280 px the filters are one menu button naming the filter and its count.
-    h.get_by_label(&format!("All {n}…")).click();
-    h.step();
-    h.step();
+    // At 1280 px there is room for every filter.
+    h.get_by_label(&format!("All {n}"));
     h.get_by_label(&format!("Picks {}", counts.picks)).click();
     h.step();
     h.step();
-    h.get_by_label(&format!("Picks {}…", counts.picks));
+    h.get_by_label(&format!("Picks {}", counts.picks));
     {
         let v = h.state_mut().viewer.as_mut().unwrap();
         assert_eq!(v.order().len(), counts.picks);
         assert_eq!(v.counts().shown, counts.picks);
     }
-    h.get_by_label(&format!("Picks {}…", counts.picks)).click();
+
     h.step();
     h.step();
     h.get_by_label(&format!("All {n}")).click();
@@ -208,6 +207,9 @@ fn a_full_cull_of_500_files_end_to_end() {
     h.state_mut().wait_writes(Duration::from_secs(5));
     let v = h.state().viewer.as_ref().unwrap();
     assert_eq!(v.cull.failures, Vec::<String>::new());
+    // The shoot's own folder in the one that was chosen.
+    let out = v.cull.output().unwrap().to_path_buf();
+    assert_eq!(out.parent(), Some(chosen.as_path()));
     let mut expected = BTreeSet::new();
     let mut rated = 0;
     for p in v.lib.photos.iter().chain(&v.lib.hidden) {
@@ -224,10 +226,6 @@ fn a_full_cull_of_500_files_end_to_end() {
             "{copy}"
         );
         expected.insert(copy.clone());
-        if let Some(side) = &p.sidecar {
-            let name = side.file_name().unwrap().to_string_lossy();
-            expected.insert(format!("{bin}/{name}"));
-        }
         let stem = Path::new(&p.rel).file_stem().unwrap().to_string_lossy();
         let xmp_rel = format!("{bin}/{stem}.xmp");
         if p.xmp.is_some() || m.rating > 0 || m.label.is_some() {
@@ -327,4 +325,49 @@ fn a_full_cull_of_500_files_end_to_end() {
         .filter(|p| p.starts_with("Picks/") || p.starts_with("Rejects/"))
         .collect();
     assert_eq!(after, expected, "reopening changed the output");
+}
+
+/// The folder that is open already, chosen again and again: its writers do not get in each
+/// other's way, and closing leaves the record closed.
+#[test]
+fn the_same_output_chosen_again_goes_on_saving() {
+    let f = make_folder(12);
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("Out");
+    std::fs::create_dir(&out).unwrap();
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    let ctx = h.ctx.clone();
+    for i in 0..8 {
+        h.state_mut().start_save(&ctx, &out);
+        if i % 3 == 0 {
+            // Twice at once.
+            h.state_mut().start_save(&ctx, &out);
+        }
+        if i % 2 == 0 {
+            pump(&mut h, |h| {
+                !h.state().viewer.as_ref().unwrap().cull.is_attaching()
+            });
+        }
+        let v = h.state_mut().viewer.as_mut().unwrap();
+        v.go(i);
+        v.decide(Some(Decision::Pick), false);
+        h.step();
+    }
+    pump(&mut h, |h| {
+        !h.state().viewer.as_ref().unwrap().cull.is_attaching()
+    });
+    h.state_mut().wait_writes(Duration::from_secs(30));
+    h.step();
+    let failures = &h.state().viewer.as_ref().unwrap().cull.failures;
+    assert_eq!(*failures, Vec::<String>::new());
+    assert_eq!(std::fs::read_dir(out.join("Picks")).unwrap().count(), 8);
+    let record = || {
+        let doc = imai_cull::ledger::SessionDoc::load(&out).unwrap();
+        doc.unwrap().0
+    };
+    assert!(record().open_since.is_some(), "in the middle of it");
+    h.state_mut().finish();
+    let doc = record();
+    assert_eq!((&doc.open_since, doc.entries().len()), (&None, 8));
 }

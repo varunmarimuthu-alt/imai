@@ -24,8 +24,8 @@ accepted = [
     "MPL-2.0",
     "OFL-1.1",
 ]
-# The release builds: Windows and Linux (macOS is set aside for now).
-targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+# The release builds: Windows only for now.
+targets = ["x86_64-pc-windows-msvc"]
 # Imai's own crates are GPL-3.0-or-later, covered by LICENSE.
 private = { ignore = true }
 

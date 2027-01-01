@@ -1,0 +1,16 @@
+{
+ "snapshots": [
+  {
+   "tag": "models-sources-1",
+   "sha256": "05a5360f1f0cbf29afdb1528c6d8d32ca871bda854bf0b7d3638c585784003b3"
+  },
+  {
+   "tag": "models-sources-2",
+   "sha256": "240c9dfa2f963d06129c91883ac5107b5ae0ada7ad408a6c7e33b5e27cb359f6"
+  },
+  {
+   "tag": "models-sources-3",
+   "sha256": "7d664103c69d5ff8719d363c87fba3d4503932a1ba6d6a237c143681dfc47906"
+  }
+ ]
+}

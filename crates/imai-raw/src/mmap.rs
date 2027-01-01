@@ -35,7 +35,6 @@ enum Data {
     Empty,
     Mapped(Mmap),
     Copied(Vec<u8>),
-    Shared(std::sync::Arc<[u8]>),
 }
 
 impl MappedFile {
@@ -113,35 +112,9 @@ impl MappedFile {
         })
     }
 
-    /// Reads `path` into a shared buffer, for callers that read a card file once and hand the
-    /// same bytes to several readers (metadata, previews, histogram).
-    ///
-    /// # Errors
-    /// As [`MappedFile::read`].
-    pub fn read_shared(path: &Path) -> Result<std::sync::Arc<[u8]>, RawError> {
-        let f = Self::read(path)?;
-        Ok(match f.data {
-            Data::Copied(v) => std::sync::Arc::from(v),
-            _ => std::sync::Arc::from(Vec::new()),
-        })
-    }
-
-    /// A file whose bytes were already read into memory (see [`MappedFile::read_shared`]).
-    pub fn from_shared(path: &Path, bytes: std::sync::Arc<[u8]>) -> Self {
-        let data = if bytes.is_empty() {
-            Data::Empty
-        } else {
-            Data::Shared(bytes)
-        };
-        Self {
-            path: path.to_path_buf(),
-            data,
-        }
-    }
-
     /// True if the bytes were copied into memory rather than mapped.
     pub fn is_copied(&self) -> bool {
-        matches!(self.data, Data::Copied(_) | Data::Shared(_))
+        matches!(self.data, Data::Copied(_))
     }
 
     /// The file's bytes.
@@ -154,7 +127,6 @@ impl MappedFile {
             Data::Empty => &[],
             Data::Mapped(m) => m,
             Data::Copied(v) => v,
-            Data::Shared(a) => a,
         }
     }
 

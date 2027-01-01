@@ -7,9 +7,10 @@
 //!   sidecar (copied with it, never shown on its own).
 //! - Every other JPEG is a **standalone** photo, so pre-release capture bursts (which the camera
 //!   saves as JPEG) are always there, in time order with the RAWs, with a JPEG badge and a
-//!   Pre-capture badge when the file says so. The setting [`StandaloneJpegs`] can limit them to
-//!   pre-capture frames or hide them.
-//! - Anything else (videos, sidecars, documents) is skipped and listed with the reason.
+//!   Pre-capture badge when the file says so, if the setting [`StandaloneJpegs`] says so. It is
+//!   off unless changed: Imai culls RAW files.
+//! - Anything else (videos, sidecars, documents) is left out without a word. Only a photo or a
+//!   folder that cannot be read is told of.
 //!
 //! Listing ([`scan`]) only reads folder entries; it runs on a worker thread, never the UI thread.
 //! Metadata (capture time, pre-capture flag) is filled in afterwards by [`read_metadata`].
@@ -23,21 +24,25 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum StandaloneJpegs {
     /// Every standalone JPEG.
-    #[default]
     All,
-    /// Only frames the camera marks as pre-release capture.
+    /// Only frames the camera marks as pre-release capture, which it saves as JPEG only: there
+    /// is no RAW of them.
+    #[default]
     PreCaptureOnly,
-    /// None.
+    /// None: a JPEG is never a photo of its own.
     Off,
+    /// JPEGs are the photos, those beside a RAW too; RAW files are left out.
+    Only,
 }
 
 impl StandaloneJpegs {
     /// The label in Settings.
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "All",
+            Self::All => "Always",
             Self::PreCaptureOnly => "Pre-capture only",
-            Self::Off => "Off",
+            Self::Off => "Never",
+            Self::Only => "Only JPEGs",
         }
     }
 }
@@ -87,13 +92,34 @@ pub struct Photo {
     pub meta: Option<PhotoMeta>,
 }
 
-/// A file that is not a photo, or could not be read.
+/// A photo or a folder that could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skipped {
     /// Path relative to the opened folder.
     pub rel: String,
     /// Why, for the user.
     pub reason: String,
+}
+
+impl Skipped {
+    /// The drive did not give it, rather than that nothing can be made of it.
+    pub fn may_be_read_later(&self) -> bool {
+        let words = [crate::decoder::CANNOT_READ, FOLDER_UNREAD];
+        words.iter().any(|w| self.reason.starts_with(w))
+    }
+}
+
+/// How the reason for a folder that could not be looked into begins.
+const FOLDER_UNREAD: &str = "folder could not be read";
+
+/// What a folder holds.
+#[derive(Debug, Clone, Default)]
+pub struct Listed {
+    /// Every file.
+    pub files: Vec<Entry>,
+    /// Folders that could not be read (to the end): there may be photos in them, so the user
+    /// has to know.
+    pub unread: Vec<Skipped>,
 }
 
 /// The photos of a folder, in order, and the skipped files.
@@ -103,9 +129,9 @@ pub struct Library {
     pub root: PathBuf,
     /// In filmstrip order.
     pub photos: Vec<Photo>,
-    /// Not photos, or unreadable.
+    /// Could not be read.
     pub skipped: Vec<Skipped>,
-    /// Hidden standalone JPEGs (by the setting), kept so a setting change can bring them back.
+    /// Hidden standalone JPEGs, or RAW files (by the setting), kept so a setting change can bring them back.
     pub hidden: Vec<Photo>,
 }
 
@@ -139,10 +165,14 @@ fn is_jpeg(ext: &str) -> bool {
     matches!(ext, "jpg" | "jpeg" | "jpe")
 }
 
-/// Files that belong to photos but are not photos: skipped silently, not reported.
-fn is_quiet(name: &str, ext: &str) -> bool {
-    name.starts_with('.') || matches!(ext, "xmp" | "pp3" | "dop" | "thm")
-}
+/// Folders an operating system keeps on a drive for itself: not the user's, and often locked.
+const SYSTEM_FOLDERS: [&str; 5] = [
+    "System Volume Information",
+    "$RECYCLE.BIN",
+    ".Trashes",
+    ".Spotlight-V100",
+    ".fseventsd",
+];
 
 /// A directory entry as [`scan`] sees it (separated out so tests need no disk).
 #[derive(Debug, Clone)]
@@ -158,8 +188,21 @@ pub struct Entry {
 ///
 /// # Errors
 /// If `root` itself cannot be listed.
-pub fn list(root: &Path, recursive: bool) -> std::io::Result<Vec<Entry>> {
+pub fn list(root: &Path, recursive: bool) -> std::io::Result<Listed> {
     let mut out = Vec::new();
+    let mut unread = Vec::new();
+    let mut cannot = |rel: &[String], e: &std::io::Error| {
+        tracing::warn!(op = "list_folder", error = %e, "folder could not be read to the end");
+        let rel = if rel.is_empty() {
+            "this folder".to_owned()
+        } else {
+            rel.join("/")
+        };
+        unread.push(Skipped {
+            rel,
+            reason: format!("{FOLDER_UNREAD}: {e}"),
+        });
+    };
     let mut stack = vec![(root.to_path_buf(), Vec::<String>::new())];
     let mut first = true;
     while let Some((dir, prefix)) = stack.pop() {
@@ -167,18 +210,34 @@ pub fn list(root: &Path, recursive: bool) -> std::io::Result<Vec<Entry>> {
             Ok(r) => r,
             Err(e) if first => return Err(e),
             Err(e) => {
-                tracing::warn!(op = "list_folder", error = %e, "subfolder could not be listed");
+                cannot(&prefix, &e);
                 continue;
             }
         };
         first = false;
-        for e in read.flatten() {
+        for e in read {
+            let e = match e {
+                Ok(e) => e,
+                Err(e) => {
+                    cannot(&prefix, &e);
+                    break;
+                }
+            };
             let name = e.file_name().to_string_lossy().into_owned();
-            let Ok(ft) = e.file_type() else { continue };
             let mut rel = prefix.clone();
             rel.push(name);
+            let ft = match e.file_type() {
+                Ok(ft) => ft,
+                Err(e) => {
+                    cannot(&rel, &e);
+                    continue;
+                }
+            };
             if ft.is_dir() {
-                if recursive {
+                let system = rel
+                    .last()
+                    .is_some_and(|n| SYSTEM_FOLDERS.iter().any(|s| s.eq_ignore_ascii_case(n)));
+                if recursive && !system {
                     stack.push((e.path(), rel));
                 }
             } else if ft.is_file() {
@@ -187,10 +246,10 @@ pub fn list(root: &Path, recursive: bool) -> std::io::Result<Vec<Entry>> {
             }
         }
     }
-    Ok(out)
+    Ok(Listed { files: out, unread })
 }
 
-/// Builds the library from folder entries: pairs RAW + JPEG, keeps standalone JPEGs, skips
+/// Builds the library from folder entries: pairs RAW + JPEG, keeps standalone JPEGs, leaves out
 /// the rest, and sorts naturally (time order comes later, with [`sort_by_time`]).
 pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> Library {
     use std::collections::HashMap;
@@ -199,11 +258,14 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
     let mut photos: Vec<Photo> = Vec::new();
     let mut jpegs: Vec<(Entry, String, String)> = Vec::new();
     let mut xmps: Vec<(Entry, String, String)> = Vec::new();
-    let mut skipped = Vec::new();
     for e in entries {
         let Some(name) = e.rel.last().cloned() else {
             continue;
         };
+        // A Mac leaves "._DSC_1.NEF" beside "DSC_1.NEF" on a card: no photo.
+        if name.starts_with("._") {
+            continue;
+        }
         let folder = e.rel[..e.rel.len() - 1].join("/");
         let (stem, ext) = match name.rsplit_once('.') {
             Some((s, x)) => (s.to_ascii_lowercase(), x.to_ascii_lowercase()),
@@ -232,17 +294,8 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
                 _ => stem,
             };
             xmps.push((e, folder, stem));
-        } else if !is_quiet(&name, &ext) {
-            let reason = match ext.as_str() {
-                "mov" | "mp4" | "mts" | "avi" | "mkv" | "nev" | "r3d" | "braw" => "video",
-                "wav" | "mp3" | "m4a" => "audio",
-                _ => "not a photo",
-            };
-            skipped.push(Skipped {
-                rel,
-                reason: reason.to_owned(),
-            });
         }
+        // Anything else (videos, documents, Imai's own lists) is not a photo, and not mentioned.
     }
     let mut hidden = Vec::new();
     // XMP sidecars go with the RAW of the same name, or else a standalone JPEG's (below).
@@ -260,8 +313,10 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
         let xmp = jpeg_xmps.remove(&(folder.clone(), stem.clone()));
         let path = e.rel.iter().fold(root.to_path_buf(), |p, c| p.join(c));
         if let Some(&i) = raws.get(&(folder, stem)) {
-            photos[i].sidecar = Some(path);
-            continue;
+            photos[i].sidecar = Some(path.clone());
+            if standalone != StandaloneJpegs::Only {
+                continue;
+            }
         }
         let photo = Photo {
             id: 0,
@@ -281,6 +336,11 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
             photos.push(photo);
         }
     }
+    if standalone == StandaloneJpegs::Only {
+        let raw;
+        (photos, raw) = photos.into_iter().partition(|p| p.kind == Kind::Jpeg);
+        hidden = raw;
+    }
     photos.sort_by(|a, b| natural_cmp(&a.rel, &b.rel));
     for (id, p) in photos.iter_mut().chain(hidden.iter_mut()).enumerate() {
         p.id = id;
@@ -288,18 +348,18 @@ pub fn build(root: &Path, entries: Vec<Entry>, standalone: StandaloneJpegs) -> L
     Library {
         root: root.to_path_buf(),
         photos,
-        skipped,
+        skipped: Vec::new(),
         hidden,
     }
 }
 
 /// Fills in metadata for one photo (on a worker thread).
 pub fn read_metadata(path: &Path, mode: imai_raw::ReadMode) -> PhotoMeta {
-    metadata_of(imai_raw::RawFile::open_with(path, mode))
+    metadata_of(imai_raw::RawFile::open_with(path, mode).as_ref())
 }
 
 /// Metadata from an opened file (or why it could not be opened).
-pub fn metadata_of(opened: Result<imai_raw::RawFile, imai_raw::RawError>) -> PhotoMeta {
+pub fn metadata_of(opened: Result<&imai_raw::RawFile, &imai_raw::RawError>) -> PhotoMeta {
     match opened {
         Ok(f) => {
             let i = f.inspection().clone();
@@ -311,7 +371,7 @@ pub fn metadata_of(opened: Result<imai_raw::RawFile, imai_raw::RawError>) -> Pho
             }
         }
         Err(e) => PhotoMeta {
-            error: Some(crate::decoder::describe(&e)),
+            error: Some(crate::decoder::describe(e)),
             ..PhotoMeta::default()
         },
     }
@@ -356,8 +416,8 @@ impl Library {
         all.append(&mut self.hidden);
         for p in all {
             let show = match (p.kind, standalone) {
-                (Kind::Raw, _) | (Kind::Jpeg, StandaloneJpegs::All) => true,
-                (Kind::Jpeg, StandaloneJpegs::Off) => false,
+                (Kind::Raw, StandaloneJpegs::Only) | (Kind::Jpeg, StandaloneJpegs::Off) => false,
+                (Kind::Raw, _) | (Kind::Jpeg, StandaloneJpegs::All | StandaloneJpegs::Only) => true,
                 (Kind::Jpeg, StandaloneJpegs::PreCaptureOnly) => {
                     p.meta.as_ref().is_some_and(|m| m.pre_capture)
                 }
@@ -445,6 +505,30 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_read_is_told_not_left_out() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let shut = dir.path().join("101NCZ_8");
+        std::fs::create_dir(&shut).unwrap();
+        std::fs::write(dir.path().join("DSC_1.NEF"), b"x").unwrap();
+        let set = |mode| {
+            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set(0o000);
+        // The system administrator can read everything: nothing to see then.
+        let can = std::fs::read_dir(&shut).is_ok();
+        let l = list(dir.path(), true).unwrap();
+        set(0o755);
+        assert_eq!(l.files.len(), 1);
+        if !can {
+            assert_eq!(l.unread.len(), 1);
+            assert_eq!(l.unread[0].rel, "101NCZ_8");
+        }
+        assert_eq!(list(dir.path(), true).unwrap().unread.len(), 0);
+    }
+
     #[test]
     fn natural_order() {
         let mut v = vec![
@@ -479,6 +563,8 @@ mod tests {
                 e("clip.MOV"),
                 e("DSC_0002.xmp"),
                 e(".DS_Store"),
+                e("._DSC_0002.NEF"),
+                e("._PRE_0001.JPG"),
                 e("sub/DSC_0002.JPG"),
             ],
             StandaloneJpegs::All,
@@ -498,13 +584,28 @@ mod tests {
             Some(Path::new("/card/DSC_0002.JPG"))
         );
         assert_eq!(lib.photos[2].kind, Kind::Jpeg);
-        assert_eq!(
-            lib.skipped,
-            vec![Skipped {
-                rel: "clip.MOV".into(),
-                reason: "video".into()
-            }]
-        );
+        assert_eq!(lib.skipped, vec![], "a video is not mentioned");
+    }
+
+    #[test]
+    fn with_only_jpegs_those_beside_a_raw_are_photos_and_raws_are_left_out() {
+        let files = vec![e("B.NEF"), e("B.JPG"), e("A.JPG"), e("C.NEF"), e("B.xmp")];
+        let only = StandaloneJpegs::Only;
+        let mut lib = build(Path::new("/c"), files, only);
+        for round in 0..2 {
+            let names: Vec<&str> = lib.photos.iter().map(|p| p.name.as_str()).collect();
+            assert_eq!(names, ["A.JPG", "B.JPG"], "{round}");
+            assert!(
+                lib.photos
+                    .iter()
+                    .all(|p| p.sidecar.is_none() && p.xmp.is_none())
+            );
+            assert_eq!(lib.hidden.len(), 2);
+            let mut ids: Vec<usize> = lib.photos.iter().chain(&lib.hidden).map(|p| p.id).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, [0, 1, 2, 3]);
+            lib.finish(only);
+        }
     }
 
     #[test]

@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Varun Marimuthu
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Protected places
+
+# Makes the list of the world's parks and sanctuaries from GeoNames (CC BY 4.0) when the tool that makes it
+# changes, or by hand. The result is an artifact; it is looked at and committed as
+# crates/imai-id/src/protected_places.csv. Nothing is published and no secret is used.
+on:
+  pull_request:
+    paths: ["tools/build_protected_places.py", ".github/workflows/protected-places.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python tools/build_protected_places.py protected_places.csv
+      - run: wc -c protected_places.csv && cut -d, -f3 protected_places.csv | sort | uniq -c | sort -rn | head -40
+      - uses: actions/upload-artifact@v4
+        with: { name: protected-places, path: protected_places.csv }

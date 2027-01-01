@@ -9,6 +9,11 @@ ignore = [
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
+    # zbus 5: another program on the same Linux computer can cut Imai off from D-Bus. Also only
+    # through accesskit_unix, so not in the Windows app, the only one shipped for now (the owner,
+    # 2026-12-28). cargo-audit reads all of Cargo.lock; cargo-deny checks what Windows gets, without
+    # this exception. MUST be gone before a Linux version is shipped. Reviewed 2026-12-28.
+    "RUSTSEC-2026-0724",
     # chrono: marked unmaintained (no vulnerability). Pulled in only by rawler, behind
     # imai-raw's optional full-decode feature (true RAW histogram). Reviewed 2026-12-18.
     "RUSTSEC-2026-0543",

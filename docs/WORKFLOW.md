@@ -10,47 +10,63 @@ part's prompt builds its piece of this; when a prompt and this page disagree, as
 update the page.
 
 ```
-import card (optional) ──▶ open folder / card ──▶ read every file ──▶ cull ──▶ copy keepers ──▶ scorecard
-       (Part 4)                 (Part 3)            (imai-raw)       (Part 3-5)  (Part 3-4)   (grows later)
+a folder, or a card after a warning ──▶ read every file ──▶ cull ──▶ copy keepers ──▶ scorecard
+             (Part 3)                        (imai-raw)       (Part 3-5)  (Part 3-4)   (grows later)
 ```
 
-## 0. Import a card (optional, Part 4)
+**The end of a cull** (as the owner set it out on 2026-12-27; `app/finish.rs`):
 
-File → Import card (Ctrl+I) copies a card to a working folder before culling, for those who
-want the photos on the computer first (`imai_cull::import`, reusable by Ferry):
+```
+every photo decided ──▶ keepers saved ──▶ "Done", Field Notes ──▶ sort? ──▶ name, then sort into folders
+ (or Save keepers)       by itself                                  └─▶ stop here: only culled
+```
 
-- the card is the writer's input: read only, never written, renamed or deleted;
-- each photo and its sidecars (same name: the camera's JPEG, an XMP) move together and share
-  one sequence number; names follow a template, default `{date}_{seq}_{name}`
-  (`2026-12-01_0001_DSC_0001.NEF`), filed in a folder per capture day if wanted;
-- an optional backup folder gets a second, independently verified copy from the card;
-- files imported before (same name and size, then the same xxHash3-128) are skipped, and
-  sequence numbers are never reused in that working folder (`imai-imports.json`);
-- every copy is verified as for keepers and listed in `imai-checksums.csv`; the window shows
-  progress, speed and *Verified: N files copied and checked*, or what failed. A card pulled out
-  part-way keeps everything already copied; importing again copies only the rest.
+It waits a moment and a half, as the last decision may be taken back; it runs once a folder; Autopick's
+choices end a cull only with Save keepers. Those Imai is not sure of go to `To name` in the folder of
+what they seem to be, and what the
+user names in the Names window afterwards is sorted when it is closed. A save that went wrong is
+shown before anything else.
 
-## 1. Open a folder or a card (Part 3)
+## 0. Cull or sort (the owner's rules of 1 January 2027, evening)
 
-- File → Open folder or Open card (or cull the folder an import just filled). The input is
-  read-only, always.
-- **Where the files are from decides how they are read.** On a removable card
-  (`imai_raw::media::is_removable`, once per folder): files are copied into memory before
-  reading (`ReadMode::Copied`), and a banner says *Don't remove the card until the import
-  finishes.* On a fixed disk: memory-mapped (`ReadMode::Mapped`).
-- **Skipped files.** Videos, sidecars, broken and unsupported files (`RawError::NotRecognised`
-  or an I/O error) are skipped, never decoded. When reading finishes, a pop-up says
-  *N files were skipped* with the list and the reason for each.
+**Two things, from the start: cull, or sort.** Backing up is the user's own business; Imai neither imports nor backs up. To
+cull there are two ways:
+
+- **a folder on the computer** (Ctrl+O), to a keepers folder of the user's choice. This is the usual one;
+- **straight from a card** (Ctrl+I, `app/card.rs`). The user is told first, every time: it is slower, the card may get warm and
+  has to stay in, and there is no backup; and that nothing on the card is touched. What to cull and keep (RAW, RAW and
+  JPEG, JPEG) and where the keepers go can be set there.
+
+However a folder on a card is opened (`imai_raw::media::is_camera_card`: a removable volume with a `DCIM` folder, or a drive
+with `DCIM` at its top, as some fast readers show cards), that window comes first. A card put in is noticed (`cards`) and
+offered, unless something else is going on: then the status bar says *Card found: cull from it*.
+
+- The card is the writer's input: read only, never written, renamed or deleted. An output folder anywhere on it, or on another
+  camera's card, is refused before anything is made there (`session::is_on_card`).
+- It is read as something that can be pulled out (`ReadMode::Copied`), also where the reader calls it a fixed drive.
+- **Every card has the same drive letter.** Whose marks and keepers folder these are is told by the photos on it
+  (`Pointer::for_card`): another card starts afresh, and the one before finds its own again.
+- Keepers of a card go to a folder named by its first day.
+
+## 1. Open a folder (Part 3)
+
+- File → Cull a folder, or a card (above). The input is read-only, always. **Every photo is read first**
+  (time, focus point), with a bar; then they are shown in their order, and culling starts.
+- **Where the files are from decides how they are read.** On a card or another removable drive
+  (`imai_raw::media::is_removable`, once per folder): what is needed of a file is read into
+  memory (`ReadMode::Copied`: its headers, about 0.5 MB, for time and focus point; a picture inside it when it is
+  shown or measured; all of it only for the RAW histogram and a render), and a banner says to leave the card in. On a fixed disk: memory-mapped (`ReadMode::Mapped`).
+- **A folder without photos but with folders inside** (one for each day, a card's top folder) opens with the
+  photos in them, whatever the subfolder setting says.
+- **Files that are not photos** (videos, documents, Imai's own lists) are left out and not mentioned. Only a photo that
+  cannot be read, or a folder that cannot be looked into, is told, in a box with an OK.
 - **What counts as one photo:**
   - a RAW file; a RAW + JPEG pair with the same name is one photo (the RAW is the original);
-  - a **pre-capture JPEG** (a camera JPEG with no RAW partner, from Nikon Pre-Release Capture
-    and similar) is a photo in its own right, shown in the filmstrip in capture order with the
-    RAWs and culled exactly like them;
-  - a plain JPEG folder is a set of photos.
-- **The card is not backed up.** Imai is a culling app, not a card-backup tool (that will be a
-  separate app, working name Ferry). When the input is a removable card, a quiet banner stays
-  up during culling: *This card is not backed up. Imai copies only your keepers.* It can be
-  dismissed for the session and returns for the next card. Imai never says a card is safe to
+  - **a JPEG is never a photo to cull** (the owner, 29 December 2026: Imai culls RAW files). One with the name of a RAW
+    belongs to it; one without is left out, and a folder with nothing else says so. Settings can show those without a RAW:
+    always, or only pre-capture frames, which Nikon's Pre-Release Capture saves as JPEG alone.
+- **The card is not backed up** by culling. A quiet banner stays up during culling: *Culling from the card. Leave it in:
+  Imai only reads it, and copies only your keepers.* It can be dismissed for the session and returns for the next card. Imai never says a card is safe to
   format and offers no format or erase action.
 - **Card pulled out while culling:** a failed thumbnail or preview read shows *Card removed. Put
   it back to continue.* Decisions are kept; nothing crashes.
@@ -71,8 +87,22 @@ Z 8 files: 1.4 ms per file to open, inspect and make a thumbnail.
 ## 3. Cull (Parts 3–4; bursts, sharpness and aids later)
 
 - **Decide:** P pick, X reject, U clear, moving on after each (auto-advance, in Settings).
+  One press decides one photo: a deciding key held down does not go on to the next. The arrow keys do.
 - **Rate and label:** 1–5 stars, 0 clears; 6–9 red, yellow, green, blue (the same key again
   clears). Both show in the toolbar (clickable) and on the filmstrip.
+- **All keys** in one window: when Imai starts (a switch there and in Settings), with ? or F1, and from Settings.
+  It comes before the question how to cull; nothing is decided while it is open.
+- **With the mouse** (M; off at first; also in the toolbar, Options and Settings): on the photo a left click
+  picks and a right click rejects, then the next photo as with the keys. In Compare, Survey and Burst the
+  frame clicked on is decided and nothing moves. The wheel zooms at the pointer, its button goes to 100 % and back, dragging pans. A click counts only for
+  the photo that was on screen when the button went down, not when it closes a menu, brings Imai to the
+  front, or while a window is open over the photo; nor in a photo's first 0.15 seconds, so a double click decides one.
+- **All photos, or group by group** (G; asked once, with the first folder; also in Options and Settings).
+  A group is a burst, by the burst gap in Settings, or a single shot. Every photo is in the
+  filmstrip, under the heading of its group, the open one lit up. A decision goes to the next undecided frame of the group,
+  then to its earlier ones, then to the next group with something undecided, at its first such frame. At the last photo Imai tells what was
+  passed over and, if wanted, brings it up photo by photo. J
+  goes to the star, K keeps it and rejects the rest of the group (one undo; never frames a filter hides), Page Down and Page Up change group.
 - **Undo and redo** (Ctrl+Z; Ctrl+Shift+Z or Ctrl+Y) for single marks and for batches ("mark all
   shown"), up to 1,000 steps. Undo shows the photo it changed.
 - **Filters** in the toolbar with counts: All, Unmarked, Picks, Rejects, "n stars or more", a
@@ -86,10 +116,63 @@ Bursts, compare and survey views, focus peaking and the like come in later parts
 Focus boxes are shown only where Imai is sure of them: not in automatic AF-area modes (Nikon
 Auto, Canon Auto / Face + Tracking / Whole Area, Sony Wide), not for Canon compacts.
 
+The right panel shows the animal's face for each photo, and the score. When the face or eye is soft and the
+camera focused elsewhere, it shows both: the circle is the eye or face, the square where the camera focused.
+Imai only warns and scores lower; it never suggests a reject for it. A folder with RAW files
+shows those only; JPEGs without one are counted in the status bar and shown if Settings says so.
+
+### A burst as faces (T; an option)
+
+Every frame of a burst beside the others, cut to the animal's face. A click (or P) marks a frame to
+keep, and Enter decides the burst: the marked are kept, the rest rejected, as one undoable step. With
+nothing marked, Enter asks once more before it rejects them all. With the option on, the grid opens at
+every burst that is not decided yet; T leaves it for that burst. D fills the window with the face
+instead, from photo to photo.
+
+### What is learned from the bursts
+
+Every kept frame is compared with the rejected ones beside it (`imai_vision::keeper`): the sharpness
+of the face, whether the eye is seen and how sharp it is, light, framing, size and behaviour. On
+moments held back from learning it has to choose a kept frame more often than the sharpest face does,
+by more than luck; until then the star stays with the sharpest face.
+
+## 3b. Name the picks (Part 7)
+
+Ctrl+N opens the Names window. **Name my picks** names them on this computer, one name for the
+picks of a moment. Then: **Confirm the sure**, and for the rest 1, 2 or 3 for a guess, Enter for
+the first, or search another name. Each choice goes on to the next moment that needs a look,
+and photos that look like it get the same name first, now and in later folders.
+**Sort into folders** then moves Imai's copies into `Picks/Birds/<species>` or
+`Picks/Mammals/<species>`, every other animal into `Picks/Others` (`Picks/Others/<your name>` if you
+typed one), and those still to check into `To name` in the one they seem to belong in (`Picks/Birds/To name`).
+So a sorted shoot has three folders, `Birds`, `Mammals` and `Others`, and folders left empty go; **Undo sorting** puts
+them back.
+
+## 3c. Sort by species (Part 17; the owner's steps of 30 December 2026)
+
+It follows a cull (Field Notes → *Continue to sorting*), or stands by itself: *Sort a folder…* on the start
+page takes any folder, and one Imai put keepers in leads back to its shoot. A folder nobody culled is
+copied whole to the keepers folder, once the user says so; the folder itself is only read.
+
+1. **Where were they taken?** A park, sanctuary, town, state or country, spelled as well as one can
+   (`imai_id::reserves`, `imai_id::places`). The answer is shown as Imai understood it, with others it may be,
+   before anything is named. It decides how much each species counts: 1 if recorded in the country, ¼ if
+   in a country within 800 km, 1/20 otherwise.
+2. **Naming.** The sure ones go to their species folders, the others to `To name` beside them.
+3. **The ones left**, by the user or an AI.
+4. **Each species looked over**, all its photos beside each other. Right: accepted together (Enter). Wrong
+   ones are marked and given their name, one file at a time or several; the rest of their burst keeps its.
+5. **Done**, when every keeper is named and every species looked over.
+
+Which step comes next is worked out from the names kept for the folder, not remembered, so it does
+not matter what stopped it. A photo that gets another name than its burst is looked at once more, by itself,
+in the background, so that Imai learns from the right picture.
+
 ## 4. Save (Parts 3–4)
 
-The first decision asks for the output folder (closing the chooser keeps the marks and shows a
-banner until one is chosen). From then on one writer thread per output folder
+The very first decision asks where keepers go, once; every shoot then gets a new folder in there, called
+by its date and folder name ("(2)" is added if there is one already). Closing the chooser keeps the
+marks and shows a banner until a folder is chosen; Output folder… chooses another for one shoot. From then on one writer thread per output folder
 (`imai_cull::worker`) makes the folder match the marks:
 
 - **As I cull** (default): each change is copied at once. **When I save** (Settings → Saving):
@@ -97,7 +180,8 @@ banner until one is chosen). From then on one writer thread per output folder
 - Picks go to `Picks/`, rejects to `Rejects/` if *Copy rejects too* is on, each mirroring the
   opened folder's layout. Keepers are **copied, never moved**, through `GuardedWriter`:
   - a RAW keeper copies the **RAW file**, even when only its JPEG could be shown (HE*, damaged
-    raw data), with its JPEG partner and any XMP from another program;
+    raw data), with any XMP from another program. Its JPEG partner is copied only if Settings says so (off). While it is
+    off, Imai's own unchanged copies of such JPEGs are taken out of the keepers folder, if the original is still there;
   - a pre-capture JPEG keeper copies the JPEG, also when Standalone JPEGs hides it.
 - **XMP sidecars** next to each copy carry the stars (`xmp:Rating`) and label (`xmp:Label`),
   merged into a copied XMP with every other tag kept (keywords, develop settings). Imai's own
@@ -168,6 +252,57 @@ verdicts, and show the counts behind them.
 **Over time:** each session's scorecard is saved in Imai's own data folder (never next to the
 photos), so a later version can compare sessions: is the keeper rate rising, has the slowest
 safe shutter speed moved? Export to CSV or JSON for anyone who wants their own charts.
+
+## 4b. Autopick, if you want it
+
+Off until it is turned on in Settings, where you also say how many frames of a moment to pick (1)
+and the lowest score (60). Ctrl+K then shows what it would do, and does it when you say so:
+
+- the best frame of each moment by score, focus deciding between equals, is picked; the rest are
+  rejected;
+- a moment with no good frame keeps its best one undecided for you, and so does a photo that
+  could not be judged;
+- a moment in which you decided anything is not touched.
+
+**Picking as you do.** Every pick and reject of yours is learned from, five seconds or so after you pause
+(Settings can turn that off). What is learned from: sharpness, light, framing, size, the place in the
+moment by focus, the eye, flight and other behaviour, and whether it is a single shot. With 200 decisions, 40 of
+each kind, Imai fits its model and tests it on moments it was not taught. From that test come the
+limits: it picks only where at least 80% were your keepers, and rejects only where at most 4%
+were. If it finds no such limits it goes by the score, as above. Untouched moments, and at least one
+frame of every moment, stay yours either way. Autopick's own choices teach it nothing.
+
+Its photos are marked "Auto" until you decide them yourself. One Ctrl+Z takes it all back.
+
+## 5b. Field Notes
+
+Worked out behind the culling, and ready when it ends: it opens once, when the keepers have been
+saved (Settings can turn that off), and with Ctrl+T at any time. Nothing is measured while a
+photo loads or the user is moving through the photos. The scorecard says what was kept; Field Notes says why the
+rest was lost and what to try next.
+
+- **Focus or movement.** A soft animal is told from a smeared one by its edges: defocus softens
+  opposite directions alike, movement does not.
+- **Lessons** need at least 30 photos, and 12 on each side of any comparison. Each names its
+  numbers, shows up to three of the user's own photos from different bursts, and one thing to
+  try. Three at most.
+- **On the face.** Sharpness is measured on the animal's head where it is found (56 of 57 test
+  photos), otherwise on the animal.
+- **On the eye.** The best frames of each moment and every pick are looked at once more at full size:
+  is the eye itself sharp, soft, soft while the face is sharp, or not seen?
+- **It cannot** judge pose or beauty, or see a miss smaller than the 1920-pixel image it measures in
+  the frames that are not looked at again.
+
+**File → Progress** puts the sessions together, month by month: sharp, out of focus, smeared, and
+where focus is missed. It fills by itself; Field Notes need not be opened.
+
+## 5c. Find a photo again
+
+Ctrl+J, with or without a folder open. Add the folder where the keepers live (once); Imai reads it in
+the background while nothing is being culled, 512 numbers for each photo, and later only what is
+new. Type what the photo shows. A word that is in the photo's folder or file name counts too, so
+photos sorted into species folders are found by species. It always shows the 60 nearest, the best
+first: it cannot say that there is none.
 
 ## 6. How the workflow improves
 

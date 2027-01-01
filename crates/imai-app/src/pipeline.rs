@@ -173,6 +173,8 @@ struct Job {
 struct State {
     queue: Vec<Job>,
     running: HashMap<Key, Cancel>,
+    /// Workers on a full preview, cancelled ones included.
+    full: usize,
     wanted: Vec<Key>,
     caches: [Lru; 3],
     failed: HashMap<Key, String>,
@@ -185,6 +187,9 @@ struct Shared {
     state: Mutex<State>,
     wake: Condvar,
     decoded: AtomicU64,
+    /// How many workers may be on full previews at once: they are slow and cannot be stopped in
+    /// the middle, so one worker is always left for the next photo.
+    most_full: usize,
 }
 
 impl Shared {
@@ -220,6 +225,7 @@ impl Pipeline {
             state: Mutex::new(state),
             wake: Condvar::new(),
             decoded: AtomicU64::new(0),
+            most_full: threads.saturating_sub(1).max(1),
         });
         let workers = (0..threads.max(1))
             .filter_map(|n| {
@@ -342,6 +348,11 @@ impl Pipeline {
         s.wanted.clear();
     }
 
+    /// Whether a photo could not be had for this reason.
+    pub fn failed_for(&self, why: &str) -> bool {
+        self.shared.lock().failed.values().any(|e| e == why)
+    }
+
     /// Bytes used per level, for Settings.
     pub fn cache_used(&self) -> [usize; 3] {
         let s = self.shared.lock();
@@ -362,6 +373,13 @@ impl Pipeline {
     /// Bumped whenever a result lands or the pipeline is reset.
     pub fn generation(&self) -> u64 {
         self.shared.lock().generation
+    }
+
+    /// Whether anything of this level is queued or running.
+    pub fn is_busy_with(&self, level: Level) -> bool {
+        let s = self.shared.lock();
+        let running = |(k, c): (&Key, &Cancel)| k.1 == level && !c.is_cancelled();
+        s.queue.iter().any(|j| j.key.1 == level) || s.running.iter().any(running)
     }
 }
 
@@ -396,10 +414,12 @@ fn worker(shared: &Shared, decoder: &dyn Decode, on_ready: &(dyn Fn() + Send + S
                     .queue
                     .iter()
                     .enumerate()
+                    .filter(|(_, j)| j.key.1 != Level::Full || s.full < shared.most_full)
                     .min_by_key(|(_, j)| j.priority)
                     .map(|(i, _)| i)
                 {
                     let job = s.queue.swap_remove(i);
+                    s.full += usize::from(job.key.1 == Level::Full);
                     // Replaces a cancelled run of the same key, whose result is discarded.
                     s.running.insert(job.key, job.cancel.clone());
                     break job;
@@ -415,6 +435,7 @@ fn worker(shared: &Shared, decoder: &dyn Decode, on_ready: &(dyn Fn() + Send + S
         }))
         .unwrap_or_else(|_| Err("the decoder stopped unexpectedly".to_owned()));
         let mut s = shared.lock();
+        s.full -= usize::from(job.key.1 == Level::Full);
         // Only forget our own entry: a fresh job for the same key may be running by now.
         if s.running.get(&job.key).is_some_and(|c| c.same(&job.cancel)) {
             s.running.remove(&job.key);
@@ -608,6 +629,21 @@ mod tests {
                 (4, Level::Screen)
             ]
         );
+    }
+
+    #[test]
+    fn full_previews_leave_a_worker_for_the_next_photo() {
+        let fake = Fake::new(1, 4);
+        *fake.gate.lock().unwrap() = false;
+        let p = pipeline(&fake, 2, 1 << 20);
+        p.want(&[(1, Level::Full), (2, Level::Full), (3, Level::Screen)]);
+        // Both workers are held in their first job: only one of them on a full preview.
+        wait_until(|| p.shared.lock().running.len() == 2);
+        *fake.gate.lock().unwrap() = true;
+        fake.open.notify_all();
+        wait_until(|| p.get((2, Level::Full)).is_some());
+        let last = fake.order.lock().unwrap().last().copied();
+        assert_eq!(last, Some((2, Level::Full)));
     }
 
     #[test]

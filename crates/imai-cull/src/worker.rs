@@ -5,10 +5,11 @@
 //! copies and removes files, writes XMP sidecars and the session file, and reports every write
 //! back. Commands are handled in order, one at a time, so two writes never race.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::book::Marks;
@@ -34,6 +35,9 @@ pub enum Command {
     /// Make the output match the marks for all these photos now (the Save command, and any
     /// photo whose marks changed while in batch mode).
     SaveAll(Vec<Source>),
+    /// Put these picks into their species folders inside `Picks/` now (`None`: back to the
+    /// usual place), in either mode. Reported and stopped like [`Command::SaveAll`].
+    Sort(Vec<(Source, Marks, Option<String>)>),
     /// Change the mode and settings.
     Settings(SaveMode, SessionSettings),
     /// Write these new files at the top of the output folder (the scorecard's CSV and JSON),
@@ -62,7 +66,15 @@ impl std::fmt::Display for StartError {
 pub enum Report {
     /// Something was written, found, removed or failed.
     Event(Event),
-    /// A [`Command::SaveAll`] ended: every photo done, or stopped part-way.
+    /// A photo's copy went into another species folder, or out of them: the one it is in now
+    /// (`None`: its usual place, or not copied).
+    Placed {
+        /// The photo's id.
+        id: String,
+        /// Its folder inside `Picks/`.
+        folder: Option<String>,
+    },
+    /// A [`Command::SaveAll`] or [`Command::Sort`] ended: every photo done, or stopped part-way.
     SaveDone {
         /// Stopped before the end.
         stopped: bool,
@@ -81,6 +93,11 @@ pub struct Progress {
     /// Set to stop a [`Command::SaveAll`] after the current photo.
     pub stop: AtomicBool,
 }
+
+/// The writers of this program are numbered.
+static NUMBER: AtomicU64 = AtomicU64::new(1);
+/// The last writer that opened each output folder (resolved, so however it was spelled).
+static NEWEST: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
 
 /// The writer thread's handle. Dropping it lets the thread finish what was sent, then exit.
 pub struct CullWorker {
@@ -110,11 +127,25 @@ impl CullWorker {
             user: e.to_string(),
             log: e.log_text(),
         })?;
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut n) = NEWEST.lock() {
+            n.insert(writer.output_root().to_path_buf(), number);
+        }
         let mut ledger = Ledger::open(writer.output_root(), settings).map_err(|e| StartError {
             user: e.to_string(),
             log: e.to_string(),
         })?;
         ledger.set_settings(settings);
+        if ledger.doc().open_since.is_some() {
+            let r = ledger.recover(&writer);
+            tracing::warn!(
+                op = "cull_recover",
+                moved = r.moved,
+                gone = r.gone,
+                twice = r.twice,
+                "Imai was stopped in the middle the last time; the folder was compared with its record"
+            );
+        }
         let doc = ledger.doc().clone();
         let (tx, crx) = mpsc::channel::<Command>();
         let (rtx, rx) = mpsc::channel::<Report>();
@@ -122,7 +153,12 @@ impl CullWorker {
         let p = Arc::clone(&progress);
         let join = std::thread::Builder::new()
             .name("imai-cull-writer".into())
-            .spawn(move || run(&writer, ledger, mode, &crx, &rtx, &p, &*repaint))
+            .spawn(move || {
+                // Only a writer that changed something has something to end.
+                if run(&writer, &mut ledger, mode, &crx, &rtx, &p, &*repaint) {
+                    end(number, &writer, &mut ledger);
+                }
+            })
             .map_err(|e| StartError {
                 user: e.to_string(),
                 log: e.to_string(),
@@ -147,6 +183,13 @@ impl CullWorker {
     /// Sends a command. Returns `false` if the thread has stopped.
     pub fn send(&self, c: Command) -> bool {
         self.tx.as_ref().is_some_and(|tx| tx.send(c).is_ok())
+    }
+
+    /// The thread has ended though nobody asked it to: nothing sent to it is done any more.
+    pub fn is_dead(&self) -> bool {
+        self.join
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
     }
 
     /// Reports received so far.
@@ -193,13 +236,13 @@ impl Drop for CullWorker {
 
 fn run(
     w: &GuardedWriter,
-    mut ledger: Ledger,
+    ledger: &mut Ledger,
     mut mode: SaveMode,
     rx: &Receiver<Command>,
     tx: &Sender<Report>,
     progress: &Progress,
     repaint: &(dyn Fn() + Send + Sync),
-) {
+) -> bool {
     let send = |e: Event| {
         let _ = tx.send(Report::Event(e));
     };
@@ -211,8 +254,18 @@ fn run(
     for e in ledger.retry_orphans(w) {
         send(e);
     }
+    let mut wrote = false;
     while let Ok(cmd) = rx.recv() {
         let mut changed = false;
+        let writes = match &cmd {
+            Command::Marks(items) => mode == SaveMode::Live && !items.is_empty(),
+            Command::SaveAll(_) | Command::Sort(_) => true,
+            Command::Export(_) | Command::Settings(..) => false,
+        };
+        wrote |= writes;
+        if writes && ledger.begin() {
+            save_session(w, ledger, &send);
+        }
         match cmd {
             Command::Marks(items) => {
                 progress.total.store(items.len(), Ordering::Relaxed);
@@ -221,46 +274,27 @@ fn run(
                     ledger.set_marks(src, *marks);
                     changed = true;
                     if mode == SaveMode::Live {
-                        for e in ledger.reconcile(w, src) {
+                        for e in reconcile(w, ledger, src, tx) {
                             send(e);
                         }
                     }
                     progress.done.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            Command::SaveAll(sources) => {
-                // `stop` is cleared by the sender before it queues the save, so a Stop pressed
-                // while this waited behind other commands still counts.
-                progress.total.store(sources.len(), Ordering::Relaxed);
-                progress.done.store(0, Ordering::Relaxed);
-                for e in ledger.retry_orphans(w) {
-                    send(e);
-                }
-                let mut stopped = false;
-                let mut last_save = std::time::Instant::now();
-                for (n, src) in sources.iter().enumerate() {
-                    if progress.stop.load(Ordering::Relaxed) {
-                        stopped = true;
-                        break;
-                    }
-                    for e in ledger.reconcile(w, src) {
-                        send(e);
-                    }
-                    changed = true;
-                    progress.done.fetch_add(1, Ordering::Relaxed);
-                    // A long save keeps the session on disk as it goes, so a crash or power
-                    // cut forgets no copy already made.
-                    if (n + 1) % 25 == 0 || last_save.elapsed() > Duration::from_secs(5) {
-                        save_session(w, &mut ledger, &send);
-                        last_save = std::time::Instant::now();
-                    }
-                    repaint();
-                }
-                if changed {
-                    save_session(w, &mut ledger, &send);
-                    changed = false;
-                }
-                let _ = tx.send(Report::SaveDone { stopped });
+            Command::SaveAll(mut sources) => {
+                // Those with marks, and those that lost theirs but still have a copy.
+                sources.retain(|s| ledger.knows(s));
+                save_many(w, ledger, sources.len(), tx, progress, repaint, |l, n| {
+                    reconcile(w, l, &sources[n], tx)
+                });
+            }
+            Command::Sort(items) => {
+                save_many(w, ledger, items.len(), tx, progress, repaint, |l, n| {
+                    let (src, marks, folder) = &items[n];
+                    l.set_marks(src, *marks);
+                    l.set_folder(&src.id(), folder.clone());
+                    reconcile(w, l, src, tx)
+                });
             }
             Command::Export(files) => {
                 for (name, bytes) in files {
@@ -287,11 +321,87 @@ fn run(
             }
         }
         if changed {
-            save_session(w, &mut ledger, &send);
+            save_session(w, ledger, &send);
         }
         let _ = tx.send(Report::Idle);
         repaint();
     }
+    wrote
+}
+
+/// Everything is done: says so in the session file. Not by a writer whose folder another has
+/// opened since, as the file is that one's now; then folder and record are compared once more, no
+/// harm.
+fn end(number: u64, w: &GuardedWriter, ledger: &mut Ledger) {
+    let newest = NEWEST.lock().ok();
+    if newest.as_ref().and_then(|n| n.get(w.output_root())) == Some(&number)
+        && ledger.end()
+        && let Err(e) = ledger.save(w)
+    {
+        tracing::warn!(op = "cull_session", error = %e.log_text(), "could not note that all is done");
+    }
+}
+
+/// Reconciles one photo, and tells when its copy went into or out of a species folder.
+fn reconcile(
+    w: &GuardedWriter,
+    ledger: &mut Ledger,
+    src: &Source,
+    tx: &Sender<Report>,
+) -> Vec<Event> {
+    let id = src.id();
+    let before = ledger.placed_in(&id);
+    let events = ledger.reconcile(w, src);
+    let folder = ledger.placed_in(&id);
+    if folder != before {
+        let _ = tx.send(Report::Placed { id, folder });
+    }
+    events
+}
+
+/// Makes the output match the ledger for `total` photos, one at a time with `one`, saying how far it is; can be stopped.
+/// `stop` is cleared by the sender before it queues the command, so a Stop pressed while this
+/// waited behind other commands still counts.
+fn save_many(
+    w: &GuardedWriter,
+    ledger: &mut Ledger,
+    total: usize,
+    tx: &Sender<Report>,
+    progress: &Progress,
+    repaint: &(dyn Fn() + Send + Sync),
+    mut one: impl FnMut(&mut Ledger, usize) -> Vec<Event>,
+) {
+    let send = |e: Event| {
+        let _ = tx.send(Report::Event(e));
+    };
+    progress.total.store(total, Ordering::Relaxed);
+    progress.done.store(0, Ordering::Relaxed);
+    for e in ledger.retry_orphans(w) {
+        send(e);
+    }
+    let mut stopped = false;
+    let mut last_save = std::time::Instant::now();
+    for n in 0..total {
+        if progress.stop.load(Ordering::Relaxed) {
+            stopped = true;
+            break;
+        }
+        for e in one(ledger, n) {
+            send(e);
+        }
+        progress.done.fetch_add(1, Ordering::Relaxed);
+        // A long save keeps the session on disk as it goes, so a crash or power cut forgets no
+        // copy already made.
+        if (n + 1) % 25 == 0 || last_save.elapsed() > Duration::from_secs(5) {
+            save_session(w, ledger, &send);
+            last_save = std::time::Instant::now();
+        }
+        repaint();
+    }
+    if total > 0 {
+        save_session(w, ledger, &send);
+    }
+    let _ = tx.send(Report::SaveDone { stopped });
 }
 
 fn save_session(w: &GuardedWriter, ledger: &mut Ledger, send: &dyn Fn(Event)) {

@@ -14,6 +14,9 @@ use imai_vision::bursts::Split;
 use crate::library::Photo;
 use crate::sharpness::{Job, Measured, Scorer};
 
+/// What the places are worked out from: photos, ready, gap in ms, measured, (suggest, by face).
+type Key = (usize, bool, u64, usize, (bool, bool));
+
 /// What a cache file says it holds; a cache from another measure or preview size is ignored.
 const CACHE_VERSION: &str = "imai-analysis-2:tenengrad:1600";
 
@@ -50,6 +53,8 @@ pub struct Place {
     pub rank: Option<usize>,
     /// The first pass's marks.
     pub marks: Marks,
+    /// How clear its face is ([`Analysis::clear`]).
+    pub clear: Option<f64>,
 }
 
 /// The analysis of a folder.
@@ -63,8 +68,13 @@ pub struct Analysis {
     places: Vec<Place>,
     /// Each moment's frames (indexes), in capture order.
     members: HashMap<usize, Vec<usize>>,
+    /// Each burst's frames (indexes), in capture order.
+    bursts: HashMap<usize, Vec<usize>>,
+    /// How well the animal is in focus, by photo id, where that was measured; it then decides
+    /// over the focus point's sharpness.
+    animal: HashMap<usize, f64>,
     /// What `places` was worked out from: (photos, ready, gap in ms, measured, suggest).
-    key: Option<(usize, bool, u64, usize, bool)>,
+    key: Option<Key>,
     /// What the scorer was last asked for: (current moment, current photo / stretch, photos,
     /// ready, moments known, the scorer running low).
     plan: Option<(usize, usize, usize, bool, usize, bool)>,
@@ -74,6 +84,8 @@ pub struct Analysis {
     pub generation: u64,
     /// The first pass is on: suggested and soft frames are marked.
     pub suggest: bool,
+    /// Animals are looked for: then nothing is said of a photo until its face was measured.
+    pub by_face: bool,
     /// When places were last worked out.
     worked_out: std::time::Instant,
     /// The photos (count, metadata read) the saved measurements were last applied to.
@@ -84,6 +96,27 @@ pub struct Analysis {
 const PLAN_AHEAD: usize = 96;
 /// How far the current photo may move before the scorer's order is planned again.
 const PLAN_STRETCH: usize = 16;
+
+/// How much clearer the best face must be than the next to be called the best. Closer than this,
+/// frames look the same and the choice is the user's.
+const LEAD: f64 = 0.03;
+
+/// Which of `clear`, the faces of a moment or burst ([`Analysis::clear`]), is clearly the
+/// sharpest: sharp in itself, and by more than a hair.
+pub fn clear_best(clear: &[f64]) -> Option<usize> {
+    let best = (0..clear.len()).max_by(|&a, &b| clear[a].total_cmp(&clear[b]).then(b.cmp(&a)))?;
+    let next = (0..clear.len())
+        .filter(|&i| i != best)
+        .map(|i| clear[i])
+        .fold(0.0, f64::max);
+    let sharp = clear[best] >= f64::from(imai_vision::clarity::HEAD_SHARP);
+    (clear.len() > 1 && sharp && clear[best] - next >= LEAD).then_some(best)
+}
+
+/// Whether a face this clear is soft. 0 is no face at all.
+fn is_soft(clear: f64) -> bool {
+    clear > 0.0 && clear < f64::from(imai_vision::clarity::HEAD_SOFT)
+}
 
 /// How often places are worked out again while measurements stream in.
 const RECOMPUTE_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
@@ -102,14 +135,29 @@ impl Analysis {
             cached,
             places: Vec::new(),
             members: HashMap::new(),
+            bursts: HashMap::new(),
+            animal: HashMap::new(),
             key: None,
             plan: None,
             dirty: false,
             generation: 0,
             suggest: true,
+            by_face: true,
             worked_out: std::time::Instant::now(),
             cache_applied: None,
         }
+    }
+
+    /// The card is back: what could not be read is measured after all.
+    pub fn retry(&mut self) {
+        self.measured.retain(|_, m| m.is_some());
+        self.key = None;
+        self.plan = None;
+    }
+
+    /// How many bursts there are.
+    pub fn bursts(&self) -> usize {
+        self.bursts.len()
     }
 
     /// The cache file's name for a folder.
@@ -170,7 +218,7 @@ impl Analysis {
             ready,
             gap_ms,
             self.measured.len(),
-            self.suggest,
+            (self.suggest, self.by_face),
         );
         // While measurements stream in, work things out again at most every 200 ms: about
         // 2 ms for 5,000 photos in a release build, but no need to do it for every photo.
@@ -231,7 +279,9 @@ impl Analysis {
                 key: keys[i],
             })
             .collect();
-        let marks = if self.suggest {
+        // Where animals are looked for, only a face says anything: the sharpest part of a frame
+        // may be the ground.
+        let marks = if self.suggest && !self.by_face {
             assist::first_pass(&items)
         } else {
             vec![Marks::default(); items.len()]
@@ -249,6 +299,7 @@ impl Analysis {
                 of_best: None,
                 rank: None,
                 marks: marks[i],
+                clear: None,
             })
             .collect();
         for frames in members.values() {
@@ -266,9 +317,76 @@ impl Analysis {
                 }
             }
         }
+        for frames in members.values() {
+            self.best_in_focus(photos, frames, &mut places);
+        }
         self.places = places;
         self.members = members;
+        self.bursts.clear();
+        for (i, p) in self.places.iter().enumerate() {
+            if let Some(b) = p.burst {
+                self.bursts.entry(b).or_default().push(i);
+            }
+        }
         self.generation += 1;
+    }
+
+    /// Ranks a moment by how sharp the faces are, once that is known of every frame, and
+    /// suggests its best if there clearly is one.
+    fn best_in_focus(&self, photos: &[Photo], frames: &[usize], places: &mut [Place]) {
+        for &i in frames {
+            places[i].clear = self.animal.get(&photos[i].id).copied();
+            places[i].marks.soft |= self.suggest && places[i].clear.is_some_and(is_soft);
+        }
+        let keys: Option<Vec<f64>> = frames.iter().map(|&i| places[i].clear).collect();
+        let Some(keys) = keys.filter(|k| k.len() > 1 && k.iter().any(|v| *v > 0.0)) else {
+            return;
+        };
+        let best = clear_best(&keys).filter(|_| self.suggest);
+        let keys: Vec<Option<f64>> = keys.into_iter().map(Some).collect();
+        for (pos, r) in imai_vision::rank(&keys).into_iter().enumerate() {
+            let place = &mut places[frames[r]];
+            place.rank = Some(pos + 1);
+            place.of_best = None;
+            place.marks.suggested = best == Some(r);
+        }
+    }
+
+    /// Photo `i`'s face beside the sharpest of its moment, in words. Frames too close to tell
+    /// apart are not ranked.
+    pub fn beside_the_best(&self, i: usize) -> &'static str {
+        let mine = self.clear(i).unwrap_or(0.0);
+        let frames = self.moment_frames(i);
+        let best = frames
+            .iter()
+            .filter_map(|&j| self.clear(j))
+            .fold(0.0, f64::max);
+        if self.places.get(i).is_some_and(|p| p.marks.suggested) {
+            "the sharpest"
+        } else if best - mine < LEAD {
+            "as sharp as the best"
+        } else {
+            "less sharp than the best"
+        }
+    }
+
+    /// How clear the face in photo `i` is ([`imai_vision::clarity::head`]), 0 without one,
+    /// `None` until its whole moment was looked at.
+    pub fn clear(&self, i: usize) -> Option<f64> {
+        self.places.get(i)?.clear
+    }
+
+    /// Takes how well the animal is in focus in each photo, by its id.
+    pub fn set_animal(&mut self, keys: HashMap<usize, f64>) {
+        if self.animal != keys {
+            self.animal = keys;
+            self.key = None;
+        }
+    }
+
+    /// Every moment's frames, in capture order.
+    pub fn moments(&self) -> impl Iterator<Item = &Vec<usize>> {
+        self.members.values()
     }
 
     /// Asks the scorer for every unmeasured photo: the current moment first, then by distance.
@@ -316,6 +434,11 @@ impl Analysis {
         self.cache_applied = None;
     }
 
+    /// Makes the measuring wait while a photo to look at is decoded.
+    pub fn hold(&self, on: bool) {
+        self.scorer.hold(on);
+    }
+
     /// Sets what was measured for a photo, as if the scorer had (tests, and a photo measured
     /// again).
     #[doc(hidden)]
@@ -356,12 +479,11 @@ impl Analysis {
 
     /// The frames of photo `i`'s burst, in capture order (empty for a single shot).
     pub fn burst_frames(&self, i: usize) -> Vec<usize> {
-        let Some(b) = self.places.get(i).and_then(|p| p.burst) else {
-            return Vec::new();
-        };
-        (0..self.places.len())
-            .filter(|&j| self.places[j].burst == Some(b))
-            .collect()
+        let burst = self.places.get(i).and_then(|p| p.burst);
+        burst
+            .and_then(|b| self.bursts.get(&b))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The moments of photo `i`'s burst, in order: (moment, its frames).

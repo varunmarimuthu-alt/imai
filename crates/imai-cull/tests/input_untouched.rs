@@ -322,6 +322,8 @@ fn refuses_output_through_a_bind_mount_of_the_input() {
         .is_ok_and(|s| s.success());
     assert!(ok, "bind mount failed (not root?)");
     let _guard = Unmount(view.clone());
+    // A leftover-looking temporary name in the card: never Imai's to clean up.
+    fs::write(f.input.join(".imai-tmp-not-ours"), b"card data").unwrap();
 
     let before = snapshot(&f.input);
     for out in [view.clone(), view.join("Picks"), view.join("DCIM/new")] {
@@ -346,6 +348,8 @@ fn refuses_output_through_a_bind_mount_of_the_input() {
         let err = w.write_bytes(Path::new(dest), b"x").unwrap_err();
         assert!(matches!(err, CullError::Escapes(_)), "{dest}: {err}");
     }
+    // Cleaning stale temporary files does not walk into the mounted card.
+    w.clean_stale_temps(std::time::Duration::ZERO);
     assert_eq!(snapshot(&f.input), before);
 }
 
@@ -537,6 +541,7 @@ fn replacing_and_removing_own_files_leave_the_input_byte_identical() {
 #[test]
 fn removing_through_a_link_into_the_input_is_refused() {
     let f = fixture();
+    fs::create_dir(f.input.join("DCIM/EMPTY")).unwrap();
     let before = snapshot(&f.input);
     let w = GuardedWriter::new(&f.input, &f.output).unwrap();
     fs::create_dir_all(f.output.join("Picks")).unwrap();
@@ -557,6 +562,11 @@ fn removing_through_a_link_into_the_input_is_refused() {
         w.replace_own(Path::new("Picks/link.NEF"), b"x", Some(card_hash))
             .is_err()
     );
+    // An empty folder of the card, reached through the link, and the link itself, stay.
+    w.tidy_empty(Path::new("Picks/DCIM/EMPTY"));
+    w.tidy_empty(Path::new("Picks/DCIM"));
+    assert!(f.input.join("DCIM/EMPTY").is_dir());
+    assert!(fs::symlink_metadata(f.output.join("Picks/DCIM")).is_ok());
     // A hard link to a card file is refused too (it has another name).
     if fs::hard_link(&card, f.output.join("Picks/hard.NEF")).is_ok() {
         assert!(matches!(
@@ -568,9 +578,8 @@ fn removing_through_a_link_into_the_input_is_refused() {
 }
 
 #[test]
-fn culling_and_importing_leave_the_card_byte_identical() {
+fn culling_leaves_the_card_byte_identical() {
     use imai_cull::book::{Decision, Marks};
-    use imai_cull::import::{ImportFile, ImportPlan, import};
     use imai_cull::ledger::{Ledger, SessionSettings, Source};
 
     let f = fixture();
@@ -578,6 +587,7 @@ fn culling_and_importing_leave_the_card_byte_identical() {
     let w = GuardedWriter::new(&f.input, &f.output).unwrap();
     let settings = SessionSettings {
         copy_rejects: true,
+        copy_jpegs: true,
         ..SessionSettings::default()
     };
     let mut ledger = Ledger::open(w.output_root(), settings).unwrap();
@@ -608,40 +618,12 @@ fn culling_and_importing_leave_the_card_byte_identical() {
         ledger.save(&w).unwrap();
     }
 
-    let tmp = tempfile::tempdir().unwrap();
-    let plan = ImportPlan {
-        card: f.input.clone(),
-        working: tmp.path().join("work"),
-        backup: Some(tmp.path().join("backup")),
-        template: imai_cull::import::DEFAULT_TEMPLATE.into(),
-        date_folders: true,
-    };
-    let files: Vec<ImportFile> = fs::read_dir(&dcim)
-        .unwrap()
-        .map(|e| {
-            let p = e.unwrap().path();
-            ImportFile {
-                bytes: fs::metadata(&p).unwrap().len(),
-                path: p,
-            }
-        })
-        .collect();
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    let r = import(
-        &plan,
-        &files,
-        &|_| Some("2026-12-01".into()),
-        &mut |_| {},
-        &stop,
-    )
-    .unwrap();
-    assert!(r.all_verified(), "{r:?}");
     assert_eq!(snapshot(&f.input), before);
 }
 
 #[test]
 fn exporting_the_scorecard_writes_new_files_only_and_leaves_the_input_byte_identical() {
-    use imai_cull::ledger::{Event, SessionSettings};
+    use imai_cull::ledger::Event;
     use imai_cull::worker::{Command, CullWorker, Report, SaveMode};
 
     let f = fixture();
@@ -650,14 +632,8 @@ fn exporting_the_scorecard_writes_new_files_only_and_leaves_the_input_byte_ident
     fs::create_dir_all(&f.output).unwrap();
     fs::write(f.output.join("imai-scorecard.csv"), b"the user's own").unwrap();
     let noop: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
-    let (worker, _) = CullWorker::start(
-        &f.input,
-        &f.output,
-        SaveMode::Live,
-        SessionSettings::default(),
-        noop,
-    )
-    .unwrap();
+    let (worker, _) =
+        CullWorker::start(&f.input, &f.output, SaveMode::Live, with_jpegs(), noop).unwrap();
     let card = imai_cull::scorecard::build(&[], 0);
     for _ in 0..2 {
         worker.send(Command::Export(vec![
@@ -696,4 +672,136 @@ fn exporting_the_scorecard_writes_new_files_only_and_leaves_the_input_byte_ident
     );
     assert!(!f.output.parent().unwrap().join("escape.csv").exists());
     assert_eq!(snapshot(&f.input), before);
+}
+
+/// Sorting picks into species folders, renaming the species, taking them out again, and the
+/// refusals on the way.
+#[test]
+fn sorting_into_species_folders_leaves_the_card_byte_identical() {
+    use imai_cull::book::{Decision, Marks};
+    use imai_cull::ledger::{Event, Ledger, SORTED_SCHEMA_VERSION, Source};
+
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let w = GuardedWriter::new(&f.input, &f.output).unwrap();
+    let mut ledger = Ledger::open(w.output_root(), with_jpegs()).unwrap();
+    let dcim = f.input.join("DCIM/100NZ8__");
+    let src = Source {
+        rel: "DCIM/100NZ8__/DSC_0000.NEF".into(),
+        path: dcim.join("DSC_0000.NEF"),
+        bytes: fs::metadata(dcim.join("DSC_0000.NEF")).unwrap().len(),
+        captured: None,
+        sidecars: vec![dcim.join("DSC_0000.JPG")],
+    };
+    let id = src.id();
+    let out = w.output_root().to_path_buf();
+    let picked = |rating| Marks {
+        decision: Some(Decision::Pick),
+        rating,
+        label: None,
+    };
+    let put = |l: &mut Ledger, folder: Option<&str>| {
+        l.set_folder(&id, folder.map(Into::into));
+        let events = l.reconcile(&w, &src);
+        l.save(&w).unwrap();
+        events
+    };
+    let there = |dir: &str| {
+        ["DSC_0000.NEF", "DSC_0000.JPG", "DSC_0000.xmp"]
+            .map(|n| out.join("Picks").join(dir).join(n).is_file())
+    };
+    ledger.set_marks(&src, picked(3));
+    ledger.reconcile(&w, &src);
+    assert_eq!(there("DCIM/100NZ8__"), [true; 3]);
+
+    // Into a folder, to another, and the rating follows.
+    for (to, from) in [
+        ("Birds/Indian Pitta", "DCIM/100NZ8__"),
+        ("Birds/Indian Roller", "Birds/Indian Pitta"),
+    ] {
+        let events = put(&mut ledger, Some(to));
+        assert!(!events.iter().any(Event::is_failure), "{events:?}");
+        assert_eq!((there(to), there(from)), ([true; 3], [false; 3]));
+        assert_eq!(ledger.placed_in(&id).as_deref(), Some(to));
+    }
+    ledger.set_marks(&src, picked(5));
+    ledger.reconcile(&w, &src);
+    let xmp = out.join("Picks/Birds/Indian Roller/DSC_0000.xmp");
+    assert!(fs::read_to_string(&xmp).unwrap().contains('5'));
+
+    // An older Imai would forget the folders, so it must not open this session.
+    let text = fs::read_to_string(out.join("imai-session.json")).unwrap();
+    assert!(text.contains(&format!("\"schema_version\": {SORTED_SCHEMA_VERSION}")));
+    let again = Ledger::open(&out, with_jpegs()).unwrap();
+    assert_eq!(again.placed_in(&id).as_deref(), Some("Birds/Indian Roller"));
+
+    // Edited in Lightroom since: it stays, with its edits.
+    let ours = fs::read(&xmp).unwrap();
+    fs::write(&xmp, "edited").unwrap();
+    let events = put(&mut ledger, Some("Birds/Indian Pitta"));
+    assert!(matches!(&events[0], Event::Left { .. }), "{events:?}");
+    assert_eq!(there("Birds/Indian Roller"), [true; 3]);
+    assert_eq!(there("Birds/Indian Pitta"), [false; 3]);
+    assert_eq!(fs::read(&xmp).unwrap(), b"edited");
+    fs::write(&xmp, ours).unwrap();
+
+    // A folder that would leave the output is refused, and the copy stays.
+    for bad in ["../../elsewhere", "/etc", "Birds/CON"] {
+        let events = put(&mut ledger, Some(bad));
+        assert!(events.iter().any(Event::is_failure), "{bad}: {events:?}");
+        assert_eq!(there("Birds/Indian Roller"), [true; 3], "{bad}");
+    }
+    // Imai's own copy is moved, so the card need not be there.
+    let gone = Source {
+        path: f.input.join("no such folder/DSC_0000.NEF"),
+        ..src.clone()
+    };
+    ledger.set_folder(&id, Some("Birds/Indian Pitta".into()));
+    let events = ledger.reconcile(&w, &gone);
+    assert!(!events.iter().any(Event::is_failure), "{events:?}");
+    assert_eq!(there("Birds/Indian Pitta"), [true; 3]);
+
+    // Back to the usual place, then unpicked: nothing of Imai's is left.
+    put(&mut ledger, None);
+    assert_eq!(there("DCIM/100NZ8__"), [true; 3]);
+    ledger.set_marks(&src, Marks::default());
+    ledger.reconcile(&w, &src);
+    assert_eq!(there("DCIM/100NZ8__"), [false; 3]);
+    assert_eq!(snapshot(&f.input), before);
+}
+
+/// The folder chooser makes and renames folders where the user puts keepers, and nowhere on the
+/// card: not in it, not the card itself, not a folder that holds it.
+#[test]
+fn the_folder_chooser_changes_nothing_on_the_card() {
+    let f = fixture();
+    let before = snapshot(&f.input);
+    let reading = [f.input.clone()];
+    let dcim = f.input.join("DCIM");
+    for parent in [&f.input, &dcim, &dcim.join("100NZ8__")] {
+        let e = GuardedWriter::new_folder(parent, "Keepers", &reading).unwrap_err();
+        assert!(matches!(e, CullError::ReadOnly(_)), "{e}");
+    }
+    let above = f.input.parent().unwrap();
+    for dir in [&f.input, &dcim, &dcim.join("100NZ8__"), above] {
+        let e = GuardedWriter::rename_folder(dir, "Other", &reading, &[]).unwrap_err();
+        assert!(matches!(e, CullError::ReadOnly(_)), "{e}");
+    }
+    // A camera's folders are left alone even when the caller does not know of the card.
+    assert!(GuardedWriter::new_folder(&dcim, "Keepers", &[]).is_err());
+    assert!(GuardedWriter::rename_folder(&dcim, "Other", &[], &[]).is_err());
+    assert_eq!(snapshot(&f.input), before);
+
+    let made = GuardedWriter::new_folder(above, "Keepers", &reading).unwrap();
+    GuardedWriter::rename_folder(&made, "Kabini", &reading, &[]).unwrap();
+    assert!(above.join("Kabini").is_dir());
+    assert_eq!(snapshot(&f.input), before);
+}
+
+/// The camera's JPEG is copied beside its RAW too, so the pair's own rules are tested.
+fn with_jpegs() -> imai_cull::ledger::SessionSettings {
+    imai_cull::ledger::SessionSettings {
+        copy_jpegs: true,
+        ..imai_cull::ledger::SessionSettings::default()
+    }
 }

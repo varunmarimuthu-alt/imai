@@ -18,6 +18,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::TryRecvError;
 use std::time::Instant;
 
 use imai_cull::book::{Book, Change, Edit, Entry, PhotoKey};
@@ -46,9 +47,53 @@ pub struct Pointer {
     /// away): their old marks in the output's session must not come back.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub cleared: std::collections::BTreeSet<String>,
+    /// What was culled here before, when the folder is on a card: every card has the same drive
+    /// letter, and the keepers of one never go to the folder of another.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<Earlier>,
     /// Imai 2.0-alpha.3 kept decisions here as `photos`; read once and carried over.
     #[serde(default, skip_serializing)]
     photos: BTreeMap<String, OldEntry>,
+}
+
+/// Another card that was culled at the same place.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Earlier {
+    /// Where its keepers are.
+    #[serde(default)]
+    pub output: Option<String>,
+    /// Its marks.
+    #[serde(default)]
+    pub marks: BTreeMap<String, Entry>,
+    /// Unmarked there, and not yet sent to the output folder.
+    #[serde(default)]
+    pub cleared: std::collections::BTreeSet<String>,
+}
+
+/// So many photos of a cull are looked for on a card.
+const LOOKED_FOR: usize = 50;
+
+/// So many earlier cards are remembered.
+const EARLIER: usize = 20;
+
+impl Earlier {
+    fn is_empty(&self) -> bool {
+        self.output.is_none() && self.marks.is_empty() && self.cleared.is_empty()
+    }
+
+    /// How many of its photos are on the card: among the photos opened (`ids`), or else, of the
+    /// first few, there on the drive (`on_card`), only not shown, such as the JPEG of a RAW file.
+    fn on(
+        &self,
+        ids: &std::collections::HashSet<String>,
+        on_card: &impl Fn(&str) -> bool,
+    ) -> usize {
+        let all = || self.marks.keys().chain(&self.cleared);
+        match all().filter(|id| ids.contains(*id)).count() {
+            0 => all().take(LOOKED_FOR).filter(|id| on_card(id)).count(),
+            n => n,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -89,6 +134,44 @@ impl Pointer {
             }
         }
         p
+    }
+
+    /// Goes on with what belongs to the card that is in, by the photos (`ids`) on it: the marks
+    /// and the output folder of the last one stay its own. Whether it is another card than the
+    /// last time.
+    pub fn for_card(
+        &mut self,
+        ids: &std::collections::HashSet<String>,
+        on_card: impl Fn(&str) -> bool,
+    ) -> bool {
+        let last = Earlier {
+            output: self.output.take(),
+            marks: std::mem::take(&mut self.marks),
+            cleared: std::mem::take(&mut self.cleared),
+        };
+        let here = last.on(ids, &on_card);
+        let best = self.earlier.iter().enumerate();
+        let best = best
+            .map(|(i, e)| (e.on(ids, &on_card), i))
+            .filter(|(n, _)| *n > here)
+            .max();
+        // An empty card says nothing about whose it is.
+        let same = last.is_empty() || here > 0 || ids.is_empty();
+        let now = match best {
+            Some((_, i)) => self.earlier.remove(i),
+            None if same => {
+                (self.output, self.marks, self.cleared) = (last.output, last.marks, last.cleared);
+                return false;
+            }
+            None => Earlier::default(),
+        };
+        if !last.is_empty() {
+            self.earlier.push(last);
+            let over = self.earlier.len().saturating_sub(EARLIER);
+            self.earlier.drain(..over);
+        }
+        (self.output, self.marks, self.cleared) = (now.output, now.marks, now.cleared);
+        true
     }
 }
 
@@ -241,6 +324,8 @@ pub struct Summary {
     pub cache_verified: Vec<String>,
     /// Imai's earlier copies removed (photos moved or unmarked).
     pub removed: usize,
+    /// Imai's copies moved into other folders.
+    pub moved: usize,
     /// XMP sidecars written.
     pub xmp: usize,
     /// Failures, with why.
@@ -251,12 +336,29 @@ pub struct Summary {
     pub card: bool,
     /// Stopped before the end.
     pub stopped: bool,
+    /// Picks were put into species folders, or taken out: not the end of a cull.
+    pub sorted: bool,
 }
 
 impl Summary {
     /// The headline.
     pub fn headline(&self) -> String {
         let n = self.copied + self.already;
+        if self.sorted && n == 0 {
+            let mut s = format!(
+                "{} {} moved in {}.",
+                thousands(self.moved),
+                if self.moved == 1 { "file" } else { "files" },
+                self.output.display()
+            );
+            if !self.failed.is_empty() {
+                let _ = write!(s, " {} could not be moved.", thousands(self.failed.len()));
+            }
+            if self.stopped {
+                s.push_str(" Stopped before the end.");
+            }
+            return s;
+        }
         let mut s = format!(
             "{} {} copied and verified to {}",
             thousands(n),
@@ -286,6 +388,7 @@ impl Summary {
             }
             Event::AlreadyThere { .. } => self.already += 1,
             Event::Removed { .. } => self.removed += 1,
+            Event::Moved { .. } => self.moved += 1,
             Event::Xmp { .. } => self.xmp += 1,
             Event::Left { dest, why } => self.left.push((dest.clone(), why.clone())),
             Event::Failed { what, error } => self.failed.push((what.clone(), error.clone())),
@@ -329,6 +432,10 @@ pub fn describe(e: &Event) -> StatusLine {
             format!("{} is already in {}, identical", name(dest), folder(dest)),
             false,
         ),
+        Event::Moved { dest } => {
+            let folder = dest.rsplit_once('/').map_or("", |d| d.0);
+            (format!("Moved {} to {folder}", name(dest)), false)
+        }
         Event::Xmp { dest } => (format!("Wrote rating and label to {}", name(dest)), false),
         Event::Removed { dest } => (
             format!(
@@ -375,11 +482,15 @@ pub struct Cull {
     pub mode: SaveMode,
     /// Copy rejects too.
     pub copy_rejects: bool,
+    /// Copy the camera's JPEG beside a RAW too.
+    pub copy_jpegs: bool,
     /// The XMP sidecars to write (from Settings → Image editors).
     pub sidecars: Sidecars,
     /// Marks changed here that no finished save has covered (in live mode the writer covers
     /// them at once, so this only matters in batch mode or without an output folder).
     pub unsaved: bool,
+    /// The species folder each sorted pick's copy is in, by photo id.
+    pub folders: BTreeMap<String, String>,
     /// A batch save in progress, collecting its summary.
     saving: Option<Summary>,
     /// The summary of the last batch save, to show.
@@ -390,6 +501,10 @@ pub struct Cull {
     pub totals: (usize, usize, usize),
     /// Commands sent to the writer and not yet finished.
     pending: usize,
+    /// The photos are on a card: nothing is written anywhere on it.
+    pub on_card: bool,
+    /// Whether a folder is on a camera's card (tests put in their own answer).
+    pub is_card: fn(&Path) -> bool,
 }
 
 /// Status lines kept.
@@ -419,13 +534,17 @@ impl Cull {
             last_write: None,
             mode,
             copy_rejects,
+            copy_jpegs: false,
             sidecars: Sidecars::default(),
             unsaved: false,
+            folders: BTreeMap::new(),
             saving: None,
             summary: None,
             generation: 0,
             totals: (0, 0, 0),
             pending: 0,
+            on_card: false,
+            is_card: imai_raw::media::is_camera_card,
         }
     }
 
@@ -447,6 +566,7 @@ impl Cull {
     fn settings(&self) -> SessionSettings {
         SessionSettings {
             copy_rejects: self.copy_rejects,
+            copy_jpegs: self.copy_jpegs,
             sidecars: self.sidecars,
         }
     }
@@ -467,35 +587,101 @@ impl Cull {
         must_exist: bool,
         repaint: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
+        let out = output.to_path_buf();
+        // The folder that is open already, chosen again: its writer ends first (waited for in
+        // `attach_to`), as two would each find the session file changed by the other.
+        if self.saving.is_none()
+            && self
+                .worker
+                .as_ref()
+                .is_some_and(|w| one_folder(w.output(), output))
+        {
+            self.close_worker();
+        }
+        self.attach_to(input, repaint, move || {
+            if must_exist && !out.is_dir() {
+                Err(unavailable(&out))
+            } else {
+                Ok(out)
+            }
+        })
+    }
+
+    /// Opens a new folder for this shoot in `home`, called `name`, or "name (2)" if there is one
+    /// already: another shoot's keepers are never mixed with these.
+    ///
+    /// # Errors
+    /// As for [`Self::attach`].
+    pub fn attach_new(
+        &mut self,
+        input: &Path,
+        home: &Path,
+        name: &str,
+        repaint: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
+        let (home, name) = (home.to_path_buf(), name.to_owned());
+        self.attach_to(input, repaint, move || {
+            // A drive that is not plugged in is not made up for.
+            if !home.is_dir() {
+                return Err(unavailable(&home));
+            }
+            let names = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name} ({n})")));
+            names
+                .map(|n| home.join(n))
+                .find(|p| p.symlink_metadata().is_err())
+                .ok_or_else(|| unavailable(&home))
+        })
+    }
+
+    /// Opens the folder that `place` finds, which runs off the UI thread too.
+    fn attach_to(
+        &mut self,
+        input: &Path,
+        repaint: Arc<dyn Fn() + Send + Sync>,
+        place: impl FnOnce() -> Result<PathBuf, Unavailable> + Send + 'static,
+    ) -> Result<(), String> {
         if self.saving.is_some() {
             return Err("wait for the save to finish before changing the output folder".into());
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let (input, out) = (input.to_path_buf(), output.to_path_buf());
+        let input = input.to_path_buf();
         let (mode, settings) = (self.mode, self.settings());
+        let (on_card, is_card) = (self.on_card, self.is_card);
         let r2 = Arc::clone(&repaint);
         std::thread::Builder::new()
             .name("imai-cull-open".into())
             .spawn(move || {
+                let out = match place() {
+                    Ok(out) => out,
+                    Err((out, e)) => {
+                        let _ = tx.send((out, Err(e)));
+                        repaint();
+                        return;
+                    }
+                };
+                // Before anything is made there.
+                if is_on_card(&out, on_card.then_some(input.as_path()), is_card) {
+                    let e = imai_cull::worker::StartError {
+                        user: format!(
+                            "{} is on a card, and Imai writes nothing on cards. Choose a folder \
+                             on your computer",
+                            out.display()
+                        ),
+                        log: "the output folder is on a card".to_owned(),
+                    };
+                    let _ = tx.send((out, Err(e)));
+                    repaint();
+                    return;
+                }
                 // A writer for this folder still finishing (the folder was closed a moment
                 // ago) must be done before a new one reads the session.
                 closers::wait_for(&out);
-                let started = if must_exist && !out.is_dir() {
-                    Err(imai_cull::worker::StartError {
-                        user: format!("{} is not available", out.display()),
-                        log: "the output folder is not available".to_owned(),
-                    })
-                } else {
-                    CullWorker::start(&input, &out, mode, settings, r2)
-                };
-                let _ = tx.send(started);
+                let started = CullWorker::start(&input, &out, mode, settings, r2);
+                let _ = tx.send((out, started));
                 repaint();
             })
             .map_err(|e| e.to_string())?;
-        self.attaching = Some(Attaching {
-            output: output.to_path_buf(),
-            rx,
-        });
+        self.attaching = Some(Attaching { rx });
         Ok(())
     }
 
@@ -512,8 +698,19 @@ impl Cull {
     /// Takes in a finished `attach`.
     fn finish_attach(&mut self, photos: &[Photo]) {
         let Some(a) = &self.attaching else { return };
-        let Ok(started) = a.rx.try_recv() else { return };
-        let output = a.output.clone();
+        let (output, started) = match a.rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                // The marks are kept, and choosing the folder again tries again.
+                tracing::error!(op = "cull_output", "opening the output folder stopped");
+                self.attaching = None;
+                let e = "The output folder could not be opened. Choose it again.";
+                self.failure(e);
+                self.output_error = Some(e.to_owned());
+                return;
+            }
+        };
         self.attaching = None;
         match started {
             Ok((worker, doc)) => {
@@ -523,6 +720,11 @@ impl Cull {
                 self.saving = None;
                 let cleared = self.pointer.cleared.clone();
                 self.book.absorb(doc.entries(), &cleared);
+                self.folders = doc
+                    .photos
+                    .iter()
+                    .filter_map(|(id, p)| Some((id.clone(), p.placed_in()?)))
+                    .collect();
                 self.pointer.output = Some(output.to_string_lossy().into_owned());
                 self.needs_output = false;
                 self.output_error = None;
@@ -532,7 +734,7 @@ impl Cull {
                 ids.extend(doc.photos.keys().cloned());
                 self.unsent.extend(ids);
                 self.flush(photos);
-                self.sync_pointer();
+                self.dirty = true;
                 self.generation += 1;
                 tracing::info!(
                     op = "cull_output",
@@ -657,18 +859,12 @@ impl Cull {
             }
             self.unsent.push(id);
         }
-        self.sync_pointer();
         if self.worker.is_some() {
             self.flush(photos);
         } else if changes.iter().any(|c| c.after.decision.is_some()) {
             self.needs_output = true;
         }
         true
-    }
-
-    fn sync_pointer(&mut self) {
-        self.pointer.marks = self.book.entries().clone();
-        self.dirty = true;
     }
 
     /// Sends unsent marks to the writer.
@@ -709,18 +905,15 @@ impl Cull {
         }
     }
 
-    /// Saves now (batch mode's Save): every marked photo, hidden ones included.
+    /// Saves now (batch mode's Save): every marked photo, hidden ones included, and every one
+    /// that is not marked any more but still has its copy.
     pub fn save_all(&mut self, photos: &[Photo], card: bool) {
         let Some(w) = &self.worker else {
             self.needs_output = true;
             return;
         };
-        let pending: std::collections::HashSet<&String> = self.unsent.iter().collect();
-        let sources: Vec<Source> = photos
-            .iter()
-            .filter(|p| !self.marks(p).is_empty() || pending.contains(&photo_id(p)))
-            .map(source)
-            .collect();
+        // The writer knows which of them have marks or copies.
+        let sources: Vec<Source> = photos.iter().map(source).collect();
         let listed: std::collections::HashSet<String> = photos.iter().map(photo_id).collect();
         // Sent now; ids of photos not in this folder stay for later.
         self.unsent.retain(|id| !listed.contains(id));
@@ -740,6 +933,23 @@ impl Cull {
             self.unsaved = true;
             self.failure("the writer stopped");
         }
+    }
+
+    /// Puts picks into their species folders in the output (`None`: back to the usual place),
+    /// with the same progress, Stop and summary as a save. Returns false without an output
+    /// folder, or while another save runs.
+    pub fn sort(&mut self, items: Vec<(Source, Marks, Option<String>)>) -> bool {
+        let Some(w) = &self.worker else { return false };
+        if self.saving.is_some() || items.is_empty() {
+            return false;
+        }
+        w.progress.stop.store(false, Ordering::Relaxed);
+        self.saving = Some(Summary {
+            output: w.output().to_path_buf(),
+            sorted: true,
+            ..Summary::default()
+        });
+        self.send(Command::Sort(items))
     }
 
     /// Stops a batch save after the current photo.
@@ -795,8 +1005,28 @@ impl Cull {
             return;
         }
         self.sidecars = sidecars;
+        self.settings_changed(photos);
+    }
+
+    /// Changes whether a RAW's JPEG is copied too. Turned on in live mode, the picks' are copied
+    /// now; turned off, Imai's copies of them are taken out.
+    pub fn set_copy_jpegs(&mut self, on: bool, photos: &[Photo]) {
+        if on != self.copy_jpegs {
+            self.copy_jpegs = on;
+            self.settings_changed(photos);
+        }
+    }
+
+    /// Tells the writer, and in live mode brings every photo with copies up to date.
+    fn settings_changed(&mut self, photos: &[Photo]) {
         let settings = self.settings();
         self.send(Command::Settings(self.mode, settings));
+        self.copy_again(photos);
+    }
+
+    /// Sends every decided photo again, in live mode: what could not be copied while the card was
+    /// out is copied now. Those that are there already are left as they are.
+    pub fn copy_again(&mut self, photos: &[Photo]) {
         if self.mode == SaveMode::Live {
             let marked: Vec<String> = photos
                 .iter()
@@ -818,6 +1048,8 @@ impl Cull {
             self.failure(&text);
             any = true;
         }
+        // Asked first: what it reported before it ended is still taken in.
+        let dead = self.worker.as_ref().is_some_and(CullWorker::is_dead);
         let reports = self
             .worker
             .as_ref()
@@ -827,7 +1059,24 @@ impl Cull {
         for r in reports {
             self.report(r);
         }
+        if dead {
+            self.writer_died();
+            any = true;
+        }
         any
+    }
+
+    /// The writer ended by itself: no save is waited for any longer, and the output counts as not
+    /// open. The marks are kept, and all sent again when it is opened again.
+    fn writer_died(&mut self) {
+        self.worker = None;
+        self.saving = None;
+        self.pending = 0;
+        self.unsaved = true;
+        let why =
+            "saving stopped unexpectedly. Your marks are kept: choose the output folder again";
+        self.output_error = Some(why.to_owned());
+        self.failure(why);
     }
 
     fn report(&mut self, r: Report) {
@@ -853,6 +1102,12 @@ impl Cull {
                 while self.status.len() > STATUS_KEPT {
                     self.status.pop_front();
                 }
+            }
+            Report::Placed { id, folder } => {
+                match folder {
+                    Some(f) => self.folders.insert(id, f),
+                    None => self.folders.remove(&id),
+                };
             }
             Report::SaveDone { stopped } => {
                 if let Some(mut s) = self.saving.take() {
@@ -899,7 +1154,8 @@ impl Cull {
     }
 
     /// The record as JSON.
-    pub fn pointer_json(&self) -> Vec<u8> {
+    pub fn pointer_json(&mut self) -> Vec<u8> {
+        self.pointer.marks.clone_from(self.book.entries());
         serde_json::to_vec(&self.pointer).unwrap_or_default()
     }
 
@@ -911,10 +1167,40 @@ impl Cull {
 
 /// An output folder being opened on a worker thread.
 struct Attaching {
-    output: PathBuf,
-    rx: std::sync::mpsc::Receiver<
-        Result<(CullWorker, imai_cull::ledger::SessionDoc), imai_cull::worker::StartError>,
-    >,
+    rx: std::sync::mpsc::Receiver<(PathBuf, Started)>,
+}
+
+type Started = Result<(CullWorker, imai_cull::ledger::SessionDoc), imai_cull::worker::StartError>;
+
+/// Whether `out`, which may not be there yet, is on the card that is being culled (`open` is the
+/// folder opened on it) or on any other camera's card.
+fn is_on_card(out: &Path, open: Option<&Path>, is_card: fn(&Path) -> bool) -> bool {
+    // As the system names it, so that a link or another spelling leads to the same place.
+    let real = out.ancestors().find_map(|a| a.canonicalize().ok());
+    let Some(real) = real else { return false };
+    let top = open.and_then(|o| o.canonicalize().ok());
+    let same = top.is_some_and(|t| real.starts_with(imai_raw::media::top_of_card(&t)));
+    same || is_card(&real)
+}
+
+/// A folder that is not there, and what to say about it.
+type Unavailable = (PathBuf, imai_cull::worker::StartError);
+
+fn unavailable(dir: &Path) -> Unavailable {
+    let e = imai_cull::worker::StartError {
+        user: format!("{} is not available", dir.display()),
+        log: "the output folder is not available".to_owned(),
+    };
+    (dir.to_path_buf(), e)
+}
+
+/// Whether two paths are written alike, but for capitals: then they may be one folder.
+fn one_folder(a: &Path, b: &Path) -> bool {
+    let plain = |p: &Path| {
+        let p: PathBuf = p.components().collect();
+        p.to_string_lossy().to_lowercase()
+    };
+    plain(a) == plain(b)
 }
 
 /// Writers that are finishing after their folder was closed or another output chosen.
@@ -952,16 +1238,11 @@ mod closers {
 
     /// Waits for writers of `output` that are still finishing.
     pub(super) fn wait_for(output: &Path) {
-        let mine: Vec<JoinHandle<()>> = match CLOSING.lock() {
-            Ok(mut c) => {
-                let (m, rest): (Vec<_>, Vec<_>) = c.drain(..).partition(|(p, _)| p == output);
-                *c = rest;
-                m.into_iter().map(|(_, h)| h).collect()
-            }
-            Err(_) => Vec::new(),
-        };
-        for h in mine {
-            let _ = h.join();
+        // They stay in the list until they are done: the folder may be opened twice at once.
+        let busy =
+            |(p, h): &(PathBuf, JoinHandle<()>)| super::one_folder(p, output) && !h.is_finished();
+        while CLOSING.lock().is_ok_and(|c| c.iter().any(busy)) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 
@@ -1010,6 +1291,85 @@ mod tests {
         // And it writes the new form.
         let json = serde_json::to_string(&p).unwrap();
         assert!(json.contains("\"marks\"") && !json.contains("\"photos\""));
+    }
+
+    #[test]
+    fn each_card_finds_its_own_marks_and_folder() {
+        let ids = |v: &[&str]| -> std::collections::HashSet<String> {
+            v.iter().map(ToString::to_string).collect()
+        };
+        let mark = |p: &mut Pointer, id: &str, out: &str| {
+            p.marks.insert(
+                id.into(),
+                Entry {
+                    bytes: 1,
+                    captured: None,
+                    marks: Marks::default(),
+                },
+            );
+            p.output = Some(out.into());
+        };
+        let mut p = Pointer::parse(Path::new("/cards/A"), None);
+        assert!(
+            !p.for_card(&ids(&["a|1", "b|1"]), |_| false),
+            "the first ever"
+        );
+        mark(&mut p, "a|1", "one");
+        assert!(
+            !p.for_card(&ids(&["a|1", "new|1"]), |_| false),
+            "more was taken on it"
+        );
+        assert!(
+            !p.for_card(&ids(&[]), |_| false),
+            "an empty card is nobody's"
+        );
+        assert!(p.for_card(&ids(&["c|1"]), |_| false));
+        assert!(p.marks.is_empty() && p.output.is_none());
+        mark(&mut p, "c|1", "two");
+        assert!(p.for_card(&ids(&["a|1"]), |_| false));
+        assert_eq!(p.output.as_deref(), Some("one"));
+        assert!(p.for_card(&ids(&["c|1"]), |_| false));
+        assert_eq!(p.output.as_deref(), Some("two"));
+        assert_eq!(p.earlier.len(), 1);
+        // There, but not shown: the JPEG of a RAW file, or in a folder inside.
+        assert!(!p.clone().for_card(&ids(&["z|1"]), |id| id == "c|1"));
+        // It lasts, and the oldest go first.
+        let saved = serde_json::to_vec(&p).unwrap();
+        assert_eq!(Pointer::parse(Path::new("/cards/A"), Some(&saved)), p);
+        for i in 0..EARLIER + 5 {
+            let id = format!("x{i}|1");
+            p.for_card(&ids(&[&id]), |_| false);
+            mark(&mut p, &id, &id);
+        }
+        assert_eq!(p.earlier.len(), EARLIER);
+        assert!(!p.earlier.iter().any(|e| e.output.as_deref() == Some("one")));
+    }
+
+    #[test]
+    fn an_output_folder_that_never_opens_is_said() {
+        let marks = Pointer::parse(Path::new("/cards/A"), None);
+        let mut c = Cull::new(marks, SaveMode::Live, false);
+        let (tx, rx) = std::sync::mpsc::channel();
+        c.attaching = Some(Attaching { rx });
+        c.finish_attach(&[]);
+        assert!(c.is_attaching());
+        drop(tx);
+        c.finish_attach(&[]);
+        assert!(!c.is_attaching() && c.output_error.is_some());
+    }
+
+    #[test]
+    fn a_writer_that_ended_by_itself_is_not_waited_for() {
+        let marks = Pointer::parse(Path::new("/cards/A"), None);
+        let mut c = Cull::new(marks, SaveMode::Live, false);
+        c.saving = Some(Summary::default());
+        c.pending = 3;
+        c.writer_died();
+        assert!(c.save_progress().is_none() && c.saving.is_none());
+        assert_eq!(c.pending(), 0);
+        assert!(c.unsaved && c.output().is_none());
+        assert_eq!(c.failures.len(), 1, "the user is told");
+        assert!(c.output_error.is_some());
     }
 
     #[test]

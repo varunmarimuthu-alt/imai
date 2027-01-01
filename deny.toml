@@ -6,15 +6,18 @@
 # All features, so a plain `cargo deny check` (as CLAUDE.md runs it) also covers optional
 # dependencies such as rawler (full-decode), not only CI's --all-features run.
 all-features = true
+# What Imai ships for: Windows only for now (the owner, 2026-12-28). Add the Linux and macOS
+# targets again before shipping there, and look at .cargo/audit.toml then. Without this, crates used only
+# on other targets count too, e.g. webpki-root-certs (CDLA-Permissive-2.0), which
+# rustls-platform-verifier uses only on wasm32.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+]
 
 [advisories]
 # Every RustSec advisory fails the check unless it is listed here with a reason and a date.
 ignore = [
-    # Unmaintained (not vulnerable) D-Bus crates used only by accesskit_unix (Linux
-    # screen-reader support). Kept for accessibility; see .cargo/audit.toml. 2026-12-18.
-    { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained; via accesskit_unix" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained; via accesskit_unix" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained; via accesskit_unix" },
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; only via rawler (optional full-decode)" },
 ]
 

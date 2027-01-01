@@ -6,18 +6,17 @@
 //! are kept in Imai's settings folder as they are made); what matters is a copy that is still
 //! running, or keepers that exist only on the card.
 
-use egui::{Align2, Button, RichText, Vec2, ViewportCommand};
+use egui::{Button, RichText, ViewportCommand};
 use imai_cull::book::Decision;
 
-use super::{ImaiApp, UNIT, floating};
+use super::widgets::dialog;
+use super::{ImaiApp, UNIT};
 use crate::session::{SaveMode, thousands};
 use crate::theme;
 
 /// Why Quit asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuitReason {
-    /// A card import is running.
-    Importing,
     /// Keepers are being copied: how many steps are left.
     Copying(usize),
     /// Picks that are not in any output folder.
@@ -32,9 +31,6 @@ pub enum QuitReason {
 impl QuitReason {
     fn text(self) -> String {
         match self {
-            Self::Importing => "Photos are still being imported from the card. If you quit now, \
-                 what is already copied stays, and importing again carries on from there."
-                .into(),
             Self::Copying(n) => format!(
                 "Keepers are still being copied ({} to go). Quitting waits until they are done \
                  and checked, so the window may take a moment to close.",
@@ -62,7 +58,6 @@ impl QuitReason {
 
     fn go(self) -> &'static str {
         match self {
-            Self::Importing => "Stop and quit",
             Self::Copying(_) => "Finish and quit",
             Self::NotCopied { .. } => "Quit anyway",
         }
@@ -72,13 +67,6 @@ impl QuitReason {
 impl ImaiApp {
     /// What there is to lose or finish, the most pressing first. `None`: Quit just quits.
     pub fn quit_reason(&self) -> Option<QuitReason> {
-        if self
-            .import
-            .as_ref()
-            .is_some_and(crate::import::ImportWindow::running)
-        {
-            return Some(QuitReason::Importing);
-        }
         let v = self.viewer.as_ref()?;
         if let Some((done, total)) = v.cull.save_progress() {
             return Some(QuitReason::Copying(total.saturating_sub(done).max(1)));
@@ -127,9 +115,7 @@ impl ImaiApp {
         let p = theme::current(ctx);
         let icon = self.icons.info.clone();
         let (mut quit, mut stay) = (false, false);
-        let anchor = (Align2::CENTER_CENTER, Vec2::ZERO);
-        let open = floating(ctx, "Quit Imai?", &icon, anchor, |ui| {
-            ui.set_max_width(48.0 * UNIT);
+        let open = dialog(ctx, "Quit Imai?", &icon, |ui| {
             ui.label(RichText::new(why.text()).color(p.text));
             ui.add_space(UNIT);
             ui.horizontal(|ui| {
@@ -140,9 +126,6 @@ impl ImaiApp {
         if quit {
             tracing::info!(op = "quit", "quitting, as confirmed");
             self.quit_agreed = true;
-            if let Some(w) = &self.import {
-                w.stop();
-            }
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         self.asking_to_quit = open && !stay && !quit;

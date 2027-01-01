@@ -29,13 +29,19 @@ fn main() -> anyhow::Result<()> {
             .map(std::path::PathBuf::from)
             .filter(|p| p.is_absolute() || p.exists())
             .map(|p| std::path::absolute(&p).unwrap_or(p)),
+        models: imai_app::naming::ModelsFrom::default(),
+        keys: imai_app::ai::KeysFrom::default(),
+        updates: imai_app::UpdatesFrom::github(),
+        ask_first: true,
+        splash: true,
+        jpeg_photos: false,
     };
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Imai")
         .with_app_id("imai")
         .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([720.0, 480.0]);
+        .with_min_inner_size([960.0, 600.0]);
     match eframe::icon_data::from_png_bytes(ICON_PNG) {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(e) => tracing::warn!(error = %e, "app icon could not be decoded"),
@@ -54,7 +60,8 @@ fn main() -> anyhow::Result<()> {
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
-    .context("the Imai window could not start")?;
+    .context("the Imai window could not start")
+    .inspect_err(|e| tracing::error!(op = "open_window", error = %format!("{e:#}"), "no window"))?;
     tracing::info!("Imai closed");
     Ok(())
 }
