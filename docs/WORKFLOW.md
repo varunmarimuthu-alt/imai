@@ -27,9 +27,15 @@ what they seem to be, and what the
 user names in the Names window afterwards is sorted when it is closed. A save that went wrong is
 shown before anything else.
 
-## 0. A card is imported first (Part 4; the owner's rule of 29 December 2026)
+## 0. The card (Part 4; the owner's rules of 29 December 2026 and 1 January 2027)
 
-**Imai never culls from a camera's card.** A card (`imai_raw::media::is_camera_card`: a removable volume with a `DCIM`
+**Two things, apart from each other.** *Back up a card* (`imai_cull::backup`) copies everything on a card under its own
+names and folders into `Card <first day>`, and has nothing to do with culling; when it is done the window says where the
+photos are and asks whether to cull them. *Import to cull* renames and files them, as below. Either way the faces are
+looked for while the copies come in (`app/ahead.rs`). **A card is culled itself only if the user says so** with *Cull from
+the card, without a copy*; opening one brings up the window of the card first.
+
+**Otherwise Imai does not cull from a camera's card.** A card (`imai_raw::media::is_camera_card`: a removable volume with a `DCIM`
 folder, or a drive with `DCIM` at its top, as some fast readers show cards) is copied to the computer, and the copies are
 culled. A card put in is noticed (`cards`) and the Import window opens for it, unless something else is going on: then the
 status bar says *Card found: import it*. A folder on a card opened with File → Open folder brings up the import as well.
@@ -69,8 +75,7 @@ It is also at File → Import from a card (Ctrl+I) (`imai_cull::import`, reusabl
   - **a JPEG is never a photo to cull** (the owner, 29 December 2026: Imai culls RAW files). One with the name of a RAW
     belongs to it; one without is left out, and a folder with nothing else says so. Settings can show those without a RAW:
     always, or only pre-capture frames, which Nikon's Pre-Release Capture saves as JPEG alone.
-- **The card is not backed up.** Imai is a culling app, not a card-backup tool (that will be a
-  separate app, working name Ferry). When the input is a removable card, a quiet banner stays
+- **The card is not backed up** by culling. When the input is a removable card, a quiet banner stays
   up during culling: *This card is not backed up. Imai copies only your keepers.* It can be
   dismissed for the session and returns for the next card. Imai never says a card is safe to
   format and offers no format or erase action.

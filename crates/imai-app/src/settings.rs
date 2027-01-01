@@ -135,6 +135,10 @@ pub struct Settings {
     pub import_working: Option<String>,
     /// Import: the backup folder, if a backup is made.
     pub import_backup: Option<String>,
+    /// A card is only backed up, not renamed and filed.
+    pub import_only_back_up: bool,
+    /// Where cards are backed up.
+    pub card_backups: Option<String>,
     /// Import: make a backup copy.
     pub import_backup_on: bool,
     /// Import: the renaming template.
@@ -177,6 +181,8 @@ pub struct Settings {
     pub mouse_cull: bool,
     /// What a burst is looked at with; `None` until the user has chosen.
     pub burst_view: Option<BurstView>,
+    /// A keeper is suggested in each burst; `None` until the user has been asked.
+    pub suggest_keepers: Option<bool>,
     /// The basic settings were gone through at the start.
     pub basics_seen: bool,
     /// A newer Imai is looked for at every start.
@@ -288,6 +294,8 @@ impl Default for Settings {
             import_working: None,
             import_backup: None,
             import_backup_on: false,
+            import_only_back_up: false,
+            card_backups: None,
             import_template: imai_cull::import::DEFAULT_TEMPLATE.to_owned(),
             import_date_folders: true,
             editors: vec![Editor::Lightroom],
@@ -311,6 +319,7 @@ impl Default for Settings {
             notes_when_done: true,
             finish_by_itself: true,
             burst_view: None,
+            suggest_keepers: None,
             basics_seen: false,
             look_for_updates: true,
             update_skipped: None,

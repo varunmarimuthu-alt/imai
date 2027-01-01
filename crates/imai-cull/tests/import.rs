@@ -17,6 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+use imai_cull::backup::{BackupPlan, back_up};
 use imai_cull::import::{DEFAULT_TEMPLATE, ImportFile, ImportPlan, import};
 
 fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
@@ -345,4 +346,118 @@ fn videos_and_other_files_go_to_their_own_folders() {
     let again = run();
     assert_eq!((again.imported, again.skipped), (0, 6));
     assert_eq!(again.photo_folders, r.photo_folders);
+}
+
+/// Everything on the card, as it is there: same names, same folders, nothing left out.
+#[test]
+fn a_card_is_backed_up_as_it_is_and_again_only_what_is_new() {
+    let s = setup(false);
+    let odd = s.card.join("PRIVATE/M4ROOT/CLIP.MP4");
+    fs::create_dir_all(odd.parent().unwrap()).unwrap();
+    fs::write(&odd, b"a video").unwrap();
+    let mut files = s.files.clone();
+    files.push(ImportFile {
+        kind: imai_cull::import::FileKind::Video,
+        path: odd,
+        bytes: 7,
+    });
+    let before = tree(&s.card);
+    let plan = BackupPlan {
+        card: s.card.clone(),
+        into: s.card.with_file_name("Cards"),
+    };
+    let run = |files: &[ImportFile], stop: bool| {
+        let mut came = Vec::new();
+        let r = back_up(
+            &plan,
+            files,
+            &date_of,
+            &mut |_| {},
+            &mut |p: &Path| came.push(p.to_path_buf()),
+            &AtomicBool::new(stop),
+            None,
+        )
+        .unwrap();
+        (r, came)
+    };
+    let (r, _) = run(&files, true);
+    assert!(r.stopped && r.imported == 0);
+    // Part of it, as if stopped; then the rest.
+    let (r, came) = run(&files[..3], false);
+    assert_eq!((r.imported, r.skipped, came.len()), (3, 0, 3));
+    let (r, came) = run(&files, false);
+    assert_eq!((r.imported, r.skipped, r.videos), (3, 3, 1));
+    assert_eq!(came.len(), 5, "every photo that is there now, old or new");
+    assert!(
+        came.iter()
+            .all(|p| p.starts_with(&plan.into) && p.is_file())
+    );
+    assert_eq!(
+        r.photo_folders.iter().collect::<Vec<_>>(),
+        ["Card 2026-12-01"]
+    );
+    let there = tree(&plan.into.join("Card 2026-12-01"));
+    for (rel, bytes) in &before {
+        assert_eq!(there.get(rel), Some(bytes), "{rel}");
+    }
+    assert_eq!(tree(&s.card), before, "the card is never changed");
+}
+
+/// The camera's numbers start again at 0001: another photo of that name is there already.
+#[test]
+fn a_backup_never_replaces_another_photo_and_keeps_pairs_together() {
+    let s = setup(false);
+    let before = tree(&s.card);
+    let plan = BackupPlan {
+        card: s.card.clone(),
+        into: s.card.with_file_name("Cards"),
+    };
+    let dir = plan.into.join("Card 2026-12-01/DCIM/100NZ8__");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("DSC_0001.JPG"), b"another photo").unwrap();
+    fs::write(dir.join("DSC_0001.NEF"), b"another RAW").unwrap();
+    for (imported, skipped) in [(5, 0), (0, 5)] {
+        let r = back_up(
+            &plan,
+            &s.files,
+            &date_of,
+            &mut |_| {},
+            &mut |_| {},
+            &AtomicBool::new(false),
+            None,
+        )
+        .unwrap();
+        assert!(r.failed.is_empty(), "{:?}", r.failed);
+        assert_eq!((r.imported, r.skipped), (imported, skipped));
+    }
+    assert_eq!(
+        fs::read(dir.join("DSC_0001.JPG")).unwrap(),
+        b"another photo"
+    );
+    assert_eq!(fs::read(dir.join("DSC_0001.NEF")).unwrap(), b"another RAW");
+    let names: Vec<String> = tree(&dir)
+        .into_keys()
+        .filter(|n| n.contains("0001"))
+        .collect();
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert_eq!(tree(&s.card), before);
+    // Never into the card itself.
+    let bad = BackupPlan {
+        into: s.card.join("DCIM"),
+        ..plan
+    };
+    let stop = AtomicBool::new(false);
+    assert!(
+        back_up(
+            &bad,
+            &s.files,
+            &date_of,
+            &mut |_| {},
+            &mut |_| {},
+            &stop,
+            None
+        )
+        .is_err()
+    );
+    assert_eq!(tree(&s.card), before);
 }

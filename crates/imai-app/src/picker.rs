@@ -54,7 +54,9 @@ impl Purpose {
     pub fn arranges(self) -> bool {
         use crate::import::Target;
         match self {
-            Self::Save | Self::Home | Self::Import(Target::Working | Target::Backup) => true,
+            Self::Save
+            | Self::Home
+            | Self::Import(Target::Working | Target::Backup | Target::Keep) => true,
             Self::Open | Self::Sort | Self::Library | Self::Import(Target::Card) => false,
         }
     }

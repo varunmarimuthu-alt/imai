@@ -224,7 +224,7 @@ fn file_name(p: &Path) -> String {
 /// Groups each original with its sidecars (same folder and stem). The original is the first
 /// non-JPEG, non-XMP file of the group, or the first file. Photos come first, so that they have
 /// running numbers without gaps, then videos, then the rest, each by itself.
-fn groups(files: &[ImportFile]) -> Vec<Vec<&ImportFile>> {
+pub(crate) fn groups(files: &[ImportFile]) -> Vec<Vec<&ImportFile>> {
     let mut by: BTreeMap<(FileKind, PathBuf, String), Vec<&ImportFile>> = BTreeMap::new();
     for f in files {
         let dir = f.path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -260,7 +260,7 @@ fn groups(files: &[ImportFile]) -> Vec<Vec<&ImportFile>> {
 
 /// The modification date of a file (UTC), as `YYYY-MM-DD`: used when a photo has no capture
 /// time.
-fn mtime_date(p: &Path) -> Option<String> {
+pub(crate) fn mtime_date(p: &Path) -> Option<String> {
     let m = std::fs::metadata(p).ok()?.modified().ok()?;
     let secs = m.duration_since(UNIX_EPOCH).ok()?.as_secs();
     Some(crate::writer::utc_text(secs)[..10].to_owned())
@@ -282,11 +282,12 @@ pub fn import(
     progress: &mut dyn FnMut(ImportProgress),
     stop: &AtomicBool,
 ) -> Result<ImportReport, String> {
-    import_paced(plan, files, capture_date, progress, stop, None)
+    import_paced(plan, files, capture_date, progress, &mut |_| {}, stop, None)
 }
 
-/// As [`import`], waiting on `pace` before each read of the card, so that the photos can be culled
-/// from the card meanwhile.
+/// As [`import`], waiting on `pace` before each read of the card, so that other photos can be
+/// culled meanwhile. `arrived` is told of every photo that is in the working folder now, by its
+/// path there.
 ///
 /// # Errors
 /// As [`import`].
@@ -296,6 +297,7 @@ pub fn import_paced(
     files: &[ImportFile],
     capture_date: &dyn Fn(&Path) -> Option<String>,
     progress: &mut dyn FnMut(ImportProgress),
+    arrived: &mut dyn FnMut(&Path),
     stop: &AtomicBool,
     pace: Option<Pace>,
 ) -> Result<ImportReport, String> {
@@ -378,6 +380,9 @@ pub fn import_paced(
             if let Some(i) = already_imported(&record, work.output_root(), f, &card_name) {
                 report.skipped += 1;
                 report.there(kind, &record.files[i].dest);
+                if kind == FileKind::Photo {
+                    arrived(&plan.working.join(&record.files[i].dest));
+                }
                 // Imported before, but its backup copy failed or was never made: make it now.
                 if let Some(b) = &backup
                     && !record.files[i].backed_up
@@ -432,6 +437,9 @@ pub fn import_paced(
                         report.videos += usize::from(kind == FileKind::Video);
                         report.others += usize::from(kind == FileKind::Other);
                         report.there(kind, &dest);
+                        if kind == FileKind::Photo {
+                            arrived(&plan.working.join(&dest));
+                        }
                         report.verified_from_disk += usize::from(from_disk);
                         record.files.push(Imported {
                             card_name: card_name.clone(),

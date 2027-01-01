@@ -166,7 +166,9 @@ const SORTING: [&str; 16] = [
     "Finish",
 ];
 /// Buttons pressed when they are there.
-const BUTTONS: [&str; 13] = [
+const BUTTONS: [&str; 15] = [
+    "Keep it",
+    "Suggested keeper",
     "Next: photo",
     "Before: photo",
     "Photo ",
@@ -244,12 +246,20 @@ fn play(sort: bool) {
         .unwrap();
     }
     let card = snapshot(&f.root);
+    // Two of the bursts have a frame to suggest.
+    let known: Vec<_> = [0.6, 0.0, 0.7, 0.0, 0.0, 0.55, 0.0, 0.0]
+        .into_iter()
+        .enumerate()
+        .map(|(i, eye)| (f.root.join(format!("SHOT_{i:04}.JPG")), eye))
+        .collect();
     let tmp = tempfile::tempdir().unwrap();
     let (settings, out) = (tmp.path().join("settings"), tmp.path().join("Culled"));
     std::fs::create_dir_all(&out).unwrap();
+    common::models::known_before(&settings, &known);
     let models = || from(&Arc::new(Fake::default()));
     let mut h = harness_with(egui::Theme::Dark, Some(&f.root), Some(&settings), models());
     h.state_mut().settings.autopick = true;
+    h.state_mut().settings.suggest_keepers = Some(true);
     wait_ready(&mut h);
     choose_output(&mut h, &out);
 

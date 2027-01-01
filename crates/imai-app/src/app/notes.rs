@@ -70,6 +70,9 @@ impl ImaiApp {
         self.history.poll();
         let Some(v) = &mut self.viewer else { return };
         v.notes.poll(ctx);
+        // Before anything is measured that is known already.
+        self.use_what_is_known();
+        let Some(v) = &mut self.viewer else { return };
         if !self.notes_open {
             return;
         }

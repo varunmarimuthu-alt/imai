@@ -210,6 +210,8 @@ impl Viewer {
                 .map(|sp| format!(" · new moment after {}", sp.describe()))
                 .unwrap_or_default();
             let best = match self.best_of_burst(self.cur) {
+                // The suggested keeper has its own place beside this.
+                _ if self.suggests => String::new(),
                 Some(b) if b == self.cur && self.keeper.is_some() => {
                     " · ★ this one is most like those you keep".to_owned()
                 }

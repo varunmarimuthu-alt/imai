@@ -41,10 +41,10 @@ pub const MOST_RAW: usize = 60;
 /// The side of an example picture.
 pub const EXAMPLE_PX: usize = 220;
 
-const FOLDER: &str = "notes";
+pub(crate) const FOLDER: &str = "notes";
 const HISTORY: &str = "history.json";
 /// Changed when the measurements would come out differently.
-const VERSION: u32 = 5;
+pub const VERSION: u32 = 5;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Record {
@@ -182,6 +182,18 @@ impl Notes {
     /// What was measured in a photo.
     pub fn get(&self, id: &str) -> Option<&Assessed> {
         self.photos.get(id)
+    }
+
+    /// Takes in what was measured elsewhere, unless this photo was measured here. Whether it was
+    /// new.
+    pub(crate) fn take_in(&mut self, id: String, seen: Assessed) -> bool {
+        let new = !self.photos.contains_key(&id);
+        if new {
+            self.photos.insert(id, seen);
+            self.dirty = true;
+            self.generation += 1;
+        }
+        new
     }
 
     /// Whether a job still has to be done.

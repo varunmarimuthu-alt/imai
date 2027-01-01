@@ -50,6 +50,11 @@ pub(super) const VIEWS: [(BurstView, &str, &str); 4] = [
     ),
 ];
 const ONLY_STRIP: &str = "Only the filmstrip";
+/// The switch for the suggested keeper, here and in Settings.
+pub(super) const SUGGEST: &str = "Suggest a keeper in each burst: a clear eye in a sharp face";
+pub(super) const SUGGEST_ABOUT: &str = "It stays beside the Info until the burst is over. Enter \
+     keeps it and rejects the rest; you decide. Without a clear eye nothing is suggested. It \
+     learns from what you keep.";
 
 /// The name of a view.
 pub(super) fn name(view: BurstView) -> &'static str {
@@ -84,6 +89,7 @@ pub(super) struct Start {
     pub(super) bursts: bool,
     /// What is clicked there, until it is taken.
     chosen: BurstView,
+    suggest: bool,
     photos: Option<[TextureHandle; 2]>,
     coming: Option<Receiver<[egui::ColorImage; 2]>>,
 }
@@ -92,9 +98,10 @@ impl ImaiApp {
     /// Opens the choice of burst views, with the one in use marked.
     pub(super) fn open_burst_choice(&mut self) {
         self.start.chosen = match self.settings.burst_view {
-            None | Some(BurstView::Filmstrip) => VIEWS[0].0,
+            None => VIEWS[0].0,
             Some(v) => v,
         };
+        self.start.suggest = self.settings.suggest_keepers.unwrap_or(true);
         self.start.bursts = true;
     }
 
@@ -241,7 +248,7 @@ impl ImaiApp {
         let p = theme::current(ctx);
         let icon = self.icons.pick.clone();
         self.start.look_at_photos(ctx);
-        let room = ctx.content_rect().size() - Vec2::new(6.0, 20.0) * UNIT;
+        let room = ctx.content_rect().size() - Vec2::new(6.0, 24.0) * UNIT;
         // Four pictures, two by two, as large as the window allows.
         let words = 7.0 * UNIT;
         let wide = ((room.x - UNIT) / 2.0)
@@ -277,6 +284,8 @@ impl ImaiApp {
                     });
                 }
                 ui.add_space(UNIT / 2.0);
+                ui.checkbox(&mut start.suggest, SUGGEST)
+                    .on_hover_text(SUGGEST_ABOUT);
                 ui.horizontal(|ui| {
                     if ui.button(ONLY_STRIP).clicked() {
                         taken = Some(BurstView::Filmstrip);
@@ -293,6 +302,7 @@ impl ImaiApp {
             },
         );
         if let Some(v) = taken {
+            self.settings.suggest_keepers = Some(self.start.suggest);
             self.set_burst_view(v);
         }
         if taken.is_some() || !open {

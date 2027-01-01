@@ -26,10 +26,13 @@ pub fn is_removable(path: &Path) -> bool {
 
 /// The folder every camera makes on a card (the DCF standard).
 const CAMERA: &str = "DCIM";
+/// What Imai writes beside the folders it makes for cards.
+const OURS: &str = "imai-checksums.csv";
 
 /// True if `path` is on a camera's card: a removable volume with a `DCIM` folder. Some readers for
 /// fast cards show them as fixed drives, so there a drive's own top folder and what is in its
-/// `DCIM` count too; other folders of a fixed drive never do.
+/// `DCIM` count too; other folders of a fixed drive never do. A card's backup made by Imai has a
+/// `DCIM` folder as well, and is none, on whatever drive it is.
 ///
 /// It asks the system, so not on a UI thread.
 #[must_use]
@@ -40,6 +43,7 @@ pub fn is_camera_card(path: &Path) -> bool {
 fn camera_card(path: &Path, removable: impl Fn(&Path) -> bool) -> bool {
     path.ancestors()
         .filter(|a| !a.as_os_str().is_empty() && a.join(CAMERA).is_dir())
+        .filter(|a| !a.parent().is_some_and(|p| p.join(OURS).is_file()))
         .any(|a| {
             let inside = path
                 .strip_prefix(a)
@@ -171,5 +175,12 @@ mod tests {
         }
         // A stick or an external drive with photos, but not from a camera.
         assert!(!camera_card(&t.path().join("stick/Kabini"), |_| true));
+        // Nor Imai's backup of a card, on a stick.
+        let copy = t.path().join("stick/Card 2026-12-26");
+        std::fs::create_dir_all(copy.join("DCIM/100NZ8__")).unwrap();
+        assert!(camera_card(&copy, |_| true));
+        std::fs::write(t.path().join("stick/imai-checksums.csv"), "").unwrap();
+        assert!(!camera_card(&copy, |_| true));
+        assert!(!camera_card(&copy.join("DCIM/100NZ8__"), |_| true));
     }
 }

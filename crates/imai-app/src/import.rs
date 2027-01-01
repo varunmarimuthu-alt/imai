@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Varun Marimuthu
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Import window: copy a card's photos to a working folder (and a backup), renamed and
-//! filed by date, verified, with progress and speed. The work is [`imai_cull::import`] on a
-//! worker thread; the window only reads its progress.
+//! The Import window, for two things: backing a card up as it is ([`imai_cull::backup`]), which
+//! has nothing to do with culling; and copying its photos to a working folder (and a backup),
+//! renamed and filed by date ([`imai_cull::import`]), to cull them. Verified, with progress and
+//! speed, on a worker thread; the window only reads its progress.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,8 +13,10 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use egui::{Button, ProgressBar, RichText, Ui};
+use imai_cull::backup::{BackupPlan, back_up};
 use imai_cull::import::{
-    FileKind, ImportFile, ImportPlan, ImportProgress, ImportReport, check_template, render,
+    FileKind, ImportFile, ImportPlan, ImportProgress, ImportReport, check_template, import_paced,
+    render,
 };
 
 use crate::app::go_button;
@@ -35,6 +38,8 @@ pub enum Target {
     Working,
     /// The backup folder.
     Backup,
+    /// Where a card is backed up as it is.
+    Keep,
 }
 
 impl Target {
@@ -43,12 +48,24 @@ impl Target {
         match self {
             Self::Card => "Import from",
             Self::Working => "Import to",
-            Self::Backup => "Back up to",
+            Self::Backup | Self::Keep => "Back up to",
         }
     }
 }
 
+/// A photo that is on the computer now, and what finding its animal needs to know.
+#[derive(Debug, Clone)]
+pub struct Arrived {
+    /// Where.
+    pub path: PathBuf,
+    /// Its size.
+    pub bytes: u64,
+    /// The camera's focus point, as fractions of the frame.
+    pub focus: Option<(f64, f64)>,
+}
+
 enum Msg {
+    Arrived(Arrived),
     Progress(ImportProgress),
     Done(Result<ImportReport, String>),
 }
@@ -72,9 +89,18 @@ pub struct UiOut {
     pub open: Option<PathBuf>,
     /// Choose the folder to cull, starting at this one.
     pub choose: Option<PathBuf>,
+    /// Sort this folder by species, without culling.
+    pub sort: Option<PathBuf>,
+    /// Show this folder.
+    pub show: Option<PathBuf>,
+    /// Cull this card itself, without a copy.
+    pub from_card: Option<PathBuf>,
+    /// Close the window.
+    pub close: bool,
 }
 
 /// The Import window's state.
+#[allow(clippy::struct_excessive_bools)] // the window's own switches
 pub struct ImportWindow {
     /// The card.
     pub card: Option<PathBuf>,
@@ -84,6 +110,18 @@ pub struct ImportWindow {
     pub backup: Option<PathBuf>,
     /// Make a backup.
     pub backup_on: bool,
+    /// Only back the card up, as it is.
+    pub only: bool,
+    /// Where to.
+    pub keep: Option<PathBuf>,
+    /// Photos that have come since the app last asked.
+    arrived: Vec<Arrived>,
+    /// Photos whose faces were looked for already, and all that have come.
+    pub looked: (usize, usize),
+    /// What the import under way, or the last one, was.
+    was_only: bool,
+    /// And where its copies go: the form may say something else since.
+    went: Option<PathBuf>,
     /// Renaming template.
     pub template: String,
     /// File into date folders.
@@ -103,6 +141,12 @@ impl ImportWindow {
             working: s.import_working.clone().map(PathBuf::from),
             backup: s.import_backup.clone().map(PathBuf::from),
             backup_on: s.import_backup_on,
+            only: s.import_only_back_up,
+            keep: s.card_backups.clone().map(PathBuf::from),
+            arrived: Vec::new(),
+            looked: (0, 0),
+            was_only: false,
+            went: None,
             template: s.import_template.clone(),
             date_folders: s.import_date_folders,
             state: State::Ready,
@@ -117,10 +161,11 @@ impl ImportWindow {
             State::Ready => None,
             State::Running { progress, .. } => Some((
                 if progress.files_total == 0 {
-                    "Importing…".to_owned()
+                    format!("{}…", self.doing())
                 } else {
                     format!(
-                        "Importing {} of {}",
+                        "{} {} of {}",
+                        self.doing(),
                         thousands(progress.files_done),
                         thousands(progress.files_total)
                     )
@@ -128,10 +173,35 @@ impl ImportWindow {
                 false,
             )),
             State::Done(Ok(r)) if r.all_verified() => Some((
-                format!("Import done: {} copied and checked", thousands(r.imported)),
+                format!(
+                    "{} done: {} copied and checked",
+                    if self.was_only { "Backup" } else { "Import" },
+                    thousands(r.imported)
+                ),
                 false,
             )),
+            State::Done(_) if self.was_only => Some(("Backup not complete".to_owned(), true)),
             State::Done(_) => Some(("Import not complete".to_owned(), true)),
+        }
+    }
+
+    fn doing(&self) -> &'static str {
+        if self.was_only {
+            "Backing up"
+        } else {
+            "Importing"
+        }
+    }
+
+    /// The photos that have come since this was last asked.
+    pub fn take_arrived(&mut self) -> Vec<Arrived> {
+        std::mem::take(&mut self.arrived)
+    }
+
+    /// Back to the questions, if an import has ended: for another card.
+    pub fn again(&mut self) {
+        if matches!(self.state, State::Done(_)) {
+            self.state = State::Ready;
         }
     }
 
@@ -141,6 +211,8 @@ impl ImportWindow {
         s.import_working = text(&self.working);
         s.import_backup = text(&self.backup);
         s.import_backup_on = self.backup_on;
+        s.import_only_back_up = self.only;
+        s.card_backups = text(&self.keep);
         s.import_template.clone_from(&self.template);
         s.import_date_folders = self.date_folders;
     }
@@ -151,6 +223,7 @@ impl ImportWindow {
             Target::Card => self.card.clone(),
             Target::Working => self.working.clone(),
             Target::Backup => self.backup.clone(),
+            Target::Keep => self.keep.clone(),
         }
     }
 
@@ -159,6 +232,7 @@ impl ImportWindow {
         match t {
             Target::Card => self.card = Some(dir),
             Target::Working => self.working = Some(dir),
+            Target::Keep => self.keep = Some(dir),
             Target::Backup => {
                 self.backup = Some(dir);
                 self.backup_on = true;
@@ -192,9 +266,13 @@ impl ImportWindow {
         self.stop();
         if let State::Running { rx, .. } = &self.state {
             while let Ok(m) = rx.recv() {
-                if let Msg::Done(r) = m {
-                    self.state = State::Done(r);
-                    return;
+                match m {
+                    Msg::Done(r) => {
+                        self.state = State::Done(r);
+                        return;
+                    }
+                    Msg::Arrived(a) => self.arrived.push(a),
+                    Msg::Progress(_) => {}
                 }
             }
         }
@@ -203,7 +281,7 @@ impl ImportWindow {
     /// The folder to cull after the import: the one all its photos are in, or the working folder
     /// if they are in several.
     pub fn imported_folder(&self) -> Option<PathBuf> {
-        let working = self.working.clone()?;
+        let working = self.went.clone()?;
         let Some(Ok(r)) = self.report() else {
             return Some(working);
         };
@@ -226,6 +304,7 @@ impl ImportWindow {
         loop {
             match rx.try_recv() {
                 Ok(Msg::Progress(p)) => *progress = p,
+                Ok(Msg::Arrived(a)) => self.arrived.push(a),
                 Ok(Msg::Done(r)) => {
                     done = Some(r);
                     break;
@@ -254,6 +333,10 @@ impl ImportWindow {
         if self.card.is_none() {
             return Some("Choose the card to import from.".into());
         }
+        if self.only {
+            let none = self.keep.is_none();
+            return none.then(|| "Choose where the backup goes.".into());
+        }
         if self.working.is_none() {
             return Some("Choose where the photos go.".into());
         }
@@ -268,20 +351,35 @@ impl ImportWindow {
         if self.problem().is_some() || self.running() {
             return;
         }
-        let (Some(card), Some(working)) = (self.card.clone(), self.working.clone()) else {
+        let Some(card) = self.card.clone() else {
             return;
         };
-        let plan = ImportPlan {
-            card,
-            working,
-            backup: if self.backup_on {
-                self.backup.clone()
-            } else {
-                None
-            },
-            template: self.template.clone(),
-            date_folders: self.date_folders,
+        let plan = if self.only {
+            let Some(into) = self.keep.clone() else {
+                return;
+            };
+            Plan::Only(BackupPlan { card, into })
+        } else {
+            let Some(working) = self.working.clone() else {
+                return;
+            };
+            Plan::Import(ImportPlan {
+                card,
+                working,
+                backup: if self.backup_on {
+                    self.backup.clone()
+                } else {
+                    None
+                },
+                template: self.template.clone(),
+                date_folders: self.date_folders,
+            })
         };
+        self.was_only = self.only;
+        self.went = Some(match &plan {
+            Plan::Only(p) => p.into.clone(),
+            Plan::Import(p) => p.working.clone(),
+        });
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let s = Arc::clone(&stop);
@@ -290,7 +388,7 @@ impl ImportWindow {
         let spawned = std::thread::Builder::new()
             .name("imai-import".into())
             .spawn(move || {
-                let (files, unread) = match card_files(&plan.card) {
+                let (files, unread) = match card_files(plan.card()) {
                     Ok(f) => f,
                     Err(e) => {
                         let _ = tx.send(Msg::Done(Err(e)));
@@ -300,17 +398,24 @@ impl ImportWindow {
                 };
                 let ptx = tx.clone();
                 let pc = c.clone();
-                let r = imai_cull::import::import_paced(
-                    &plan,
-                    &files,
-                    &capture_date,
-                    &mut |p| {
-                        let _ = ptx.send(Msg::Progress(p));
-                        pc.request_repaint();
-                    },
-                    &s,
-                    Some(Arc::new(move || pace.wait(IMPORT_WAITS))),
-                )
+                let progress = &mut |p| {
+                    let _ = ptx.send(Msg::Progress(p));
+                    pc.request_repaint();
+                };
+                let atx = tx.clone();
+                let arrived = &mut |p: &Path| {
+                    if let Some(a) = look_at(p) {
+                        let _ = atx.send(Msg::Arrived(a));
+                    }
+                };
+                let pace: imai_cull::writer::Pace = Arc::new(move || pace.wait(IMPORT_WAITS));
+                let date = &capture_date;
+                let r = match &plan {
+                    Plan::Only(p) => back_up(p, &files, date, progress, arrived, &s, Some(pace)),
+                    Plan::Import(p) => {
+                        import_paced(p, &files, date, progress, arrived, &s, Some(pace))
+                    }
+                }
                 .map(|r| with_unread(r, unread));
                 let _ = tx.send(Msg::Done(r));
                 c.request_repaint();
@@ -329,6 +434,77 @@ impl ImportWindow {
         }
     }
 
+    /// From where to where a card is backed up. The folder to choose, if one was clicked.
+    fn backup_form(&self, ui: &mut Ui) -> Option<Target> {
+        let mut pick = None;
+        egui::Grid::new("backup-form")
+            .num_columns(2)
+            .spacing([UNIT, UNIT])
+            .show(ui, |ui| {
+                for (label, t, path) in [
+                    ("Card", Target::Card, &self.card),
+                    ("Back up to", Target::Keep, &self.keep),
+                ] {
+                    ui.label(label);
+                    if folder_button(ui, path.as_deref(), "Choose…").clicked() {
+                        pick = Some(t);
+                    }
+                    ui.end_row();
+                }
+            });
+        pick
+    }
+
+    /// What an import to cull needs to know. The folder to choose, if one was clicked.
+    fn import_form(&mut self, ui: &mut Ui) -> Option<Target> {
+        let p = theme::current(ui.ctx());
+        let mut pick = None;
+        egui::Grid::new("import-form")
+            .num_columns(2)
+            .spacing([UNIT, UNIT])
+            .show(ui, |ui| {
+                for (label, t, path) in [
+                    ("From", Target::Card, &self.card),
+                    ("To", Target::Working, &self.working),
+                ] {
+                    ui.label(label);
+                    if folder_button(ui, path.as_deref(), "Choose…").clicked() {
+                        pick = Some(t);
+                    }
+                    ui.end_row();
+                }
+                ui.checkbox(&mut self.backup_on, "Backup");
+                ui.add_enabled_ui(self.backup_on, |ui| {
+                    if folder_button(ui, self.backup.as_deref(), "Choose…").clicked() {
+                        pick = Some(Target::Backup);
+                    }
+                });
+                ui.end_row();
+                ui.label("Names");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.template)
+                        .desired_width(28.0 * UNIT)
+                        .hint_text(imai_cull::import::DEFAULT_TEMPLATE),
+                )
+                .on_hover_text("{date}, {seq} and {name}; the extension is kept");
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut self.date_folders, "A folder for each day");
+                ui.end_row();
+            });
+        let example = format!(
+            "{}{}.NEF",
+            if self.date_folders { "2026-12-01/" } else { "" },
+            render(&self.template, "2026-12-01", 1, "DSC_0001")
+        );
+        ui.label(
+            RichText::new(format!("For example: {example}"))
+                .small()
+                .color(p.text2),
+        );
+        pick
+    }
+
     /// Draws the window's body.
     #[allow(clippy::too_many_lines)] // one window, top to bottom
     pub fn ui(&mut self, ui: &mut Ui, ctx: &egui::Context) -> UiOut {
@@ -336,57 +512,37 @@ impl ImportWindow {
         let mut out = UiOut::default();
         let mut hide = false;
         let running = self.running();
-        ui.add_enabled_ui(!running, |ui| {
-            egui::Grid::new("import-form")
-                .num_columns(2)
-                .spacing([UNIT, UNIT])
-                .show(ui, |ui| {
-                    for (label, t, path) in [
-                        ("From", Target::Card, &self.card),
-                        ("To", Target::Working, &self.working),
-                    ] {
-                        ui.label(label);
-                        if folder_button(ui, path.as_deref(), "Choose…").clicked() {
-                            out.pick = Some(t);
-                        }
-                        ui.end_row();
-                    }
-                    ui.checkbox(&mut self.backup_on, "Backup");
-                    ui.add_enabled_ui(self.backup_on, |ui| {
-                        if folder_button(ui, self.backup.as_deref(), "Choose…").clicked() {
-                            out.pick = Some(Target::Backup);
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("Names");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.template)
-                            .desired_width(28.0 * UNIT)
-                            .hint_text(imai_cull::import::DEFAULT_TEMPLATE),
-                    )
-                    .on_hover_text("{date}, {seq} and {name}; the extension is kept");
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(&mut self.date_folders, "A folder for each day");
-                    ui.end_row();
-                });
-            let example = format!(
-                "{}{}.NEF",
-                if self.date_folders { "2026-12-01/" } else { "" },
-                render(&self.template, "2026-12-01", 1, "DSC_0001")
-            );
+        let asks = !matches!(self.state, State::Done(_));
+        ui.add_enabled_ui(!running && asks, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.only, true, "Back up the card");
+                ui.selectable_value(&mut self.only, false, "Import to cull");
+            });
             ui.label(
-                RichText::new(format!("For example: {example}"))
-                    .small()
-                    .color(p.text2),
+                RichText::new(if self.only {
+                    "Everything on the card, with its own names and folders, into a folder for \
+                     this card. Done again, only what is new is copied."
+                } else {
+                    "Photos renamed and filed by day, videos into a Videos folder, and anything \
+                     else into Others. Then you cull the copies."
+                })
+                .small()
+                .color(p.text2),
             );
+            ui.add_space(UNIT);
+            out.pick = if self.only {
+                self.backup_form(ui)
+            } else {
+                self.import_form(ui)
+            };
         });
         ui.add_space(UNIT);
         match &self.state {
             State::Ready => {
                 let problem = self.problem();
                 ui.horizontal(|ui| {
-                    let go = ui.add_enabled(problem.is_none(), go_button(&p, "Import"));
+                    let words = if self.only { "Back up" } else { "Import" };
+                    let go = ui.add_enabled(problem.is_none(), go_button(&p, words));
                     if go.clicked() {
                         self.start(ctx);
                     }
@@ -394,15 +550,19 @@ impl ImportWindow {
                         ui.label(RichText::new(why).small().color(p.text2));
                     }
                 });
-                ui.add_space(UNIT);
-                ui.label(
-                    RichText::new(
-                        "Everything on the card is copied: photos, videos into a Videos folder, \
-                         and anything else into Others. Then you cull the copies.",
-                    )
-                    .small()
-                    .color(p.text2),
-                );
+                if let Some(card) = &self.card {
+                    ui.add_space(3.0 * UNIT);
+                    ui.horizontal(|ui| {
+                        if ui.button("Cull from the card, without a copy").clicked() {
+                            out.from_card = Some(card.clone());
+                        }
+                        ui.label(
+                            RichText::new("Slower, and the card has to stay in. It is only read.")
+                                .small()
+                                .color(p.text2),
+                        );
+                    });
+                }
             }
             State::Running { progress, stop, .. } => {
                 #[allow(clippy::cast_precision_loss)] // a fraction for display
@@ -421,6 +581,17 @@ impl ImportWindow {
                     ))
                     .small(),
                 );
+                if self.looked.0 > 0 {
+                    ui.label(
+                        RichText::new(format!(
+                            "Ready to cull: faces found in {} of {} photos",
+                            thousands(self.looked.0),
+                            thousands(self.looked.1)
+                        ))
+                        .small()
+                        .color(p.text2),
+                    );
+                }
                 ui.label(
                     RichText::new("Don't pull the card out while it is being read.")
                         .small()
@@ -464,9 +635,14 @@ impl ImportWindow {
                     }
                 }
                 ui.add_space(UNIT);
+                let photos = r.as_ref().is_ok_and(|r| !r.photo_folders.is_empty());
                 let folder = self.imported_folder();
                 if let Some(f) = &folder {
-                    ui.label("Your photos are here:");
+                    ui.label(if photos {
+                        "Your photos are here:"
+                    } else {
+                        "The files are here:"
+                    });
                     ui.add(
                         egui::Label::new(RichText::new(f.display().to_string()).strong())
                             .truncate(),
@@ -474,16 +650,39 @@ impl ImportWindow {
                     .on_hover_text(f.display().to_string());
                     ui.add_space(UNIT);
                 }
-                ui.horizontal(|ui| {
+                if photos {
+                    ui.label("Do you want to cull them now?");
+                }
+                ui.horizontal_wrapped(|ui| {
                     if let Some(f) = folder {
-                        if ui.add(go_button(&p, "Start culling")).clicked() {
-                            out.open = Some(f.clone());
+                        if photos {
+                            if ui.add(go_button(&p, "Start culling")).clicked() {
+                                out.open = Some(f.clone());
+                            }
+                            if ui
+                                .button("Sort by species")
+                                .on_hover_text("Without culling")
+                                .clicked()
+                            {
+                                out.sort = Some(f.clone());
+                            }
+                            if ui.button("Choose another folder…").clicked() {
+                                out.choose = Some(f.clone());
+                            }
                         }
-                        if ui.button("Choose another folder…").clicked() {
-                            out.choose = Some(f);
+                        if ui.button("Show the folder").clicked() {
+                            out.show = Some(f);
                         }
                     }
-                    if ui.button("Import again").clicked() {
+                    if ui.button("Not now").clicked() {
+                        out.close = true;
+                    }
+                    let again = if self.was_only {
+                        "Another card"
+                    } else {
+                        "Import again"
+                    };
+                    if ui.button(again).clicked() {
                         self.state = State::Ready;
                     }
                 });
@@ -492,6 +691,36 @@ impl ImportWindow {
         self.hidden |= hide;
         out
     }
+}
+
+/// What the worker does.
+enum Plan {
+    Only(BackupPlan),
+    Import(ImportPlan),
+}
+
+impl Plan {
+    fn card(&self) -> &Path {
+        match self {
+            Self::Only(p) => &p.card,
+            Self::Import(p) => &p.card,
+        }
+    }
+}
+
+/// What a photo just copied says about itself. An XMP is none.
+fn look_at(path: &Path) -> Option<Arrived> {
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    if ext == "xmp" {
+        return None;
+    }
+    let f = imai_raw::RawFile::open(path).ok()?;
+    let focus = f.metadata().focus.as_ref().map(|f| (f.x, f.y));
+    Some(Arrived {
+        path: path.to_path_buf(),
+        bytes: std::fs::metadata(path).ok()?.len(),
+        focus,
+    })
 }
 
 /// An import that could not look into every folder is not complete, whatever it copied: nobody
@@ -510,7 +739,7 @@ pub fn verify_line(r: &ImportReport) -> (String, egui::Color32) {
         String::new()
     };
     let skipped = if r.skipped > 0 {
-        format!(" {} already imported, skipped.", r.skipped)
+        format!(" {} there already, skipped.", thousands(r.skipped))
     } else {
         String::new()
     };
@@ -552,7 +781,7 @@ pub fn verify_line(r: &ImportReport) -> (String, egui::Color32) {
     } else {
         (
             format!(
-                "{} could not be imported; {} copied and checked{backup}.{skipped}",
+                "{} could not be copied; {} copied and checked{backup}.{skipped}",
                 r.failed.len(),
                 r.imported
             ),
@@ -627,7 +856,7 @@ mod tests {
         };
         let r = with_unread(r, vec![missing]);
         assert!(!r.all_verified());
-        assert!(verify_line(&r).0.starts_with("1 could not be imported"));
+        assert!(verify_line(&r).0.starts_with("1 could not be copied"));
         assert_eq!(r.failed[0].0, "DCIM/101NCZ_8");
     }
 

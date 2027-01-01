@@ -467,7 +467,7 @@ impl Viewer {
         let ink = if i == self.cur { p.accent } else { p.text2 };
         let short = name.rsplit_once('.').map_or(name.as_str(), |(n, _)| n);
         let left = Pos2::new(t.min.x + 2.0, y);
-        tp.text(left, Align2::LEFT_CENTER, short, font.clone(), ink);
+        let (named, name_ink) = (short, ink);
         let soft = self.analysis.place(i).is_some_and(|a| a.marks.soft);
         let (says, ink) = match (star, soft) {
             (true, _) => ("★ Best", tokens::SUGGEST),
@@ -475,7 +475,24 @@ impl Viewer {
             _ => ("", p.text2),
         };
         let right = Pos2::new(t.max.x - 2.0, y);
-        tp.text(right, Align2::RIGHT_CENTER, says, font, ink);
+        let said = tp.text(right, Align2::RIGHT_CENTER, says, font.clone(), ink);
+        // The name has the room that is left: if it is too long, its last part, the number.
+        let room = said.min.x - UNIT - left.x;
+        let full = tp.layout_no_wrap(named.to_owned(), font.clone(), name_ink);
+        let fits = full.size().x <= room;
+        let named = if fits {
+            named
+        } else {
+            named.rsplit('_').next().unwrap_or(named)
+        };
+        let place = Rect::from_min_max(t.min, Pos2::new(left.x + room.max(0.0), t.max.y));
+        tp.with_clip_rect(tp.clip_rect().intersect(place)).text(
+            left,
+            Align2::LEFT_CENTER,
+            named,
+            font,
+            name_ink,
+        );
         if i == self.cur {
             let under = Rect::from_min_max(Pos2::new(t.min.x, t.max.y - 2.0), t.max);
             tp.rect_filled(under, CornerRadius::ZERO, p.accent);

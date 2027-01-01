@@ -212,3 +212,39 @@ fn detector_spec() -> DetectorSpec {
         animal_class: 0,
     }
 }
+
+/// Writes that these photos were measured before their folder is opened: the faces all sharp, the
+/// eyes as clear as said (0: none seen).
+pub(crate) fn known_before(settings: &Path, photos: &[(std::path::PathBuf, f32)]) {
+    use imai_app::notes::report::{Assessed, Eye};
+    let mut known = serde_json::Map::new();
+    for (path, eye) in photos {
+        let seen = Assessed {
+            verdict: imai_vision::clarity::Verdict::Sharp,
+            clear: Some(0.6),
+            focus: Some(0.6),
+            closer: Some(0.5),
+            closer_tried: true,
+            eye: if *eye > 0.0 {
+                Eye::Seen([0.4, 0.4, 0.01], *eye, Some(0.6))
+            } else {
+                Eye::NotSeen
+            },
+            doing: None,
+            light: imai_vision::quality::Light::default(),
+            head: Some([0.4, 0.4, 0.05]),
+            head_sure: 9.0,
+            on_head: true,
+            animal: Some([0.25, 0.25, 0.75, 0.75]),
+            grain: Some(1.0),
+            room: None,
+            room_tried: true,
+        };
+        let id = path.to_string_lossy().replace('\\', "/");
+        let bytes = std::fs::metadata(path).unwrap().len();
+        known.insert(id, serde_json::json!({"bytes": bytes, "seen": seen}));
+    }
+    std::fs::create_dir_all(settings.join("notes")).unwrap();
+    let all = serde_json::json!({"version": imai_app::notes::VERSION, "photos": known});
+    std::fs::write(settings.join("notes/ahead.json"), all.to_string()).unwrap();
+}

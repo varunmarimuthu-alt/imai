@@ -16,6 +16,7 @@ use egui_kittest::kittest::Queryable;
 use imai_app::ImaiApp;
 use imai_app::session::{Decision, Filter};
 use imai_app::settings::{BurstView, CullBy};
+use imai_app::viewer::keep::Suggestion;
 
 fn open(view: BurstView) -> (tempfile::TempDir, Harness<'static, ImaiApp>) {
     let tmp = tempfile::tempdir().unwrap();
@@ -239,4 +240,147 @@ fn the_shortlist_shows_those_marked_large() {
     click(&mut h, "Take DSC_0002.JPG off the shortlist");
     press(&mut h, Key::Enter);
     assert_eq!(decisions(&mut h), "XXPX----");
+}
+
+/// Eight photos measured as `eyes` say (how clear the eye is; 0 for none seen), the faces all
+/// sharp, and known before their folder is opened.
+fn measured(view: BurstView, eyes: [f32; 8]) -> (tempfile::TempDir, Harness<'static, ImaiApp>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("photos");
+    std::fs::create_dir(&dir).unwrap();
+    let shots = [0, 100, 200, 300, 20_000, 40_000, 40_100, 40_200];
+    let mut known = Vec::new();
+    for (i, (ms, eye)) in shots.into_iter().zip(eyes).enumerate() {
+        let path = dir.join(format!("DSC_{:04}.JPG", i + 1));
+        let jpeg = taken_at(&photo("", 7), ms);
+        std::fs::write(&path, &jpeg).unwrap();
+        known.push((path, eye));
+    }
+    let home = tmp.path().join("settings");
+    common::models::known_before(&home, &known);
+    let fake = std::sync::Arc::new(Fake {
+        head: true,
+        ..Fake::default()
+    });
+    let mut h = harness_with(egui::Theme::Dark, None, Some(&home), from(&fake));
+    let s = &mut h.state_mut().settings;
+    s.cull_by = Some(CullBy::Groups);
+    s.burst_view = Some(view);
+    s.suggest_keepers = Some(true);
+    s.keepers_home = Some(tmp.path().join("away").to_string_lossy().into());
+    // What is known is read at the start.
+    for _ in 0..20 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    h.state_mut().open_path(dir);
+    wait_ready(&mut h);
+    pump(&mut h, |h| {
+        h.state().viewer.as_ref().unwrap().scores_complete()
+    });
+    h.step();
+    h.step();
+    (tmp, h)
+}
+
+#[test]
+fn the_clearest_eye_is_suggested_and_kept_only_when_the_user_says_so() {
+    let eyes = [0.52, 0.0, 0.70, 0.40, 0.6, 0.3, 0.0, 0.49];
+    for view in [
+        BurstView::Filmstrip,
+        BurstView::Neighbours,
+        BurstView::Ribbon,
+        BurstView::Winner,
+    ] {
+        let (_tmp, mut h) = measured(view, eyes);
+        assert_eq!(
+            v(&mut h).suggestion(),
+            Some(Suggestion::Keep(2)),
+            "{view:?}"
+        );
+        h.get_by_label("Suggested: photo 3 of 4");
+        // It stays there while the burst is gone through, and decides nothing.
+        v(&mut h).go(3);
+        h.step();
+        h.step();
+        h.get_by_label("Suggested: photo 3 of 4");
+        assert_eq!(decisions(&mut h), "--------");
+        pump(&mut h, |h| {
+            h.state().viewer.as_ref().unwrap().keeper_shown()
+        });
+        press(&mut h, Key::Enter);
+        assert_eq!(decisions(&mut h), "XXPX----", "{view:?}");
+        assert_eq!(v(&mut h).cur, 4);
+        // A single shot has none; the next burst has no clear eye, and Enter does nothing.
+        assert_eq!(v(&mut h).suggestion(), None);
+        press(&mut h, Key::Enter);
+        press(&mut h, Key::P);
+        h.get_by_label("No suggestion");
+        press(&mut h, Key::Enter);
+        assert_eq!(decisions(&mut h), "XXPXP---", "{view:?}");
+        // One step to take back.
+        for _ in 0..2 {
+            h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+            h.step();
+            h.step();
+        }
+        assert_eq!(decisions(&mut h), "--------", "{view:?}");
+    }
+}
+
+#[test]
+fn a_suggestion_follows_what_the_user_says() {
+    let (_tmp, mut h) = measured(
+        BurstView::Filmstrip,
+        [0.52, 0.0, 0.70, 0.40, 0.6, 0.3, 0.0, 0.49],
+    );
+    // Rejected, it is not suggested again; the next best is.
+    v(&mut h).go(2);
+    h.step();
+    press(&mut h, Key::X);
+    assert_eq!(decisions(&mut h), "--X-----");
+    assert_eq!(v(&mut h).suggestion(), Some(Suggestion::Keep(0)));
+    // One picked by the user stays picked beside it.
+    v(&mut h).go(3);
+    h.step();
+    press(&mut h, Key::P);
+    v(&mut h).go(1);
+    h.step();
+    click(&mut h, "Keep it  (Enter)");
+    assert_eq!(decisions(&mut h), "PXXP----");
+    // Switched off, there is none.
+    h.state_mut().settings.suggest_keepers = Some(false);
+    v(&mut h).go(5);
+    h.step();
+    h.step();
+    assert_eq!(v(&mut h).suggestion(), None);
+    assert!(h.query_by_label("No suggestion").is_none());
+}
+
+/// In the smallest window the suggestion, its button and all of Info are still on screen.
+#[test]
+fn the_suggestion_has_room_in_the_smallest_window() {
+    let (_tmp, mut h) = measured(
+        BurstView::Filmstrip,
+        [0.52, 0.0, 0.70, 0.40, 0.6, 0.3, 0.0, 0.49],
+    );
+    h.set_size(egui::vec2(960.0, 600.0));
+    for view in [BurstView::Filmstrip, BurstView::Neighbours] {
+        h.state_mut().set_burst_view(view);
+        v(&mut h).go(1);
+        for _ in 0..5 {
+            h.step();
+        }
+        let keep = h.get_by_label("Keep it  (Enter)").rect();
+        assert!(
+            keep.max.x <= 960.0 && keep.max.y <= 600.0,
+            "{view:?} {keep:?}"
+        );
+        if view == BurstView::Filmstrip {
+            let info = h.get_by_label("Info").rect();
+            assert!(info.min.y >= keep.max.y, "{info:?} {keep:?}");
+            let last = h.get_by_label("Preview").rect();
+            assert!(last.max.y <= 600.0, "{last:?}");
+        }
+    }
 }

@@ -319,6 +319,10 @@ impl ImaiApp {
             if k(Key::Enter) {
                 v.finish_faces();
             }
+        } else if k(Key::Enter) {
+            // The keeper suggested in this burst, if one is. Never by the same press that decided
+            // the burst before it.
+            v.keep_suggested();
         }
         if k(Key::P) {
             v.decide(Some(Decision::Pick), advance);
@@ -479,16 +483,11 @@ fn winner_keys(ctx: &egui::Context, v: &mut crate::viewer::Viewer) {
         v.toggle_winner_whole();
     }
     let mut other = false;
-    for key in [
-        Key::P,
-        Key::U,
-        Key::K,
-        Key::Space,
-        Key::ArrowDown,
-        Key::Enter,
-    ] {
+    for key in [Key::P, Key::U, Key::K, Key::Space, Key::ArrowDown] {
         other |= plain(key);
     }
+    // Enter is for the suggested keeper, where there is one to suggest.
+    other |= !v.suggests_here() && plain(Key::Enter);
     if other {
         v.note = Some("← the left one stays · → the right one is better · ↑ keep both".to_owned());
     }

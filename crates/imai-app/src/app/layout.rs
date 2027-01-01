@@ -179,11 +179,12 @@ impl ImaiApp {
         let p = theme::current(ctx);
         let Some(v) = &mut self.viewer else { return };
         let neighbours = v.neighbours_on();
+        let suggests = v.suggests_here();
         let open: Vec<(&str, f32)> = SIDE
             .into_iter()
             .filter(|(n, _)| self.settings.panel(n).open)
             .collect();
-        if open.is_empty() && !neighbours {
+        if open.is_empty() && !neighbours && !suggests {
             return;
         }
         let rows = v.info_rows();
@@ -201,25 +202,52 @@ impl ImaiApp {
             .resizable(false)
             .exact_size(width)
             .show(ui, |ui| {
+                let whole = ui.available_rect_before_wrap();
+                let mut area = whole;
+                let small = Vec2::new(area.width(), crate::viewer::keep::HIGH);
+                if suggests {
+                    // Room for the suggested keeper, beside the Info.
+                    area.max.y -= small.y + UNIT;
+                }
                 if neighbours {
-                    let v = self.viewer.as_mut();
-                    if let Some((v, i)) = v.and_then(|v| v.neighbours_panel(ui).map(|i| (v, i))) {
+                    let Some(v) = &mut self.viewer else { return };
+                    let inner = UiBuilder::new().max_rect(area);
+                    let mut to = ui.scope_builder(inner, |ui| v.neighbours_panel(ui)).inner;
+                    if suggests {
+                        let at = Pos2::new(area.min.x, area.max.y + UNIT);
+                        to = v.keeper_panel(ui, Rect::from_min_size(at, small)).or(to);
+                    }
+                    if let Some(i) = to {
                         v.go(i);
                     }
+                    ui.advance_cursor_after_rect(whole);
                     return;
                 }
-                let area = ui.available_rect_before_wrap();
                 let (heights, mut rows) = self.heights(ui, &open, &rows, area.size());
                 let mut y = area.min.y;
-                for ((name, _), h) in open.into_iter().zip(heights) {
+                let mut left = suggests;
+                let last = (!open.iter().any(|o| o.0 == "info")).then_some(open.len());
+                let places = open.into_iter().zip(heights).enumerate();
+                for (n, ((name, _), h)) in places {
+                    if left && name == "info" {
+                        y += self.keeper(ui, Rect::from_min_size(Pos2::new(area.min.x, y), small));
+                        left = false;
+                    }
                     let r =
                         Rect::from_min_size(Pos2::new(area.min.x, y), Vec2::new(area.width(), h));
                     ui.scope_builder(UiBuilder::new().max_rect(r), |ui| {
                         self.panel(ui, name, &mut rows, r);
                     });
                     y += h;
+                    if left && last == Some(n + 1) {
+                        self.keeper(ui, Rect::from_min_size(Pos2::new(area.min.x, y), small));
+                        left = false;
+                    }
                 }
-                ui.advance_cursor_after_rect(area);
+                if left {
+                    self.keeper(ui, Rect::from_min_size(area.min, small));
+                }
+                ui.advance_cursor_after_rect(whole);
             });
         let r = shown.response.rect;
         self.side_rect = Some(r);
@@ -228,6 +256,16 @@ impl ImaiApp {
         if by.abs() > 0.0 {
             self.settings.side_share = ((width - by) / window).clamp(SIDE_SHARE.0, SIDE_SHARE.2);
         }
+    }
+
+    /// The suggested keeper in its place; how much room it took.
+    fn keeper(&mut self, ui: &mut Ui, at: Rect) -> f32 {
+        if let Some(v) = &mut self.viewer
+            && let Some(i) = v.keeper_panel(ui, at)
+        {
+            v.go(i);
+        }
+        at.height() + UNIT
     }
 
     /// How high each open panel is: its share, but the Info text always has the room it needs.

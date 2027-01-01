@@ -384,6 +384,14 @@ fn screenshots_of_both_themes() {
             );
             w.set_folder(imai_app::import::Target::Backup, work.path().join("Backup"));
         }
+        h.step();
+        save(&mut h, &format!("{name}-import-cull.png"));
+        let w = h.state_mut().import_window().unwrap();
+        w.only = true;
+        w.set_folder(imai_app::import::Target::Keep, work.path().join("Cards"));
+        h.step();
+        h.step();
+        save(&mut h, &format!("{name}-import-backup.png"));
         let ctx = h.ctx.clone();
         h.state_mut().import_window().unwrap().start(&ctx);
         let t = Instant::now();
@@ -1227,6 +1235,7 @@ fn showcase_burst_views() {
         BurstView::Ribbon,
         BurstView::Winner,
         BurstView::Shortlist,
+        BurstView::Filmstrip,
     ]
     .into_iter()
     .enumerate()
@@ -1240,7 +1249,24 @@ fn showcase_burst_views() {
                 v.choose_face(burst[i], Some(true));
             }
         }
-        rest(&mut h, 250);
+        rest(
+            &mut h,
+            if view == BurstView::Shortlist {
+                250
+            } else {
+                60
+            },
+        );
+        let t = Instant::now();
+        while t.elapsed().as_secs() < 400
+            && matches!(
+                h.state_mut().viewer.as_mut().unwrap().suggestion(),
+                Some(imai_app::viewer::keep::Suggestion::Looking(..))
+            )
+        {
+            rest(&mut h, 2);
+        }
+        rest(&mut h, 60);
         save(&mut h, &format!("showcase-{}-view.png", 32 + n));
     }
 }

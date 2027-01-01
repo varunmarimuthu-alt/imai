@@ -408,3 +408,44 @@ turned off), random use with the new keys and buttons, and all views looked at w
   blurred for an instant. Not measured on the owner's.
 - Nothing newer than this Imai is published yet, so the look-up has only met the real list in a test with a copy of its form.
 - A folder culled as RAW and as JPEG keeps one record and one keepers folder for both.
+
+### A suggested keeper, backing up a card, and faces while it copies (1 January, asked for by the owner)
+
+| Asked for | How |
+| --- | --- |
+| A suggested keeper in each burst, switched on where the burst views are chosen | `viewer/keep.rs`, `Settings::suggest_keepers`. Only a frame with a sure face, clearly sharp at full size (0.36), and an eye that is seen and sharp (0.50) can be suggested (`is_sound`); without one, Imai says so. Not before the last frame of the burst was looked at |
+| It stays small beside Info until the burst is over | `keeper_panel`, in every view, also with all panels closed. Enter or its button keeps it and rejects the rest in one step; frames he picked stay picked; what he rejects is not suggested again |
+| It learns | Among the frames that pass, the learner of 27 December chooses once it is proven better than the sharpest (`liked_best`). The culling log says what was suggested and whether it was taken |
+| A card import purely as backup | `imai_cull::backup`: everything under its own name and folder in `Card <first day>`, through `GuardedWriter`, each copy read back; again, only what is new. Then where it is, and whether to cull it |
+| Culling from the card too | *Cull from the card, without a copy*. **This loosens the owner's rule of 29 December** (never cull from a card), by his words of 1 January; it is never the default |
+| Faces while the card is copying | `app/ahead.rs`: each checked copy is looked at while no folder is open, or the open one is done with. What is found is kept in `notes/ahead.json` until the folder is opened |
+
+**How good the suggestion is**, tried on his own decisions of 26 and 27 December before it was built (40 bursts in which
+he kept some frames and rejected others): the frame he kept was named exactly in about one burst of three, whatever the
+rule (luck: 23 in 100); within two frames of it in 75 of 100 (luck: 58). So sharpness does not say which of several sharp
+frames he likes. What the rule does do is never offer a soft face or eye, which the earlier ones did. Of 70 bursts, 44 had a
+frame to suggest. That is why nothing is decided by itself.
+
+**Found by the hostile audit of this, and mended**
+
+| Found | Now |
+| --- | --- |
+| Enter in the face grid decided that burst and, by the same press, would have taken the suggestion of the next | One press, one burst |
+| A backup on a USB stick holds a `DCIM` folder and was taken for a card: *Start culling* would have brought up the card window again | `is_camera_card` knows Imai's own backups |
+| After an import the form could still be changed, and *Start culling* then led to a folder the photos were not in | The form rests until the next card, and the place is remembered from the start |
+| J, Info and the star could each call another frame the best | With suggestions on, all mean the one suggested |
+| The first photo was measured again although it was known | What is known is taken in before measuring starts |
+| Counting what was looked at ran through every photo in every frame | Only when something changed |
+| Names and *Soft* over each other in the face grid | Cut to their place |
+
+**Checked**: `imai-cull/tests/import.rs` (the card byte for byte as it was after a stopped, a full and a repeated backup, and
+with other photos of the same names there), `bursts.rs`, `windows.rs`, random use with suggestions on, and every view looked
+at with the owner's photos.
+
+**Risks and what is not tested**
+
+- The speed of copying while faces are looked for is not measured on his computer. Copying waits for nothing but the photo on
+  screen; both use the same disk.
+- A card whose first day was deleted since the last backup goes to a new folder, all of it: twice the room, nothing lost.
+- There is no check for free space beforehand: on a full disk the files that did not fit are listed as not copied.
+- An animal that is small in the frame, turned away or asleep has no clear eye, so Imai suggests nothing there.

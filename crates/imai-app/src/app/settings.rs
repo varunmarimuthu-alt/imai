@@ -466,6 +466,14 @@ impl ImaiApp {
         });
         ui.label("At a burst, show");
         acts.burst_choice = Self::burst_view_list(ui, &mut s.burst_view);
+        let mut suggest = s.suggest_keepers == Some(true);
+        if ui
+            .checkbox(&mut suggest, super::start::SUGGEST)
+            .on_hover_text(super::start::SUGGEST_ABOUT)
+            .changed()
+        {
+            s.suggest_keepers = Some(suggest);
+        }
         ui.checkbox(&mut s.mouse_cull, super::mouse::WORDS)
             .on_hover_text(super::mouse::ABOUT);
         ui.horizontal_wrapped(|ui| {

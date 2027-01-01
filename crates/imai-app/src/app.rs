@@ -10,6 +10,7 @@
 //! `storage`).
 
 mod about;
+mod ahead;
 mod ai;
 mod chooser;
 pub mod finish;
@@ -225,6 +226,8 @@ pub struct ImaiApp {
     ask_key: key::AskForKey,
     /// The windows after it.
     start: start::Start,
+    /// Faces looked for while a card is copied.
+    ahead: ahead::Ahead,
     /// Looking for a newer Imai.
     updates: updates::Updates,
     /// The last frame showed how far the reading is, and no photo.
@@ -393,6 +396,7 @@ impl ImaiApp {
             show_cheatsheet: options.ask_first && settings.keys_at_start,
             ask_key: key::AskForKey::No,
             start: start::Start::default(),
+            ahead: ahead::Ahead::default(),
             updates: updates::Updates::new(options.updates),
             settings,
             store,
@@ -459,7 +463,7 @@ impl ImaiApp {
         if options.ask_first {
             app.look_for_key();
             app.start.basics = !app.settings.basics_seen;
-            if app.settings.burst_view.is_none() {
+            if app.settings.burst_view.is_none() || app.settings.suggest_keepers.is_none() {
                 app.open_burst_choice();
             }
         }
@@ -480,6 +484,17 @@ impl ImaiApp {
 
     /// Opens `dir` (listing on a worker; the viewer appears when it is done).
     pub fn open_path(&mut self, dir: PathBuf) {
+        let is_card = self.is_card;
+        self.open_folder(dir, is_card);
+    }
+
+    /// Opens a camera's card itself, as the user asked: it is only read, as every folder is.
+    pub fn open_from_card(&mut self, dir: PathBuf) {
+        tracing::info!(op = "open_folder", "a card, without a copy");
+        self.open_folder(dir, |_| false);
+    }
+
+    fn open_folder(&mut self, dir: PathBuf, is_card: fn(&std::path::Path) -> bool) {
         // A batch save in progress belongs to the open folder: wait for it.
         if self.is_saving() {
             tracing::warn!(op = "open_folder", "refused: keepers are being saved");
@@ -543,7 +558,7 @@ impl ImaiApp {
             analysis,
             names,
             self.store.claim(&session::record_name(&dir_name)),
-            self.is_card,
+            is_card,
         ));
     }
 
@@ -589,7 +604,7 @@ impl ImaiApp {
                     self.resume_output(ctx);
                 }
                 Err(NotOpened::Card) => {
-                    "A card is copied to the computer first; then you cull the copies."
+                    "This is a card: back it up or import it first, or cull from it as it is."
                         .clone_into(&mut self.status);
                     self.open_import_from(Some(root));
                 }
@@ -617,6 +632,7 @@ impl ImaiApp {
                 v.set_burst_view(self.settings.burst_view.unwrap_or_default());
             }
             v.can_be_shown = self.settings.score && v.notes.no_finder.is_none();
+            v.suggests = self.settings.suggest_keepers == Some(true) && v.can_be_shown && !asks;
             let learned = self.tastes.keeper().filter(|_| self.settings.learn_culling);
             v.usual = learned.and_then(|k| k.usual);
             v.keeper = learned
@@ -678,6 +694,7 @@ impl ImaiApp {
             ctx.request_repaint();
         }
         self.poll_import();
+        self.poll_ahead(ctx);
         self.poll_cards();
         if self.is_saving()
             || self
@@ -1004,7 +1021,7 @@ impl ImaiApp {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg))
             .show(ui, |ui| {
-                let column = 68.0 * UNIT;
+                let column = 92.0 * UNIT;
                 let height = 34.0 * UNIT;
                 let avail = ui.available_rect_before_wrap();
                 let rect = egui::Rect::from_center_size(avail.center(), Vec2::new(column, height));
@@ -1042,8 +1059,8 @@ impl ImaiApp {
                         );
                         ui.add_space(3.0 * UNIT);
                         ui.horizontal(|ui| {
-                            // Centre the three buttons.
-                            let w = 3.0 * 21.0 * UNIT + 2.0 * ui.spacing().item_spacing.x;
+                            // Centre the four buttons.
+                            let w = 4.0 * 21.0 * UNIT + 3.0 * ui.spacing().item_spacing.x;
                             ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
                             let primary = Button::new(
                                 RichText::new("Open folder…").color(theme::on_accent(&p)),
@@ -1068,6 +1085,14 @@ impl ImaiApp {
                                 .min_size(Vec2::new(21.0 * UNIT, 5.0 * UNIT));
                             if ui.add(secondary).clicked() {
                                 self.open_import();
+                            }
+                            let backup = Button::new("Back up a card…")
+                                .min_size(Vec2::new(21.0 * UNIT, 5.0 * UNIT));
+                            let backup = ui.add(backup).on_hover_text(
+                                "Everything on it, as it is, checked. Not for culling.",
+                            );
+                            if backup.clicked() {
+                                self.open_backup();
                             }
                             let third = Button::new("Sort a folder…")
                                 .min_size(Vec2::new(21.0 * UNIT, 5.0 * UNIT));
@@ -1209,6 +1234,7 @@ impl ImaiApp {
         if let Some(w) = &mut self.import {
             w.finish();
         }
+        self.finish_ahead();
         self.save_session(true);
         if self.settings != self.settings_saved {
             self.store
@@ -1266,7 +1292,7 @@ impl ImaiApp {
             && !self.is_page_open()
             && !self.at_start_window()
         {
-            self.open_import();
+            self.show_import();
         }
     }
 
@@ -1278,7 +1304,24 @@ impl ImaiApp {
 
     /// Opens the Import window.
     pub fn open_import(&mut self) {
+        self.show_import();
+        if let Some(w) = self.import.as_mut().filter(|w| !w.running()) {
+            w.only = false;
+        }
+    }
+
+    /// Opens it as it was last.
+    fn show_import(&mut self) {
         self.open_import_from(self.card.clone());
+    }
+
+    /// Opens it for only backing up a card.
+    pub fn open_backup(&mut self) {
+        self.show_import();
+        if let Some(w) = self.import.as_mut().filter(|w| !w.running()) {
+            w.again();
+            w.only = true;
+        }
     }
 
     /// Opens the Import window for this card.
@@ -1287,6 +1330,9 @@ impl ImaiApp {
         if let Some(w) = &mut self.import {
             w.hidden = false;
             if !w.running() && card.is_some() {
+                if w.card != card {
+                    w.again();
+                }
                 w.card = card;
             }
         } else {
@@ -1299,18 +1345,23 @@ impl ImaiApp {
     }
 
     fn draw_import_window(&mut self, ctx: &egui::Context) {
+        let looked = self.looked_ahead();
         let Some(w) = self.import.as_mut().filter(|w| !w.hidden) else {
             return;
         };
+        w.looked = looked;
         let icon = self.icons.import.clone();
         let mut pick = None;
         let mut open_after = None;
         let mut choose = None;
-        let open = dialog(ctx, "Import from a card", &icon, |ui| {
+        let (mut sort, mut show, mut from_card, mut close) = (None, None, None, false);
+        let open = dialog(ctx, "Your card", &icon, |ui| {
             let out = w.ui(ui, ctx);
             pick = out.pick;
             open_after = out.open;
             choose = out.choose;
+            (sort, show, from_card) = (out.sort, out.show, out.from_card);
+            close = out.close;
         });
         if let Some(w) = &self.import {
             w.remember(&mut self.settings);
@@ -1327,6 +1378,19 @@ impl ImaiApp {
             self.open_path(dir);
             return;
         }
+        if let Some(dir) = from_card {
+            self.import = None;
+            self.open_from_card(dir);
+            return;
+        }
+        if let Some(dir) = sort {
+            self.import = None;
+            self.sort_folder(dir);
+            return;
+        }
+        if let Some(dir) = show {
+            saving::show_folder(dir);
+        }
         if let Some(dir) = choose {
             self.import = None;
             self.picker = Some(Picker::new(
@@ -1336,7 +1400,9 @@ impl ImaiApp {
             ));
             return;
         }
-        if !open && let Some(w) = &mut self.import {
+        if (!open || close)
+            && let Some(w) = &mut self.import
+        {
             if w.running() {
                 // It goes on; the status bar brings the window back.
                 w.hidden = true;

@@ -54,7 +54,7 @@ fn columns(ctx: &egui::Context) -> [Vec<(&'static str, Vec<Row>)>; 3] {
                     t("V", "The whole moment"),
                     t("B", "The whole burst"),
                     t("T", "Its faces: click those to keep"),
-                    t("Enter", "In the faces: keep, reject the rest"),
+                    t("Enter", "Keep the marked or suggested, reject the rest"),
                     t("←  →  ↑", "Two at a time: left, right, both"),
                 ],
             ),

@@ -24,7 +24,7 @@ use crate::session;
 
 /// Which photo a measurement belongs to. With the time, because cameras use names again and
 /// uncompressed files are all of one size.
-pub(super) fn id(p: &Photo) -> String {
+pub(crate) fn id(p: &Photo) -> String {
     let when = session::captured(p).unwrap_or_default();
     format!("{} {when}", session::photo_id(p))
 }
@@ -460,6 +460,12 @@ impl Viewer {
                 .or_else(|| self.sharpest_of(&frames)),
             None => self.sharpest_of(&frames),
         }
+    }
+
+    /// Of these frames, all of them good, the one the user would most likely keep; `None` until
+    /// that is learned, or if none stands out.
+    pub(super) fn liked_best(&self, frames: &[usize]) -> Option<usize> {
+        self.likely_kept(self.keeper.as_ref()?, frames)
     }
 
     /// The frame of `frames` the user would most likely keep. Only among sharp faces hardly less

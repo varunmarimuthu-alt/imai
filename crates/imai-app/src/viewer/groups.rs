@@ -88,6 +88,15 @@ impl Viewer {
 
     /// The best frame of photo `i`'s group in focus: the one with the star.
     pub fn star(&self, i: usize) -> Option<usize> {
+        if self.suggests {
+            // One thing is called the best, and it is the one suggested.
+            let here = self.keep.star()?;
+            return self
+                .analysis
+                .burst_frames(i)
+                .contains(&here)
+                .then_some(here);
+        }
         self.best_of_burst(i)
             .or_else(|| match self.analysis.burst_moments(i).as_slice() {
                 [_] => self.analysis.suggested_in(i),

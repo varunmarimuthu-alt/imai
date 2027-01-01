@@ -274,7 +274,7 @@ impl ImaiApp {
             self.go_on_sorting(ui.ctx());
         }
         if open_import {
-            self.open_import();
+            self.show_import();
         }
         if open_log {
             self.show_status_log = true;

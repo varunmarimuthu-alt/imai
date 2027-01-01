@@ -11,6 +11,7 @@ use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use imai_cull::book::{Decision, Edit};
 
 use super::Viewer;
+use super::keep::Suggestion;
 use crate::pipeline::{Key, Level};
 use crate::session;
 use crate::theme::{self, UNIT, tokens};
@@ -114,6 +115,16 @@ impl Viewer {
 
     /// J: to the suggested frame of the current moment; says why when there is none.
     pub fn jump_suggested(&mut self) {
+        if self.suggests_here() {
+            match self.suggestion() {
+                Some(Suggestion::Keep(i)) => self.go(i),
+                Some(Suggestion::Looking(..)) => {
+                    self.note = Some("Still looking at this burst".to_owned());
+                }
+                _ => self.note = Some("No keeper is suggested in this burst".to_owned()),
+            }
+            return;
+        }
         let star = self.by_group.then(|| self.star(self.cur)).flatten();
         if let Some(i) = star.or_else(|| self.analysis.suggested_in(self.cur)) {
             self.go(i);

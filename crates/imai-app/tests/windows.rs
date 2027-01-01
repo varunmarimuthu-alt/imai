@@ -12,7 +12,8 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::{harness, make_folder, pump, wait_ready};
+use common::models::{Fake, from};
+use common::{harness, harness_with, make_folder, pump, wait_ready};
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
@@ -194,7 +195,7 @@ fn the_boxes_have_one_size_and_place() {
     click(&mut h, "OK");
     h.state_mut().open_import();
     h.run_steps(5);
-    let import = rect(&h, title("Import from a card"));
+    let import = rect(&h, title("Your card"));
     h.key_press_modifiers(Modifiers::COMMAND, Key::O);
     h.run_steps(5);
     let chooser = rect(&h, title("Open folder"));
@@ -410,4 +411,83 @@ fn the_splash_names_its_maker_and_goes() {
     h.step();
     h.step();
     assert!(!has(&h, "Built for personal use by Varun Marimuthu"));
+}
+
+/// A backup has nothing to do with culling; but it ends by saying where the photos are and asking
+/// whether to cull them. Faces were looked for meanwhile, and are not looked for again.
+#[test]
+fn a_card_is_only_backed_up_and_then_culling_is_offered() {
+    let f = make_folder(8);
+    let tmp = tempfile::tempdir().unwrap();
+    let (keep, home) = (tmp.path().join("Cards"), tmp.path().join("settings"));
+    let fake = std::sync::Arc::new(Fake {
+        head: true,
+        ..Fake::default()
+    });
+    let mut h = harness_with(egui::Theme::Dark, None, Some(&home), from(&fake));
+    h.run_steps(2);
+    h.state_mut().open_backup();
+    {
+        let w = h.state_mut().import_window().unwrap();
+        assert!(w.only);
+        w.set_folder(imai_app::import::Target::Card, f.root.clone());
+        w.set_folder(imai_app::import::Target::Keep, keep.clone());
+    }
+    h.run_steps(2);
+    assert!(!has(&h, "Names"), "nothing is renamed");
+    click(&mut h, "Back up");
+    pump(&mut h, |h| has(h, "Start culling"));
+    assert!(has(&h, "Do you want to cull them now?"));
+    for b in ["Sort by species", "Show the folder", "Not now"] {
+        h.get_by_role_and_label(Role::Button, b);
+    }
+    let dir = h.state_mut().import_window().unwrap().imported_folder();
+    let dir = dir.unwrap();
+    assert!(dir.starts_with(&keep), "{dir:?}");
+    // The same names as on the card.
+    for e in std::fs::read_dir(&f.root).unwrap() {
+        let e = e.unwrap();
+        assert!(dir.join(e.file_name()).exists(), "{:?}", e.file_name());
+    }
+    pump(&mut h, |h| {
+        let (done, all) = h.state_mut().looked_ahead();
+        all > 0 && done == all
+    });
+    h.run_steps(3);
+    click(&mut h, "Start culling");
+    wait_ready(&mut h);
+    let v = h.state().viewer.as_ref().unwrap();
+    assert!(v.lib.root.starts_with(&keep));
+    assert_eq!(v.lib.photos.len(), f.photos);
+    h.state_mut().finish();
+    let s = std::fs::read_to_string(home.join("settings.json")).unwrap();
+    let s: serde_json::Value = serde_json::from_str(&s).unwrap();
+    assert_eq!(s["import_only_back_up"], true);
+    assert_eq!(s["card_backups"], keep.to_string_lossy().as_ref());
+}
+
+/// Only when asked for: the card itself can be culled, and is only read.
+#[test]
+fn a_card_can_be_culled_without_a_copy_if_the_user_says_so() {
+    let f = make_folder(6);
+    let all = |d: &Path| -> std::collections::BTreeMap<_, _> {
+        let d = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path());
+        d.filter(|p| p.is_file())
+            .map(|p| (p.clone(), std::fs::read(p).unwrap()))
+            .collect()
+    };
+    let before = all(&f.root);
+    let mut h = harness(egui::Theme::Dark, None, None);
+    h.run_steps(2);
+    h.state_mut().is_card = |p| p.ends_with("DCIM");
+    h.state_mut().open_path(f.root.clone());
+    pump(&mut h, |h| h.state_mut().import_window().is_some());
+    h.run_steps(3);
+    click(&mut h, "Cull from the card, without a copy");
+    wait_ready(&mut h);
+    assert!(h.state_mut().import_window().is_none());
+    let v = h.state().viewer.as_ref().unwrap();
+    assert_eq!(v.lib.photos.len(), f.photos);
+    h.state_mut().finish();
+    assert_eq!(all(&f.root), before);
 }

@@ -62,6 +62,14 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   filmstrip. W changes the view at any time.
 - **A start in four steps**: the keys, a key for an AI, the basic settings, and the view for bursts. Each comes only until
   it is answered (the keys until you turn them off); all of it is in Settings too.
+- **A suggested keeper in each burst, if you like.** Switch it on in the window where you choose how to look at bursts. A
+  small picture beside Info shows the frame with the clearest eye in the sharpest face, and stays until the burst is over.
+  Enter keeps it and rejects the rest, in one step you can undo; nothing is decided by itself. Without a frame whose face
+  and eye are both sharp, Imai says so instead of guessing. Among the good ones it learns which you like.
+- **Back up a card.** Copies everything on a card to a folder you choose, with its own names and folders, each copy
+  checked. Run again, it copies only what is new. Afterwards it says where the photos are and asks whether to cull them.
+- **Cull from the card itself**, if you choose to, without a copy. The card is only read.
+- **Faces are found while the card is still copying**, so more is ready when you start to cull.
 - **RAW or JPEG.** Cull RAW and keep RAW, cull RAW and keep RAW with the camera's JPEG, or cull JPEG and keep JPEG.
   A folder that holds only the other kind offers to change over.
 - **Told of a newer Imai.** Imai looks for one at every start and offers the installer for download in your browser. Turn it

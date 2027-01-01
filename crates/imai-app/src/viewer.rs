@@ -31,6 +31,7 @@ mod filmstrip;
 mod flash;
 pub mod groups;
 mod info;
+pub mod keep;
 mod loupe;
 pub mod names;
 pub mod notes;
@@ -183,6 +184,12 @@ pub struct Viewer {
     order_times: u64,
     /// Where the row of faces is, in photos of the burst.
     ribbon_at: f32,
+    /// A keeper is suggested in each burst (a setting).
+    pub suggests: bool,
+    /// The one suggested now ([`keep`]).
+    keep: keep::Keep,
+    /// Makes its picture.
+    keep_part: crate::closeup::CloseUp,
     /// The comparison under way ([`winner`]).
     winner: winner::Winner,
     /// The face fills the photo area, from photo to photo (D).
@@ -320,6 +327,7 @@ impl Viewer {
         };
         let closeup = part_makers(crate::closeup::WORKERS);
         let face_parts = part_makers(faces::WORKERS);
+        let keep_part = part_makers(1);
         let decoder: Arc<dyn Decode> = Arc::new(
             RawDecoder::new(
                 Arc::clone(&paths),
@@ -460,6 +468,9 @@ impl Viewer {
             burst_shown: bursts::Shown::default(),
             order_times: 0,
             ribbon_at: 0.0,
+            suggests: false,
+            keep: keep::Keep::default(),
+            keep_part,
             winner: winner::Winner::default(),
             face_zoom: false,
             face_zoomed: None,
