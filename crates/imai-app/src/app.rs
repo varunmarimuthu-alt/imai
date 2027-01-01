@@ -497,6 +497,35 @@ impl ImaiApp {
             return;
         }
         tracing::info!(op = "open_folder", "opening a folder");
+        self.close_folder();
+        self.status = format!("Opening {}…", dir.display());
+        // Queued after the record write above, so it reads what was just saved; the worker
+        // waits for it, never the UI thread.
+        let saved = self
+            .store
+            .read_later(Some("sessions"), &session::record_name(&dir));
+        let analysis = self.store.read_later(
+            Some("analysis"),
+            &crate::analysis::Analysis::cache_name(&dir),
+        );
+        let names = self
+            .store
+            .read_later(Some("names"), &crate::naming::Names::record_name(&dir));
+        let dir_name = dir.clone();
+        self.opening = Some(Opening::start(
+            dir,
+            self.settings.recursive,
+            self.settings.standalone_jpegs,
+            saved,
+            analysis,
+            names,
+            self.store.claim(&session::record_name(&dir_name)),
+            card,
+        ));
+    }
+
+    /// Writes down what is known of the open folder, and lets go of it.
+    fn close_folder(&mut self) {
         self.go_to = None;
         self.save_session(true);
         // Dropping the viewer hands its writer to a closing thread, which finishes what was
@@ -531,30 +560,18 @@ impl ImaiApp {
         self.output_offered = false;
         self.show_settings = false;
         self.banner_dismissed = false;
-        self.status = format!("Opening {}…", dir.display());
-        // Queued after the record write above, so it reads what was just saved; the worker
-        // waits for it, never the UI thread.
-        let saved = self
-            .store
-            .read_later(Some("sessions"), &session::record_name(&dir));
-        let analysis = self.store.read_later(
-            Some("analysis"),
-            &crate::analysis::Analysis::cache_name(&dir),
-        );
-        let names = self
-            .store
-            .read_later(Some("names"), &crate::naming::Names::record_name(&dir));
-        let dir_name = dir.clone();
-        self.opening = Some(Opening::start(
-            dir,
-            self.settings.recursive,
-            self.settings.standalone_jpegs,
-            saved,
-            analysis,
-            names,
-            self.store.claim(&session::record_name(&dir_name)),
-            card,
-        ));
+    }
+
+    /// Opens the same folder anew, in the way it was opened.
+    pub(crate) fn open_again(&mut self, root: PathBuf, from_card: bool) {
+        // What is left out now is told, also if something was before.
+        self.skipped_shown_for = None;
+        self.show_skipped = false;
+        if from_card {
+            self.open_from_card(root);
+        } else {
+            self.open_path(root);
+        }
     }
 
     /// True while a folder is being listed.
@@ -584,6 +601,7 @@ impl ImaiApp {
                         self.settings.standalone_jpegs,
                         (self.settings.save_mode, self.settings.copy_rejects),
                     );
+                    viewer.from_card = from_card;
                     viewer.cull.sidecars = self.settings.sidecars();
                     viewer.cull.copy_jpegs = self.settings.copy_jpegs;
                     if went_deeper {
@@ -663,6 +681,16 @@ impl ImaiApp {
                 self.show_skipped = true;
             }
         }
+        let again = self.viewer.as_ref().filter(|v| v.read_again);
+        if let Some((root, from_card)) = again.map(|v| (v.lib.root.clone(), v.from_card))
+            && !self.is_saving()
+        {
+            tracing::info!(
+                op = "open_folder",
+                "the card is back: reading what was left out"
+            );
+            self.open_again(root, from_card);
+        }
         if let Some(v) = &mut self.viewer {
             v.names.poll();
             // The photo list is only needed when an output folder has just opened. Then not before
@@ -679,8 +707,24 @@ impl ImaiApp {
             if let Some(s) = v.cull.summary.take() {
                 self.summary = Some(s);
             }
+            // With the card out no keepers folder could be opened: again now that it is back.
+            if std::mem::take(&mut v.came_back) {
+                self.output_offered = false;
+            }
+            // Keepers chosen before, and never copied anywhere: where they go is known.
+            let waiting = v.ready
+                && !v.card_gone
+                && !v.cull.is_attaching()
+                && v.cull.output().is_none()
+                && v.cull.pointer.output.is_none()
+                && self.settings.keepers_home.is_some()
+                && !self.output_offered
+                && v.decided().1 > 0;
             // The first mark without an output folder asks for one, once per folder.
-            if v.cull.asks_for_output() && !self.output_offered && self.picker.is_none() {
+            if (v.cull.asks_for_output() || waiting)
+                && !self.output_offered
+                && self.picker.is_none()
+            {
                 self.output_offered = true;
                 self.output_wanted();
             }
@@ -1140,7 +1184,10 @@ impl eframe::App for ImaiApp {
         if self.show_status_log {
             self.status_log_window(&ctx);
         }
-        self.card_window(&ctx);
+        // One box after the other: not before those of the start are answered.
+        if !self.at_start_window() {
+            self.card_window(&ctx);
+        }
         if self.picker.is_some() {
             self.picker_window(&ctx);
         }

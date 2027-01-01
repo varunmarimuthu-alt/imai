@@ -329,8 +329,10 @@ impl Picker {
             self.places = p;
             self.places_rx = None;
             changed = true;
-            // Go straight to the first card, if there is one.
+            // Go straight to the first card, if there is one and the user has not gone anywhere.
             if self.purpose == Purpose::Card
+                && self.back.is_empty()
+                && !self.picked
                 && let Some(card) = self.places.iter().find(|p| p.removable)
             {
                 let path = card.path.clone();
@@ -515,7 +517,10 @@ fn places() -> Vec<Place> {
             Place {
                 label,
                 path: d.mount_point().to_path_buf(),
-                removable: d.is_removable() || imai_raw::media::is_removable(d.mount_point()),
+                // Some readers say they are fixed drives.
+                removable: d.is_removable()
+                    || imai_raw::media::is_removable(d.mount_point())
+                    || imai_raw::media::is_camera_card(d.mount_point()),
             }
         })
         .collect();

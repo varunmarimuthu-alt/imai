@@ -126,11 +126,13 @@ impl ImaiApp {
     /// Remembers where each shoot's keepers go from now on, and opens this shoot's folder.
     pub fn set_keepers_home(&mut self, dir: &std::path::Path) {
         self.settings.keepers_home = Some(dir.to_string_lossy().into_owned());
-        if self
-            .viewer
-            .as_ref()
-            .is_some_and(|v| v.cull.output().is_none())
-        {
+        // Only if a mark or the end of the cull waits for it: a folder that was merely opened gets
+        // no keepers folder by this.
+        let waits = self.finish.step == Some(Step::Output);
+        if self.viewer.as_ref().is_some_and(|v| {
+            let marked = !v.cull.book.entries().is_empty();
+            v.cull.output().is_none() && (waits || marked)
+        }) {
             self.output_wanted();
         }
     }

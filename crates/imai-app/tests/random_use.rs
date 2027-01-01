@@ -221,6 +221,152 @@ fn random_sorting_never_harms_the_card_or_loses_a_photo() {
     play(true);
 }
 
+/// The same folder as a card in a reader: pulled out and put back in the middle of anything, its
+/// window opened and closed, the choice of files changed, opened again. Nothing on it is ever
+/// different, nothing is decided by itself, and in the end every keeper is there once.
+#[test]
+fn random_use_of_a_card_never_harms_it_or_loses_a_pick() {
+    use imai_app::settings::Files;
+    let number = |name: &str, usual: u64| std::env::var(name).map_or(usual, |s| s.parse().unwrap());
+    let (seed, steps) = (number("IMAI_SEED", 1), number("IMAI_STEPS", 400));
+    let f = make_folder(24);
+    for i in 0..12u32 {
+        let jpeg = common::scene::photo("sharp", i / 4 + 1);
+        let at = i / 4 * 10_000 + i % 4 * 100;
+        let jpeg = common::scene::taken_at(&jpeg, at);
+        std::fs::write(f.root.join(format!("SHOT_{i:04}.JPG")), jpeg).unwrap();
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (top, away) = (tmp.path().join("card"), tmp.path().join("away"));
+    std::fs::create_dir_all(top.join("DCIM/100NZ8__")).unwrap();
+    for e in std::fs::read_dir(&f.root).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), top.join("DCIM/100NZ8__").join(e.file_name())).unwrap();
+    }
+    let card = snapshot(&top);
+    let (settings, out) = (tmp.path().join("settings"), tmp.path().join("Keepers"));
+    std::fs::create_dir_all(&out).unwrap();
+    let models = from(&Arc::new(Fake::default()));
+    let mut h = harness_with(egui::Theme::Dark, None, Some(&settings), models);
+    h.state_mut().is_card = |p| p.ancestors().any(|a| a.ends_with("card"));
+    h.state_mut().settings.keepers_home = Some(out.to_string_lossy().into_owned());
+    h.state_mut().settings.finish_by_itself = false;
+    h.state_mut().open_from_card(top.clone());
+    wait_ready(&mut h);
+
+    let mut s = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut roll = |n: usize| {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        usize::try_from((s >> 16) % n as u64).unwrap()
+    };
+    let (mut did, mut is_in) = (Vec::new(), true);
+    for _ in 0..steps {
+        match roll(40) {
+            0 => {
+                let (from, to) = if is_in { (&top, &away) } else { (&away, &top) };
+                common::rename(from, to);
+                is_in = !is_in;
+                did.push(if is_in { "[in]" } else { "[out]" }.to_owned());
+                let card = is_in.then(|| top.clone());
+                h.state_mut().card_found(card);
+            }
+            1 if is_in => {
+                did.push("[window]".into());
+                h.state_mut().cull_from_card();
+            }
+            2 => {
+                let files = ["RAW, keep RAW", "RAW, keep RAW and JPEG", "JPEG, keep JPEG"];
+                let n = h.query_all_by_role(Role::RadioButton);
+                let all: Vec<_> = n
+                    .filter(|n| {
+                        let l = n.accesskit_node().label().unwrap_or_default();
+                        files.iter().any(|f| l == format!("Cull {f}"))
+                    })
+                    .collect();
+                if !all.is_empty() {
+                    did.push("[files]".into());
+                    all[roll(all.len())].click_accesskit();
+                }
+            }
+            3 | 4 => {
+                for b in ["Start culling from the card", "Cancel", "OK"] {
+                    if let Some(n) = button(&h, b)
+                        && roll(2) == 0
+                    {
+                        did.push(format!("[{b}]"));
+                        n.click_accesskit();
+                        break;
+                    }
+                }
+            }
+            _ => {
+                let k = PLAIN[roll(PLAIN.len())];
+                // Not a folder chooser, and not out of the folder.
+                did.push(format!("{k:?}"));
+                h.key_press(k);
+            }
+        }
+        h.step();
+        if roll(3) == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    let tail = did.join(" ");
+    if !is_in {
+        common::rename(&away, &top);
+    }
+    // To the end: the card in, and read as RAW.
+    for _ in 0..6 {
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+    }
+    pump(&mut h, |h| !h.state().is_opening());
+    h.state_mut().settings.set_files(Files::Raw);
+    h.state_mut().open_from_card(top.clone());
+    wait_ready(&mut h);
+    pump(&mut h, |h| {
+        let c = &h.state().viewer.as_ref().unwrap().cull;
+        !c.is_attaching()
+    });
+    // At least one, so that there is a folder.
+    h.state_mut().viewer.as_mut().unwrap().go(0);
+    h.key_press(Key::P);
+    h.run_steps(3);
+    pump(&mut h, |h| {
+        h.state().viewer.as_ref().unwrap().cull.output().is_some()
+    });
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(3);
+    h.state_mut().wait_writes(std::time::Duration::from_mins(1));
+    let picks: BTreeSet<String> = {
+        let v = h.state().viewer.as_ref().unwrap();
+        let picked = |p: &&_| v.cull.decision(p) == Some(Decision::Pick);
+        let all = v.lib.photos.iter().filter(picked);
+        all.map(|p| p.name.clone()).collect()
+    };
+    let shown: BTreeSet<String> = {
+        let v = h.state().viewer.as_ref().unwrap();
+        v.lib.photos.iter().map(|p| p.name.clone()).collect()
+    };
+    h.state_mut().finish();
+    drop(h);
+    assert_eq!(snapshot(&top), card, "seed {seed}: {tail}");
+    let made = std::fs::read_dir(&out).unwrap().count();
+    assert_eq!(made, 1, "seed {seed}: one card, one folder\n{tail}");
+    let wrote = snapshot(&out);
+    let there: Vec<String> = wrote
+        .keys()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    for name in &shown {
+        let n = there.iter().filter(|t| *t == name).count();
+        let want = usize::from(picks.contains(name));
+        assert_eq!(n, want, "seed {seed}, {name}: {there:?}\n{tail}");
+    }
+}
+
 /// With `sort`, a folder that is only to be sorted, and most of the clicks go there.
 fn play(sort: bool) {
     let number = |name: &str, usual: u64| std::env::var(name).map_or(usual, |s| s.parse().unwrap());

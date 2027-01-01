@@ -515,6 +515,35 @@ writer's own `input_untouched.rs`, random use, and both themes looked at.
 - A drive whose top folder holds a `DCIM` is taken for a card, as some readers call cards fixed drives. A backup drive filed that
   way is asked about too, and keepers cannot go to it while it is culled.
 - A card found under another drive letter than last time starts with no marks; its keepers folder stays, and a new one is made.
-- A card culled first as JPEG and then as RAW gets a folder for each.
 - Sorting after a cull looks at the photos on the card: it has to stay in until then, and the window says so.
 - `notes/ahead.json` from the builds of today stays in Imai's settings folder, unused; it can be deleted.
+
+#### The audit run again, over everything (1 January, night; asked for by the owner)
+
+Read once more as a hostile reader would: the guarded writer, the record of copies and its worker, the chooser, reading and
+decoding, measuring, the burst views, the suggested keeper, naming, sorting and the review, the settings store, the network and the
+keys. The writer never touched a card, and no keeper was lost or doubled. What was found has one cause: a card is a folder that can go away,
+come back, or be another one, in the middle of anything. Mended:
+
+| Found | Now |
+| --- | --- |
+| **RAW or JPEG, chosen in the card's window, acted at once on the folder still open**: its JPEG keepers were taken out again, even if the user then pressed Cancel | It counts from *Start culling* on, and the open folder is closed first (`the_choice_for_a_card_leaves_the_open_folder_alone`) |
+| **Photos not read yet when the card went out were left out for good**, as "skipped", also once it was back | They are read when it is back |
+| **The first keeper chosen while the card was out was never copied**: no keepers folder could be opened, and nothing tried again. Later ones failed until the next save | Both are copied when the card is back, or the next time it is opened |
+| **Another card in the same reader was taken for the one being culled** | Not unless one of its photos is there as it was; the banner stays until then |
+| On Windows a reader without a card answers "not ready": with the card out, marks could not be saved nor keepers sorted, as the writer asked the card who it was | It need not ask there |
+| Naming and the searchable library still memory-mapped files in readers that call a card a fixed drive: pulled out, that ends the program | Read into memory |
+| Sharpness, RAW histogram and faces that could not be had while the card was out stayed missing | Looked for again |
+| A card out and in again within a second left *Card removed* on a photo for good | Noticed by the photo that is missing |
+| Another choice of RAW or JPEG in Settings while culling a card brought up the warning again, and no photos | Opens it anew |
+| A card culled as JPEG and then as RAW was taken for two | One: its photos are looked for on the card, not only among those shown |
+| Choosing where keepers go made an empty folder there for a shoot of which nothing was kept | Only when something is |
+| With mouse culling on, a click on the photo beside an open box decided it | It waits until the box is closed |
+| Escape with the card's window over Settings closed Settings; the window came up between those of the start; the chooser jumped to a card after the user had gone elsewhere | In order |
+
+**Checked**: eight more tests in `tests/windows.rs`, one in `tests/mouse.rs`, and a new kind of random use, of a card
+(`random_use_of_a_card_never_harms_it_or_loses_a_pick`): pulled out and put back in the middle of anything, its window opened and
+closed, the files changed. Afterwards every byte and time on it is as before, and every keeper is there exactly once, in one folder.
+
+**Still not tested**: a real reader on Windows ("not ready" is reasoned from what Windows documents, not seen); a card pulled out in the middle of
+Windows writing to the computer's own drive.

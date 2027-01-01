@@ -50,6 +50,11 @@ pub(super) struct Keep {
 }
 
 impl Keep {
+    /// Its picture may have failed: asked for again.
+    pub(super) fn look_again(&mut self) {
+        self.asked = None;
+    }
+
     pub(super) fn was_suggested(&self, id: usize) -> bool {
         self.ever.contains(&id)
     }

@@ -24,6 +24,9 @@ pub const SCREEN_PX: u32 = 2560;
 /// 100 % stays 100 %, a touch softer.
 pub const FULL_PX: u32 = 8192;
 
+/// How the reason begins when the drive did not give a file.
+pub const CANNOT_READ: &str = "cannot read the file";
+
 /// The message shown when the card has gone.
 pub const CARD_REMOVED: &str = "Card removed. Put it back to continue.";
 
@@ -249,7 +252,7 @@ impl Decode for RawDecoder {
 /// paths name the user's folders; the log records the file name separately).
 pub fn describe(e: &imai_raw::RawError) -> String {
     match e {
-        imai_raw::RawError::Io { source, .. } => format!("cannot read the file: {source}"),
+        imai_raw::RawError::Io { source, .. } => format!("{CANNOT_READ}: {source}"),
         other => other.to_string(),
     }
 }

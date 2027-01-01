@@ -148,6 +148,13 @@ impl Analysis {
         }
     }
 
+    /// The card is back: what could not be read is measured after all.
+    pub fn retry(&mut self) {
+        self.measured.retain(|_, m| m.is_some());
+        self.key = None;
+        self.plan = None;
+    }
+
     /// How many bursts there are.
     pub fn bursts(&self) -> usize {
         self.bursts.len()

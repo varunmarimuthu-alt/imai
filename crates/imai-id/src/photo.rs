@@ -84,7 +84,9 @@ pub fn thumbnail_size(width: usize, height: usize, max: usize) -> Option<(usize,
 /// # Errors
 /// If the file cannot be read or has no displayable preview.
 pub fn load(path: &Path) -> Result<Photo, IdError> {
-    let raw = RawFile::open(path).map_err(|e| open_err(&e))?;
+    // Only what is needed is read, into memory: a card may be pulled out at any time, also out of
+    // a reader that calls it a fixed drive, and a mapped file would end the program then.
+    let raw = RawFile::open_with(path, imai_raw::ReadMode::Copied).map_err(|e| open_err(&e))?;
     let meta = raw.metadata().clone();
     let preview = raw.inspection().preview.clone();
     let bytes = raw.preview_bytes();

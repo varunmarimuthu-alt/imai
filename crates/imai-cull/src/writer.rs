@@ -903,11 +903,7 @@ impl GuardedWriter {
 
     /// Resolves `output/parts…` if it exists (never creating it), checked like [`Self::ensure_dir`].
     fn existing_dir(&self, parts: &[OsString]) -> Result<Option<PathBuf>, CullError> {
-        let input_id = match file_id(&self.input) {
-            Ok(id) => Some(id),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(io_err("inspect", &self.input)(e)),
-        };
+        let input_id = self.input_id()?;
         let mut cur = self.output.clone();
         for part in parts {
             let next = cur.join(part);
@@ -962,16 +958,30 @@ impl GuardedWriter {
         Ok(target)
     }
 
+    /// The input's identity, looked up on every call: a card that is ejected and put back gets a
+    /// new one. `None` if it is gone: then no folder can be it.
+    #[cfg(unix)]
+    fn input_id(&self) -> Result<Option<FileId>, CullError> {
+        match file_id(&self.input) {
+            Ok(id) => Ok(Some(id)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(io_err("inspect", &self.input)(e)),
+        }
+    }
+
+    /// Here a folder's identity is its resolved path, which is known. Asking the drive would fail
+    /// with "not ready" once the card is out of a reader that keeps its letter, and nothing more
+    /// could be written to the output folder: no marks saved, no keeper sorted.
+    #[cfg(not(unix))]
+    #[allow(clippy::unnecessary_wraps)] // as the other one
+    fn input_id(&self) -> Result<Option<FileId>, CullError> {
+        Ok(Some(self.input.clone()))
+    }
+
     /// Creates (if needed) and returns the resolved folder `output/parts...`, checking every
     /// step after symlinks are resolved.
     fn ensure_dir(&self, parts: &[OsString]) -> Result<PathBuf, CullError> {
-        // Looked up on every call: a card that is ejected and put back gets a new identity. If
-        // the input is gone, no folder can be it.
-        let input_id = match file_id(&self.input) {
-            Ok(id) => Some(id),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(io_err("inspect", &self.input)(e)),
-        };
+        let input_id = self.input_id()?;
         let mut cur = self.output.clone();
         for part in parts {
             let next = cur.join(part);

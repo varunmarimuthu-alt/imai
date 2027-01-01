@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use imai_id::image::Rgb;
 use imai_id::search::{DIMS, Doing, SearchModel, likeness, packed};
-use imai_raw::{RawFile, RgbImage};
+use imai_raw::{RawFile, ReadMode, RgbImage};
 
 use crate::library::{self, StandaloneJpegs};
 use crate::naming::ModelsFrom;
@@ -379,7 +379,7 @@ fn decode(
         .name("imai-library-pictures".into())
         .spawn(move || {
             for p in paths {
-                let img = RawFile::open(&p)
+                let img = RawFile::open_with(&p, ReadMode::Copied)
                     .and_then(|f| f.decode_thumbnail(PICTURE))
                     .ok();
                 if tx.send((p, img)).is_err() {
@@ -587,7 +587,7 @@ fn list(s: &Shared, root: &Path) -> Vec<(PathBuf, library::Photo)> {
 }
 
 fn look(model: &mut SearchModel, photo: &library::Photo) -> Option<Item> {
-    let img = RawFile::open(&photo.path)
+    let img = RawFile::open_with(&photo.path, ReadMode::Copied)
         .and_then(|f| f.decode_thumbnail((448, 448)))
         .map_err(|e| {
             tracing::warn!(op = "library", file = %photo.name, error = %e, "photo not read");

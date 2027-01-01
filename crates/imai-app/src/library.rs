@@ -101,6 +101,17 @@ pub struct Skipped {
     pub reason: String,
 }
 
+impl Skipped {
+    /// The drive did not give it, rather than that nothing can be made of it.
+    pub fn may_be_read_later(&self) -> bool {
+        let words = [crate::decoder::CANNOT_READ, FOLDER_UNREAD];
+        words.iter().any(|w| self.reason.starts_with(w))
+    }
+}
+
+/// How the reason for a folder that could not be looked into begins.
+const FOLDER_UNREAD: &str = "folder could not be read";
+
 /// What a folder holds.
 #[derive(Debug, Clone, Default)]
 pub struct Listed {
@@ -189,7 +200,7 @@ pub fn list(root: &Path, recursive: bool) -> std::io::Result<Listed> {
         };
         unread.push(Skipped {
             rel,
-            reason: format!("folder could not be read: {e}"),
+            reason: format!("{FOLDER_UNREAD}: {e}"),
         });
     };
     let mut stack = vec![(root.to_path_buf(), Vec::<String>::new())];

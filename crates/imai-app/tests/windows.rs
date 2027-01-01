@@ -221,7 +221,7 @@ fn a_second_card_at_the_same_place_is_another_shoot() {
     let (found, first) = cull(Some(Key::P));
     assert_eq!(found, 0);
     // Out with it; in with another.
-    std::fs::rename(&top, &other).unwrap();
+    common::rename(&top, &other);
     std::fs::create_dir_all(&dir).unwrap();
     for i in 0..photos {
         let jpeg = imai_raw::fixtures::plain_jpeg(96, 96, [u8::try_from(i).unwrap() * 9, 90, 9]);
@@ -231,8 +231,8 @@ fn a_second_card_at_the_same_place_is_another_shoot() {
     assert_eq!(found, 0, "no marks of the other card");
     assert!(first.is_some() && second.is_some() && first != second);
     // And back.
-    std::fs::rename(&top, tmp.path().join("second")).unwrap();
-    std::fs::rename(&other, &top).unwrap();
+    common::rename(&top, &tmp.path().join("second"));
+    common::rename(&other, &top);
     assert_eq!(cull(None), (1, first));
 }
 
@@ -272,10 +272,254 @@ fn keepers_of_a_card_are_sorted_with_that_card_or_by_themselves() {
         assert_eq!(h.state().viewer.as_ref().unwrap().lib.root, from);
     };
     sorted(&top);
-    std::fs::rename(&top, tmp.path().join("first")).unwrap();
+    common::rename(&top, &tmp.path().join("first"));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("X.JPG"), imai_raw::fixtures::jpeg(64, 48)).unwrap();
     sorted(&out);
+}
+
+/// What is chosen in the card's window is for the card. The folder open behind it, and its keepers,
+/// are as they were, whether the card is then culled or not.
+#[test]
+fn the_choice_for_a_card_leaves_the_open_folder_alone() {
+    use imai_app::settings::Files;
+    let (tmp, dir, home, photos) = card(4);
+    let f = make_folder(4);
+    with_jpegs(&f.root);
+    let mut h = harness(egui::Theme::Dark, None, None);
+    h.run_steps(2);
+    h.state_mut().settings.set_files(Files::RawAndJpeg);
+    h.state_mut().settings.keepers_home = Some(home.to_string_lossy().into_owned());
+    h.state_mut().open_path(f.root.clone());
+    wait_ready(&mut h);
+    h.state_mut().viewer.as_mut().unwrap().keep_everything();
+    h.run_steps(3);
+    pump(&mut h, |h| {
+        h.state().viewer.as_ref().unwrap().cull.output().is_some()
+    });
+    h.state_mut().wait_writes(Duration::from_secs(20));
+    let jpegs = |home: &Path| {
+        let all = everything(home).into_keys();
+        all.filter(|p| p.extension().is_some_and(|e| e == "JPG"))
+            .count()
+    };
+    let kept = jpegs(&home);
+    assert!(kept > 0, "the folder has JPEGs beside its RAW files");
+    for begin in [false, true] {
+        h.state_mut().card_found(Some(tmp.path().join("card")));
+        h.state_mut().cull_from_card();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::RadioButton, "Cull RAW, keep RAW")
+            .click_accesskit();
+        h.run_steps(5);
+        h.state_mut().wait_writes(Duration::from_secs(20));
+        assert_eq!(h.state().settings.files(), Files::RawAndJpeg);
+        assert_eq!(h.state().viewer.as_ref().unwrap().lib.root, f.root);
+        assert_eq!(jpegs(&home), kept);
+        if begin {
+            click(&mut h, "Start culling from the card");
+        } else {
+            click(&mut h, "Cancel");
+        }
+    }
+    wait_ready(&mut h);
+    let v = h.state().viewer.as_ref().unwrap();
+    assert!(v.lib.root.ends_with("card") && v.lib.photos.len() == photos);
+    assert_eq!(h.state().settings.files(), Files::Raw);
+    h.state_mut().finish();
+    assert_eq!(jpegs(&home), kept);
+    drop(dir);
+}
+
+/// The camera's JPEG beside each RAW file.
+fn with_jpegs(dir: &Path) {
+    for p in everything(dir).into_keys() {
+        let jpeg = p.with_extension("JPG");
+        if p.extension().is_some_and(|e| e == "NEF") && !jpeg.exists() {
+            std::fs::write(jpeg, imai_raw::fixtures::plain_jpeg(96, 96, [90, 90, 9])).unwrap();
+        }
+    }
+}
+
+/// The user said yes to this card once: another choice in Settings opens it anew without asking.
+#[test]
+fn a_card_opened_anew_is_not_asked_about_again() {
+    use imai_app::settings::Files;
+    let (tmp, dir, _, _) = card(4);
+    with_jpegs(&dir);
+    let mut h = harness(egui::Theme::Dark, None, None);
+    h.run_steps(2);
+    h.state_mut().is_card = in_a_card;
+    h.state_mut().open_from_card(tmp.path().join("card"));
+    wait_ready(&mut h);
+    open_settings(&mut h);
+    h.get_by_role_and_label(Role::RadioButton, "Cull JPEG, keep JPEG")
+        .click_accesskit();
+    h.run_steps(3);
+    pump(&mut h, |h| {
+        h.state().viewer.as_ref().is_some_and(|v| v.ready) || h.state().asks_about_card().is_some()
+    });
+    assert!(h.state().asks_about_card().is_none());
+    assert_eq!(h.state().settings.files(), Files::Jpeg);
+    let v = h.state().viewer.as_ref().unwrap();
+    assert!(v.from_card && v.removable);
+    let jpeg = |p: &imai_app::library::Photo| p.kind == imai_app::library::Kind::Jpeg;
+    assert!(!v.lib.photos.is_empty() && v.lib.photos.iter().all(jpeg));
+}
+
+/// Saying where keepers go makes no folder for a shoot of which nothing was kept yet.
+#[test]
+fn choosing_the_keepers_folder_makes_nothing_in_it_yet() {
+    let (_tmp, _, home, _) = card(2);
+    let f = make_folder(4);
+    let mut h = harness(egui::Theme::Dark, Some(&f.root), None);
+    wait_ready(&mut h);
+    h.state_mut().set_keepers_home(&home);
+    h.run_steps(3);
+    assert!(!h.state().viewer.as_ref().unwrap().cull.is_attaching());
+    assert!(everything(&home).is_empty());
+    h.key_press(Key::P);
+    h.run_steps(3);
+    pump(&mut h, |h| {
+        h.state().viewer.as_ref().unwrap().cull.output().is_some()
+    });
+}
+
+fn gone(h: &Harness<'_, ImaiApp>) -> bool {
+    h.state().viewer.as_ref().is_some_and(|v| v.card_gone)
+}
+
+/// Taken out and put back, a card goes on where it was, and what could not be copied meanwhile is
+/// copied then. Another card in its place is not taken for it.
+#[test]
+fn a_card_that_comes_back_goes_on_and_another_does_not() {
+    let (tmp, dir, home, _) = card(5);
+    let top = tmp.path().join("card");
+    let away = tmp.path().join("away");
+    let mut h = harness(egui::Theme::Dark, None, None);
+    h.run_steps(2);
+    h.state_mut().settings.keepers_home = Some(home.to_string_lossy().into_owned());
+    h.state_mut().open_from_card(top.clone());
+    wait_ready(&mut h);
+    let raws = |home: &Path| {
+        let all = everything(home).into_keys();
+        all.filter(|p| p.extension().is_some_and(|e| e == "NEF"))
+            .count()
+    };
+    h.key_press(Key::P);
+    h.run_steps(3);
+    pump(&mut h, |h| {
+        h.state().viewer.as_ref().unwrap().cull.output().is_some()
+    });
+    h.state_mut().wait_writes(Duration::from_secs(20));
+    assert_eq!(raws(&home), 1);
+
+    common::rename(&top, &away);
+    pump(&mut h, |h| gone(h));
+    h.key_press(Key::P);
+    h.run_steps(3);
+    h.state_mut().wait_writes(Duration::from_secs(20));
+    assert_eq!(raws(&home), 1, "the card is out");
+    // Another card, with the first one's folders but not its photos.
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("DSC_9999.NEF"), b"another").unwrap();
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_millis(2500) {
+        h.step();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(gone(&h), "another card is not this one");
+    }
+    std::fs::remove_dir_all(&top).unwrap();
+    common::rename(&away, &top);
+    pump(&mut h, |h| !gone(h));
+    pump(&mut h, |h| {
+        let v = h.state().viewer.as_ref().unwrap();
+        (0..v.len()).all(|i| v.analysis.place(i).is_some_and(|p| p.score.is_some()))
+    });
+    h.state_mut().wait_writes(Duration::from_secs(20));
+    assert_eq!(raws(&home), 2, "copied now that the card is back");
+}
+
+/// The first keeper is chosen while the card is out: its folder is made, and it is copied, once the
+/// card is back. The same if Imai was closed in between.
+#[test]
+fn a_keeper_chosen_while_the_card_was_out_is_copied_later() {
+    for closed in [false, true] {
+        let (tmp, _, home, _) = card(3);
+        let top = tmp.path().join("card");
+        let away = tmp.path().join("away");
+        let settings = tmp.path().join("settings");
+        let open = |home: &Path| {
+            let mut h = harness(egui::Theme::Dark, None, Some(&settings));
+            h.run_steps(2);
+            h.state_mut().settings.keepers_home = Some(home.to_string_lossy().into_owned());
+            h.state_mut().open_from_card(top.clone());
+            wait_ready(&mut h);
+            h
+        };
+        let mut h = open(&home);
+        common::rename(&top, &away);
+        pump(&mut h, |h| gone(h));
+        h.key_press(Key::P);
+        h.run_steps(3);
+        pump(&mut h, |h| {
+            !h.state().viewer.as_ref().unwrap().cull.is_attaching()
+        });
+        assert!(everything(&home).is_empty());
+        if closed {
+            h.state_mut().finish();
+            drop(h);
+            common::rename(&away, &top);
+            h = open(&home);
+        } else {
+            common::rename(&away, &top);
+        }
+        pump(&mut h, |h| {
+            h.state().viewer.as_ref().unwrap().cull.output().is_some()
+        });
+        h.state_mut().wait_writes(Duration::from_secs(20));
+        let all = everything(&home).into_keys();
+        let raws = all.filter(|p| p.extension().is_some_and(|e| e == "NEF"));
+        assert_eq!(raws.count(), 1, "closed: {closed}");
+    }
+}
+
+/// A card pulled out while its photos are read: once it is back, all of them are there.
+#[test]
+fn photos_missed_while_the_card_was_out_are_read_when_it_is_back() {
+    let (tmp, _, _, photos) = card(400);
+    let top = tmp.path().join("card");
+    let away = tmp.path().join("away");
+    let mut h = harness(egui::Theme::Dark, None, None);
+    h.run_steps(2);
+    h.state_mut().open_from_card(top.clone());
+    pump(&mut h, |h| h.state().viewer.is_some());
+    common::rename(&top, &away);
+    pump(&mut h, |h| {
+        gone(h) && h.state().viewer.as_ref().unwrap().ready
+    });
+    common::rename(&away, &top);
+    pump(&mut h, |h| {
+        let v = h.state().viewer.as_ref();
+        v.is_some_and(|v| v.ready && !v.card_gone && v.lib.photos.len() == photos)
+    });
+    assert!(h.state().asks_about_card().is_none());
+}
+
+/// The window lies over everything else, so Escape closes it first.
+#[test]
+fn escape_closes_the_card_window_before_what_is_behind_it() {
+    let f = make_folder(3);
+    let mut h = harness(egui::Theme::Dark, None, None);
+    h.run_steps(2);
+    open_settings(&mut h);
+    h.state_mut().card_found(Some(f.root.clone()));
+    h.state_mut().cull_from_card();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().asks_about_card().is_none());
+    assert!(has(&h, "Save settings"));
 }
 
 /// A card put in is offered by itself, but does not come between a cull; taken out, it is no

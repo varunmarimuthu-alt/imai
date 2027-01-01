@@ -70,6 +70,9 @@ pub struct Earlier {
     pub cleared: std::collections::BTreeSet<String>,
 }
 
+/// So many photos of a cull are looked for on a card.
+const LOOKED_FOR: usize = 50;
+
 /// So many earlier cards are remembered.
 const EARLIER: usize = 20;
 
@@ -78,10 +81,18 @@ impl Earlier {
         self.output.is_none() && self.marks.is_empty() && self.cleared.is_empty()
     }
 
-    /// How many of its photos are among `ids`.
-    fn among(&self, ids: &std::collections::HashSet<String>) -> usize {
-        let all = self.marks.keys().chain(&self.cleared);
-        all.filter(|id| ids.contains(*id)).count()
+    /// How many of its photos are on the card: among the photos opened (`ids`), or else, of the
+    /// first few, there on the drive (`on_card`), only not shown, such as the JPEG of a RAW file.
+    fn on(
+        &self,
+        ids: &std::collections::HashSet<String>,
+        on_card: &impl Fn(&str) -> bool,
+    ) -> usize {
+        let all = || self.marks.keys().chain(&self.cleared);
+        match all().filter(|id| ids.contains(*id)).count() {
+            0 => all().take(LOOKED_FOR).filter(|id| on_card(id)).count(),
+            n => n,
+        }
     }
 }
 
@@ -128,16 +139,20 @@ impl Pointer {
     /// Goes on with what belongs to the card that is in, by the photos (`ids`) on it: the marks
     /// and the output folder of the last one stay its own. Whether it is another card than the
     /// last time.
-    pub fn for_card(&mut self, ids: &std::collections::HashSet<String>) -> bool {
+    pub fn for_card(
+        &mut self,
+        ids: &std::collections::HashSet<String>,
+        on_card: impl Fn(&str) -> bool,
+    ) -> bool {
         let last = Earlier {
             output: self.output.take(),
             marks: std::mem::take(&mut self.marks),
             cleared: std::mem::take(&mut self.cleared),
         };
-        let here = last.among(ids);
+        let here = last.on(ids, &on_card);
         let best = self.earlier.iter().enumerate();
         let best = best
-            .map(|(i, e)| (e.among(ids), i))
+            .map(|(i, e)| (e.on(ids, &on_card), i))
             .filter(|(n, _)| *n > here)
             .max();
         // An empty card says nothing about whose it is.
@@ -1006,6 +1021,12 @@ impl Cull {
     fn settings_changed(&mut self, photos: &[Photo]) {
         let settings = self.settings();
         self.send(Command::Settings(self.mode, settings));
+        self.copy_again(photos);
+    }
+
+    /// Sends every decided photo again, in live mode: what could not be copied while the card was
+    /// out is copied now. Those that are there already are left as they are.
+    pub fn copy_again(&mut self, photos: &[Photo]) {
         if self.mode == SaveMode::Live {
             let marked: Vec<String> = photos
                 .iter()
@@ -1289,24 +1310,35 @@ mod tests {
             p.output = Some(out.into());
         };
         let mut p = Pointer::parse(Path::new("/cards/A"), None);
-        assert!(!p.for_card(&ids(&["a|1", "b|1"])), "the first ever");
+        assert!(
+            !p.for_card(&ids(&["a|1", "b|1"]), |_| false),
+            "the first ever"
+        );
         mark(&mut p, "a|1", "one");
-        assert!(!p.for_card(&ids(&["a|1", "new|1"])), "more was taken on it");
-        assert!(!p.for_card(&ids(&[])), "an empty card is nobody's");
-        assert!(p.for_card(&ids(&["c|1"])));
+        assert!(
+            !p.for_card(&ids(&["a|1", "new|1"]), |_| false),
+            "more was taken on it"
+        );
+        assert!(
+            !p.for_card(&ids(&[]), |_| false),
+            "an empty card is nobody's"
+        );
+        assert!(p.for_card(&ids(&["c|1"]), |_| false));
         assert!(p.marks.is_empty() && p.output.is_none());
         mark(&mut p, "c|1", "two");
-        assert!(p.for_card(&ids(&["a|1"])));
+        assert!(p.for_card(&ids(&["a|1"]), |_| false));
         assert_eq!(p.output.as_deref(), Some("one"));
-        assert!(p.for_card(&ids(&["c|1"])));
+        assert!(p.for_card(&ids(&["c|1"]), |_| false));
         assert_eq!(p.output.as_deref(), Some("two"));
         assert_eq!(p.earlier.len(), 1);
+        // There, but not shown: the JPEG of a RAW file, or in a folder inside.
+        assert!(!p.clone().for_card(&ids(&["z|1"]), |id| id == "c|1"));
         // It lasts, and the oldest go first.
         let saved = serde_json::to_vec(&p).unwrap();
         assert_eq!(Pointer::parse(Path::new("/cards/A"), Some(&saved)), p);
         for i in 0..EARLIER + 5 {
             let id = format!("x{i}|1");
-            p.for_card(&ids(&[&id]));
+            p.for_card(&ids(&[&id]), |_| false);
             mark(&mut p, &id, &id);
         }
         assert_eq!(p.earlier.len(), EARLIER);

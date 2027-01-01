@@ -242,3 +242,26 @@ fn a_key_held_down_decides_one_photo() {
     press(&mut h, Key::ArrowRight, true);
     assert_eq!(cur(&h), 4);
 }
+
+/// A box lies over the middle of the photo; what is left of it beside the box decides nothing.
+#[test]
+fn nothing_is_decided_beside_an_open_box() {
+    let (tmp, mut h) = open(4);
+    h.key_press(Key::M);
+    h.step();
+    h.state_mut().card_found(Some(tmp.path().to_path_buf()));
+    h.state_mut().cull_from_card();
+    h.step();
+    h.step();
+    let area = h.state().viewer.as_ref().unwrap().loupe_rect().unwrap();
+    let beside = Pos2::new(area.center().x, area.min.y + 4.0);
+    for button in [PointerButton::Primary, PointerButton::Secondary] {
+        click(&mut h, beside, button);
+        assert_eq!(decisions(&h), "----");
+    }
+    h.key_press(Key::Escape);
+    h.step();
+    shown(&mut h);
+    click(&mut h, beside, PointerButton::Primary);
+    assert_eq!(decisions(&h), "P---");
+}

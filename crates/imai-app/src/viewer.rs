@@ -91,6 +91,8 @@ pub struct Viewer {
     pub cur: usize,
     /// On removable media.
     pub removable: bool,
+    /// A card the user wants to cull from: they were warned.
+    pub from_card: bool,
     /// Copied into memory (card) or mapped (fixed disk).
     pub mode: ReadMode,
     /// Marks, undo, and the output folder's writer.
@@ -208,6 +210,11 @@ pub struct Viewer {
     pub meta_done: usize,
     /// The card's folder has gone (pulled out).
     pub card_gone: bool,
+    /// The card is back, but it went while the photos were being read, and those left out then
+    /// have to be read after all: the folder is to be opened again.
+    pub read_again: bool,
+    /// The card is back (the app takes this in).
+    pub(crate) came_back: bool,
     /// Read-ahead depth.
     pub read_ahead: usize,
     /// Card files read once and shared by metadata, previews and the histogram.
@@ -403,7 +410,13 @@ impl Viewer {
                 .ok();
         }
 
-        let watch_rx = removable.then(|| watch(lib.root.clone(), ctx.clone()));
+        let watch_rx = removable.then(|| {
+            // Some from all over the card: one or the other may be deleted.
+            let all: Vec<_> = lib.photos.iter().chain(&lib.hidden).collect();
+            let some = all.iter().step_by((all.len() / 8).max(1));
+            let some = some.map(|p| session::photo_id(p)).collect();
+            watch(lib.root.clone(), some, ctx.clone())
+        });
         tracing::info!(
             photos = lib.photos.len(),
             hidden = lib.hidden.len(),
@@ -415,6 +428,7 @@ impl Viewer {
             lib,
             cur: 0,
             removable,
+            from_card: false,
             mode,
             cull,
             filter: Filter::All,
@@ -438,6 +452,8 @@ impl Viewer {
             ready: meta_total == 0,
             meta_done: 0,
             card_gone: false,
+            read_again: false,
+            came_back: false,
             read_ahead,
             card_bytes,
             pace,
@@ -1033,7 +1049,7 @@ impl Viewer {
         }
 
         // The card.
-        let mut forget = false;
+        let (mut forget, mut back) = (false, false);
         if let Some(rx) = &self.watch_rx {
             while let Ok(present) = rx.try_recv() {
                 if !present {
@@ -1042,16 +1058,37 @@ impl Viewer {
                 }
                 // Only when it changes: the watcher says every second how things are.
                 forget |= present == self.card_gone;
-                if present && self.card_gone {
+                // Out and in again between two looks: only the photos missed tell.
+                let missed = || self.pipeline.failed_for(crate::decoder::CARD_REMOVED);
+                if present && (self.card_gone || missed()) {
                     tracing::info!("card is back");
                     self.pipeline.retry_failed();
                     self.notes.retry();
+                    self.analysis.retry();
+                    self.raw_hist.retain(|_, r| r.is_ok());
+                    self.rendered.retain(|_, r| r.is_ok());
+                    self.keep_part.forget();
+                    self.keep.look_again();
+                    back = true;
+                    self.read_again |= self
+                        .lib
+                        .skipped
+                        .iter()
+                        .any(library::Skipped::may_be_read_later);
                 }
                 if !present && !self.card_gone {
                     tracing::warn!(op = "watch_card", "card removed during culling");
                 }
                 self.card_gone = !present;
             }
+        }
+        if back {
+            self.came_back = true;
+            self.forget_faces();
+        }
+        if back && !self.read_again {
+            let all = self.all_photos();
+            self.cull.copy_again(&all);
         }
         // A closed panel does not keep a whole preview in memory.
         if forget || (!closeup_open && self.part_asked.is_some()) {

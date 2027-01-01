@@ -633,14 +633,14 @@ impl ImaiApp {
             .opening
             .as_ref()
             .filter(|_| s.files() != self.settings.files())
-            .map(|o| o.root.clone());
+            .map(|o| (o.root.clone(), o.from_card));
         if let Some(v) = &mut self.viewer {
             // Also while photos are still being read: the setting is applied again, with
             // the pre-capture flags, once they all are.
             let only = |s: &Settings| s.files() == Files::Jpeg;
             if only(&s) != only(&self.settings) {
                 // Other files are the photos now: the folder is opened anew.
-                again = Some(v.lib.root.clone());
+                again = Some((v.lib.root.clone(), v.from_card));
             } else if s.standalone_jpegs != self.settings.standalone_jpegs {
                 v.set_standalone(s.standalone_jpegs);
             }
@@ -664,9 +664,9 @@ impl ImaiApp {
             }
         }
         self.settings = s;
-        if let Some(root) = again {
+        if let Some((root, from_card)) = again {
             let page = self.show_settings;
-            self.open_path(root);
+            self.open_again(root, from_card);
             self.show_settings = page;
         }
     }

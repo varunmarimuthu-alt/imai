@@ -71,8 +71,11 @@ Imai 2 now does everything Imai 1.x did for culling (see `docs/PARITY.md`).
   the card may get warm, and it has to stay in. Nothing on the card is written, moved, renamed or deleted; only your
   keepers are copied, each checked, and rejects stay as they are. An output folder on a card is refused. The next card gets
   a keepers folder of its own, and a card put in again finds its marks.
+- **A card can be taken out and put back.** What could not be read or copied meanwhile is, once it is back; another card in
+  its place is not taken for it.
 - **Importing and backing up are gone.** Backing up is left to you; copy the card where you like and cull that folder.
-- **Fixed:** keys pressed while a box lay over the photo could decide the photo behind it.
+- **Fixed:** keys pressed, or clicks beside it with mouse culling on, while a box lay over the photo could decide the photo
+  behind it.
 - **RAW or JPEG.** Cull RAW and keep RAW, cull RAW and keep RAW with the camera's JPEG, or cull JPEG and keep JPEG.
   A folder that holds only the other kind offers to change over.
 - **Told of a newer Imai.** Imai looks for one at every start and offers the installer for download in your browser. Turn it

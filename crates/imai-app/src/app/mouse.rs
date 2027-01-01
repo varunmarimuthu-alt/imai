@@ -63,9 +63,7 @@ impl ImaiApp {
             && !self.search.open
             && !self.is_asking_to_sort()
             && !self.show_settings
-            && !self.show_about
-            && !self.show_licences
-            && !self.show_skipped
+            && !self.has_box_open()
             && !self.at_start_window()
             && self.last_pass.is_none()
     }

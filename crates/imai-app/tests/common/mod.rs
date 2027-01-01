@@ -155,14 +155,23 @@ fn standing(h: &Harness<'_, ImaiApp>) -> String {
         return "no folder open".into();
     };
     format!(
-        "read {}, measured {}, scored {:?}, scoring {}, complete {}, decoding {}, still for {:?}",
+        "read {}, measured {}, scored {:?}, scoring {}, complete {}, decoding {}, still for {:?}, \
+         card gone {}, asked about {:?}, chooser {:?}, output {:?} ({:?}, attaching {}), decided {:?}, step {:?}",
         v.ready,
         v.analysis.complete(),
         v.scored(),
         v.notes.is_running(),
         v.scores_complete(),
         v.busy(),
-        v.looked_at_for()
+        v.looked_at_for(),
+        v.card_gone,
+        h.state().asks_about_card(),
+        h.state().picker_purpose(),
+        v.cull.output(),
+        v.cull.output_error,
+        v.cull.is_attaching(),
+        v.decided(),
+        h.state().finish_step(),
     )
 }
 
@@ -173,4 +182,15 @@ pub(crate) fn with_a_key() -> imai_app::ai::KeysFrom {
     let keys = imai_app::ai::SessionKeys::default();
     keys.set("gemini", Some("pretend")).unwrap();
     imai_app::ai::KeysFrom(std::sync::Arc::new(keys))
+}
+
+/// Renames a folder: a card taken out, or put back. Windows refuses while a file in it is being
+/// read, which takes a moment.
+#[allow(dead_code)] // not every test needs it
+pub(crate) fn rename(from: &std::path::Path, to: &std::path::Path) {
+    let t = Instant::now();
+    while let Err(e) = std::fs::rename(from, to) {
+        assert!(t.elapsed() < Duration::from_secs(30), "{e}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }

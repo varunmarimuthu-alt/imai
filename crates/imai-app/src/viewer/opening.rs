@@ -119,7 +119,7 @@ impl Opening {
                         if removable {
                             let all = lib.photos.iter().chain(&lib.hidden);
                             let ids = all.map(crate::session::photo_id).collect();
-                            if pointer.for_card(&ids) {
+                            if pointer.for_card(&ids, |id| is_there(&r, id)) {
                                 tracing::info!(op = "open_folder", "another card than the last time");
                                 names.another_card();
                             }
@@ -161,9 +161,16 @@ impl Opening {
     }
 }
 
+/// Whether the photo filed under `id` is in `root`, as it was.
+fn is_there(root: &Path, id: &str) -> bool {
+    let file = root.join(imai_cull::book::rel_of(id));
+    std::fs::metadata(file).is_ok_and(|m| m.is_file() && id.ends_with(&format!("|{}", m.len())))
+}
+
 /// Watches a card's folder once a second on a worker; sends `false` when it goes, `true` when
-/// it is back. Stops when the viewer is dropped.
-pub(super) fn watch(root: PathBuf, ctx: egui::Context) -> Receiver<bool> {
+/// it is back: this card, with one of `photos` on it, not another one in its place. Stops when the
+/// viewer is dropped.
+pub(super) fn watch(root: PathBuf, photos: Vec<String>, ctx: egui::Context) -> Receiver<bool> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("imai-watch-card".into())
@@ -171,7 +178,10 @@ pub(super) fn watch(root: PathBuf, ctx: egui::Context) -> Receiver<bool> {
             let mut present = true;
             loop {
                 std::thread::sleep(Duration::from_secs(1));
-                let now = root.exists();
+                let mut now = root.exists();
+                if now && !present {
+                    now = photos.is_empty() || photos.iter().any(|id| is_there(&root, id));
+                }
                 if now != present {
                     present = now;
                     if tx.send(now).is_err() {

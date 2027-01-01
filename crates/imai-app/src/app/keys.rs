@@ -107,6 +107,9 @@ impl ImaiApp {
                 } else {
                     self.picker = None;
                 }
+            } else if self.cards.asks.is_some() && !self.at_start_window() {
+                // It lies over everything else.
+                self.cards.asks = None;
             } else if self.close_start() {
                 // The next window of the start comes, if there is one.
             } else if self.show_licences {
@@ -121,8 +124,6 @@ impl ImaiApp {
                 self.show_skipped = false;
             } else if self.summary.is_some() {
                 self.close_summary();
-            } else if self.cards.asks.is_some() {
-                self.cards.asks = None;
             } else if self.scorecard.is_some() {
                 self.scorecard = None;
             } else if self.search.open {
@@ -452,7 +453,7 @@ impl ImaiApp {
 /// nothing then: the question is which of the two is better.
 impl ImaiApp {
     /// A box that asks or tells something lies over the photo.
-    fn has_box_open(&self) -> bool {
+    pub(super) fn has_box_open(&self) -> bool {
         self.cards.asks.is_some()
             || self.asking_to_quit
             || self.show_skipped

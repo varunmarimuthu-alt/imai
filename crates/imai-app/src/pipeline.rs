@@ -348,6 +348,11 @@ impl Pipeline {
         s.wanted.clear();
     }
 
+    /// Whether a photo could not be had for this reason.
+    pub fn failed_for(&self, why: &str) -> bool {
+        self.shared.lock().failed.values().any(|e| e == why)
+    }
+
     /// Bytes used per level, for Settings.
     pub fn cache_used(&self) -> [usize; 3] {
         let s = self.shared.lock();

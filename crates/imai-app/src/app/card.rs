@@ -13,6 +13,7 @@ use super::start::FILES;
 use super::widgets::{dialog, go_button};
 use super::{ImaiApp, UNIT};
 use crate::picker::Purpose;
+use crate::settings::Files;
 use crate::theme::{self, tokens};
 
 /// The window's title.
@@ -47,6 +48,9 @@ pub(super) struct Cards {
     pub(super) new: bool,
     /// The card the window asks about, while it is open.
     pub(super) asks: Option<PathBuf>,
+    /// What is chosen there to cull and keep. It counts from *Start culling* on: the folder that
+    /// is open meanwhile, and its keepers, are not to change with it.
+    files: Option<Files>,
 }
 
 impl Cards {
@@ -56,6 +60,7 @@ impl Cards {
             card: None,
             new: false,
             asks: None,
+            files: None,
         }
     }
 }
@@ -63,6 +68,7 @@ impl Cards {
 impl ImaiApp {
     /// Cull from a card: the question about the one that is in, or which folder it is.
     pub fn cull_from_card(&mut self) {
+        self.show_cheatsheet = false; // it would lie over the question
         match self.cards.card.clone() {
             Some(card) => self.ask_about_card(card),
             None => self.choose(Purpose::Card),
@@ -72,7 +78,7 @@ impl ImaiApp {
     /// Opens the question about this card.
     pub(super) fn ask_about_card(&mut self, card: PathBuf) {
         self.cards.new = false;
-        self.show_cheatsheet = false; // it would lie over the question
+        self.cards.files = None;
         self.cards.asks = Some(card);
     }
 
@@ -101,11 +107,23 @@ impl ImaiApp {
     /// A card was put in, or taken out.
     pub fn card_found(&mut self, card: Option<PathBuf>) {
         // The question about a card that is gone goes with it.
-        if card.is_none() && self.cards.asks.is_some() && self.cards.asks == self.cards.card {
+        let on = |c: &PathBuf| self.cards.asks.as_ref().is_some_and(|a| a.starts_with(c));
+        if card.is_none() && self.cards.card.as_ref().is_some_and(on) {
             self.cards.asks = None;
         }
         self.cards.new = card.is_some();
         self.cards.card = card;
+    }
+
+    /// Opens the card, for what was chosen. The folder open until now is closed first, so that
+    /// choosing other files touches none of its keepers.
+    fn start_from_card(&mut self, card: PathBuf, files: Files) {
+        let before = self.settings.files();
+        if files != before && !self.is_saving() {
+            self.close_folder();
+            self.settings.set_files(files);
+        }
+        self.open_from_card(card);
     }
 
     /// The warning, the promise, and what to cull.
@@ -115,7 +133,7 @@ impl ImaiApp {
         };
         let p = theme::current(ctx);
         let icon = self.icons.import.clone();
-        let mut files = self.settings.files();
+        let mut files = self.cards.files.unwrap_or(self.settings.files());
         let (mut begin, mut other, mut folder, mut home, mut close) =
             (false, false, false, false, false);
         let open = dialog(ctx, TITLE, &icon, |ui| {
@@ -154,16 +172,12 @@ impl ImaiApp {
                 });
             });
         });
-        if files != self.settings.files() {
-            let mut s = self.settings.clone();
-            s.set_files(files);
-            self.apply_settings(ctx, s, self.motion_pref);
-        }
+        self.cards.files = Some(files);
         if home {
             self.choose(Purpose::Home);
         } else if begin {
             self.cards.asks = None;
-            self.open_from_card(card);
+            self.start_from_card(card, files);
         } else if folder {
             self.cards.asks = None;
             self.choose(Purpose::Open);
